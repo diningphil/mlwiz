@@ -375,7 +375,15 @@ def _endpoint_from_series(
 def _check_at(at: str | int) -> None:
     if isinstance(at, int) and not isinstance(at, bool):
         return
-    if at in ("best", "last") or (isinstance(at, str) and at.startswith(("max:", "min:")) and len(at) > 4):
+    if at in ("best", "last"):
+        return
+    if isinstance(at, str) and at.startswith(("max:", "min:")) and len(at) > 4:
+        name = at.split(":", 2)[-1]
+        if name.startswith("test_"):
+            raise ValueError(
+                f"'at={at}' would choose the reported epoch with test data. "
+                "Use a training or validation history (as early stopping does), best, last or an epoch number."
+            )
         return
     raise ValueError(f"'at' must be best, last, an epoch number, or max:<quantity>/min:<quantity>; got {at!r}.")
 

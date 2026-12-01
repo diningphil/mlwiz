@@ -55,6 +55,13 @@ name (``<dataset>_outer<K>_inner<J>.splits`` with the experiment's outer-fold
 count and the dataset name in the experiment folder name) under ``DATA_SPLITS``
 folders next to the results, or under ``--splits-root`` folders.
 
+Data splits stay apart as in MLWiz. Model-selection runs (inner folds) have
+training and validation results only; test results come from final runs,
+``outer_results.json`` and ``assessment_results.json``. Choosing the reported
+epoch with ``at="max:..."`` or ``at="min:..."`` on a test history is refused,
+since that would select on test data. Checkpoint loaders of a model-selection
+run return only its inner training and validation sets.
+
 Quantities named ``hp:<dotted.name>`` read a numeric hyperparameter as if it
 were a logged value, so a learning rate or a data fraction can be an axis or a
 Pareto objective.

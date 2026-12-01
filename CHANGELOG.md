@@ -41,6 +41,15 @@
 
 - moved result-folder discovery and artifact reading shared by the dashboard
   and the harness into `mlwiz.analysis.artifacts`
+- the harness refuses `at="max:..."`/`at="min:..."` on test histories, so the
+  reported epoch cannot be chosen with test data
+
+## Fixed
+
+- model-selection `run_<i>_results.dill` files (training, validation, elapsed)
+  are read without treating the elapsed time as test results, and the elapsed
+  time is kept
+- synthetic example model-selection runs no longer contain test results
 
 ## [1.7.8]
 
