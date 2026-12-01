@@ -459,6 +459,8 @@ class RestrictedUnpickler(pickle.Unpickler):
     """Unpickler that only rebuilds tensors, numbers and plain containers.
 
     MLWiz stores run results as ``(training, validation, test, elapsed)``
+    tuples for final runs and ``(training, validation, elapsed)`` for
+    model-selection runs, which never see the test set
     tuples of dictionaries of tensors. Any other global is refused, so a
     tampered result file cannot run code.
     """
@@ -501,7 +503,10 @@ def _load_run_results(path: Path) -> dict[str, Any]:
     with path.open("rb") as stream:
         payload = RestrictedUnpickler(stream).load()
     if not isinstance(payload, (tuple, list)) or len(payload) < 3:
-        raise ValueError("Expected a (training, validation, test, elapsed) tuple.")
+        raise ValueError("Expected (training, validation, elapsed) or (training, validation, test, elapsed).")
+    payload = list(payload)
+    if len(payload) == 3 and not isinstance(payload[2], dict):
+        payload = [payload[0], payload[1], None, payload[2]]
     output: dict[str, Any] = {}
     for split, split_results in zip(("training", "validation", "test"), payload):
         if not isinstance(split_results, dict):

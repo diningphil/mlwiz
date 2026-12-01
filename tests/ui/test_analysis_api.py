@@ -74,6 +74,19 @@ def test_render_rejects_unsafe_requests(server):
     assert "outside" in _error(url, {"spec": {"routine": "trajectory", "sources": ["../../.."]}})
 
 
+def test_render_explains_what_is_missing(server):
+    base, _ = server
+    url = f"{base}/api/analysis/render"
+    empty = _post(url, {"spec": {"routine": "trajectory", "sources": ["fixed_mlp"], "params": {"quantities": ["scores:validation_main_scor"]}}})
+    assert empty["rows"] == 0
+    assert any("Did you mean 'scores:validation_main_score'" in warning for warning in empty["warnings"])
+
+    with pytest.raises(HTTPError) as error:
+        _post(url, {"spec": {"routine": "pareto_frontier", "sources": ["fixed_mlp"], "params": {"objectives": ["max:result:test_main_score", "min:derived:parameter_count"]}}})
+    payload = json.loads(error.value.read())
+    assert "test data" in payload["error"] and isinstance(payload["details"], list)
+
+
 def test_specs_persist_in_workspace_not_results(server):
     base, tmp_path = server
     record = _post(f"{base}/api/analysis/specs", {"spec": {"routine": "scatter", "name": "Accuracy vs size", "sources": ["fixed_mlp"]}})

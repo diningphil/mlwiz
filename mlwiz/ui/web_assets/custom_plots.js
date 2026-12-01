@@ -49,16 +49,32 @@
     } catch (_error) {
       payload = { error: text };
     }
-    if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
+    if (!response.ok) throw requestError(payload, response.status);
     return payload;
   }
+
+  function requestError(payload, status) {
+    const error = new Error(payload.error || `Request failed (${status})`);
+    error.details = Array.isArray(payload.details) ? payload.details : [];
+    return error;
+  }
+
+  const errorText = (error) => [error.message, ...(error.details || []).map((detail) => `• ${detail}`)].join("\n");
 
   const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 
   function notice(message, kind = "error") {
     const box = el("cp-notice");
-    box.hidden = !message;
-    box.textContent = message || "";
+    const text = message instanceof Error ? message.message : message;
+    const details = message instanceof Error ? message.details || [] : [];
+    box.hidden = !text;
+    box.replaceChildren();
+    if (text) box.append(make("div", "cp-notice-title", text));
+    if (details.length) {
+      const list = make("ul", "cp-notice-details");
+      list.replaceChildren(...details.map((detail) => make("li", "", detail)));
+      box.append(list);
+    }
     box.classList.toggle("error", kind === "error");
     box.style.whiteSpace = "pre-wrap";
   }
@@ -334,7 +350,7 @@
       if (key === state.contextKey) state.context = payload;
     } catch (error) {
       state.context = emptyContext;
-      notice(error.message);
+      notice(error);
     }
     renderContextInfo();
   }
@@ -545,7 +561,7 @@
           }
           if (target.isConnected) showResult(result, target, { thumbnail: true });
         } catch (error) {
-          target.textContent = error.message;
+          target.textContent = errorText(error);
           target.classList.add("cp-thumb-error");
         } finally {
           state.thumbnailsRunning -= 1;
@@ -580,7 +596,7 @@
       const result = await post("/api/analysis/render", { spec: example.spec, examples: true, format: "svg" });
       showResult(result, preview);
     } catch (error) {
-      preview.textContent = error.message;
+      preview.textContent = errorText(error);
     }
   }
 
@@ -1201,12 +1217,15 @@
       if (token !== state.renderToken) return;
       showResult(result, el("cp-preview"));
       el("cp-warnings").replaceChildren(...result.warnings.map((message) => make("li", "", message)));
-      status.textContent = `${result.rows.toLocaleString()} data rows · ${Math.round(performance.now() - started)} ms`;
+      status.textContent = result.rows
+        ? `${result.rows.toLocaleString()} data rows · ${Math.round(performance.now() - started)} ms`
+        : "Nothing to show: see the reasons below the plot";
       if (el("cp-notice").classList.contains("error")) notice("");
     } catch (error) {
       if (token !== state.renderToken) return;
-      status.textContent = "Render failed";
-      notice(error.message);
+      status.textContent = "Render failed: see the reasons above";
+      el("cp-warnings").replaceChildren();
+      notice(error);
     } finally {
       if (token === state.renderToken) el("cp-preview").classList.remove("cp-busy");
     }
@@ -1221,7 +1240,7 @@
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
-        throw new Error(payload.error || `Download failed (${response.status})`);
+        throw requestError({ error: payload.error || `Download failed (${response.status})`, details: payload.details }, response.status);
       }
       const blob = await response.blob();
       const disposition = response.headers.get("Content-Disposition") || "";
@@ -1232,7 +1251,7 @@
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     } catch (error) {
-      notice(error.message);
+      notice(error);
     }
   }
 
@@ -1247,7 +1266,7 @@
       el("cp-saved-count").textContent = String(state.saved.length);
       renderSaved();
     } catch (error) {
-      notice(error.message);
+      notice(error);
     }
   }
 
@@ -1303,7 +1322,7 @@
       el("cp-status").textContent = `Saved as ${record.id}`;
       loadSaved();
     } catch (error) {
-      notice(error.message);
+      notice(error);
     }
   }
 
@@ -1379,7 +1398,7 @@
       showSection(state.section);
     } catch (error) {
       state.initialized = false;
-      notice(error.message);
+      notice(error);
     }
   }
 

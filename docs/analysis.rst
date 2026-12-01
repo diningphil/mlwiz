@@ -55,6 +55,25 @@ name (``<dataset>_outer<K>_inner<J>.splits`` with the experiment's outer-fold
 count and the dataset name in the experiment folder name) under ``DATA_SPLITS``
 folders next to the results, or under ``--splits-root`` folders.
 
+When a plot or table shows nothing, or less than expected, the warnings below
+the preview say why (:func:`mlwiz.analysis.diagnose.explain`). Every field that
+names something in the experiments (a quantity, hyperparameter, outer fold,
+configuration, metric, grouping or hyperparameter filter) is checked against
+the selected experiments, and each warning names the field, the missing value,
+the closest matches, and the other run scope when the value exists only there.
+A routine that fails reports the stage (reading the experiments, drawing or
+laying out the table) with the same reasons; ``mlwiz-plot`` prints them too.
+
+Data splits stay apart as in MLWiz. Model-selection runs (inner folds) have
+training and validation results only; test results come from final runs,
+``outer_results.json`` and ``assessment_results.json``. Everything that picks
+a best epoch or configuration (``at="max:..."``/``at="min:..."``, Pareto
+objectives, the ranking metric and their defaults) uses validation data, or
+training data when the experiments have no validation data; test data is
+refused (:func:`mlwiz.analysis.extract.check_selection`). ``at="best"`` reads
+the checkpoint MLWiz chose during training. Checkpoint loaders of a model-selection
+run return only its inner training and validation sets.
+
 Quantities named ``hp:<dotted.name>`` read a numeric hyperparameter as if it
 were a logged value, so a learning rate or a data fraction can be an axis or a
 Pareto objective.

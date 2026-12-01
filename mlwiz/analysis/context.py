@@ -22,7 +22,7 @@ import pandas as pd
 from mlwiz.analysis import artifacts, extract, registry
 from mlwiz.static import EXPERIMENT_MANIFEST_FILENAME, MODEL_ASSESSMENT
 
-SPLITS = ("training", "validation", "test")
+SPLITS = extract.SPLITS
 GROUP_BASE = ["source", "config", "run", "outer_fold", "quantity"]
 DEFAULT_KEYS = (
     "selection_score",
@@ -214,6 +214,13 @@ def _defaults(context: dict[str, Any]) -> dict[str, Any]:
     selection_score = history("validation", "score") or history("training", "score") or _first(histories)
     test_result = _first(results, lambda q: q == "result:test_main_score") or _first(results, lambda q: q.startswith("result:test_"))
     validation_result = _first(results, lambda q: q == "result:validation_main_score") or _first(results, lambda q: q.startswith("result:validation_"))
+    choose_on = extract.selection_split(extract.quantity_split(q) for q in histories + results)
+    selection_result = _first(results, lambda q: q == f"result:{choose_on}_main_score") or _first(results, lambda q: q.startswith(f"result:{choose_on}_"))
+    selection_size = (
+        _first(results, lambda q: q.startswith(f"result:{choose_on}_") and _SIZE.search(q))
+        or _first(histories, lambda q: extract.quantity_split(q) in (None, choose_on) and _SIZE.search(q))
+        or "derived:parameter_count"
+    )
     size = (
         _first(results, lambda q: q.startswith("result:test_") and _SIZE.search(q))
         or _first(results, lambda q: _SIZE.search(q))
@@ -225,8 +232,13 @@ def _defaults(context: dict[str, Any]) -> dict[str, Any]:
     if not series and len(context["sources"]) > 1:
         series = ["source"]
     endpoint = test_result or selection_score
-    validation_size = _first(results, lambda q: q.startswith("result:validation_") and _SIZE.search(q))
-    objectives = [q for q in (validation_size or size, validation_result or selection_score) if q]
+    objectives = [q for q in (selection_size, selection_result or selection_score) if q]
+    config_metric = None
+    for split in extract.SELECTION_SPLITS:
+        metrics = context["config_metrics"]
+        config_metric = _first(metrics, lambda k: k == f"avg_{split}_score") or _first(metrics, lambda k: k.startswith(f"avg_{split}_"))
+        if config_metric:
+            break
     splits = context["splits"]
     return {
         "selection_score": selection_score,
@@ -244,8 +256,7 @@ def _defaults(context: dict[str, Any]) -> dict[str, Any]:
         "second_numeric_hyperparameter": _first(numeric[1:]) or _first(categorical),
         "series_grouping": series,
         "objectives": [f"{better_direction(q)}:{q}" for q in dict.fromkeys(objectives)],
-        "config_metric": _first(context["config_metrics"], lambda k: k == "avg_validation_score")
-        or _first(context["config_metrics"], lambda k: k.startswith("avg_validation_")),
+        "config_metric": config_metric,
         "main_metric": "main_score" if "main_score" in context["result_metrics"] else _first(context["result_metrics"]),
         "test_split": "test" if "test" in splits else (splits[-1] if splits else None),
     }

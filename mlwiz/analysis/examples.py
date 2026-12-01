@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-EXAMPLE_VERSION = 2
+EXAMPLE_VERSION = 3
 EXPERIMENTS = {
     # label: (accuracy ceiling, final width, final depth, learning speed)
     "fixed_mlp": (0.86, 64, 2, 0.08),
@@ -68,7 +68,7 @@ def _parameter_count(hidden_1, hidden_2) -> np.ndarray:
     return (INPUT_FEATURES + 1) * hidden_1 + (hidden_1 + 1) * hidden_2 + (hidden_2 + 1) * CLASSES
 
 
-def _run(folder: Path, rng, ceiling, speed, width_end, depth_end, units, lr, test_shift=0.0, epochs=EPOCHS):
+def _run(folder: Path, rng, ceiling, speed, width_end, depth_end, units, lr, test_shift=0.0, epochs=EPOCHS, final=True):
     folder.mkdir(parents=True, exist_ok=True)
     quality = ceiling - (0.02 if lr == 0.001 else 0.0) - (0.015 if units == 16 else 0.0)
     train_acc = _history(rng, min(quality + 0.05, 0.999), speed * (1.4 if lr == 0.01 else 1.0), epochs)
@@ -132,12 +132,8 @@ def _run(folder: Path, rng, ceiling, speed, width_end, depth_end, units, lr, tes
         }
 
     elapsed = float(30 + 0.5 * units + rng.normal(0, 2))
-    results = (
-        split(100 * train_acc[best], train_loss[best]),
-        split(100 * val_acc[best], val_loss[best]),
-        split(test_acc, val_loss[best] + 0.02),
-        elapsed,
-    )
+    training, validation = split(100 * train_acc[best], train_loss[best]), split(100 * val_acc[best], val_loss[best])
+    results = (training, validation, split(test_acc, val_loss[best] + 0.02), elapsed) if final else (training, validation, elapsed)
     run_number = int("".join(ch for ch in folder.name if ch.isdigit()))
     with (folder / f"run_{run_number}_results.dill").open("wb") as stream:
         pickle.dump(results, stream)
@@ -210,7 +206,7 @@ def _experiment(
             config = _config(model or folder.name, lr, units, extra)
             configs[config_id] = config
             runs = [
-                _run(selection / f"config_{config_id}" / "INNER_FOLD_1" / f"run_{r}", rng, ceiling, speed, width_end, depth_end, units, lr, epochs=epochs)
+                _run(selection / f"config_{config_id}" / "INNER_FOLD_1" / f"run_{r}", rng, ceiling, speed, width_end, depth_end, units, lr, epochs=epochs, final=False)
                 for r in range(1, selection_runs + 1)
             ]
             payload = {"config": config}

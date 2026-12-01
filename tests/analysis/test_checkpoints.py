@@ -70,6 +70,15 @@ def test_load_run_rebuilds_the_trained_model(experiment):
     assert run.keys()["outer_fold"] == 1 and run.keys()["scope"] == extract.FINAL_RUNS
 
 
+def test_real_results_keep_splits_apart(experiment):
+    selection = extract.endpoint_values(experiment, ["result:*"], scope=extract.MODEL_SELECTION)
+    final = extract.endpoint_values(experiment, ["result:*"], scope=extract.FINAL_RUNS)
+    assert set(selection["quantity"].str.split("_").str[0]) == {"result:training", "result:validation"}
+    assert "result:test" in set(final["quantity"].str.split("_").str[0])
+    elapsed = extract.endpoint_values(experiment, ["derived:elapsed_seconds"], scope=extract.MODEL_SELECTION)
+    assert elapsed["value"].notna().all()
+
+
 def test_prepare_runs_before_the_checkpoint_is_loaded(experiment):
     ref = next(extract.iter_runs(experiment, extract.FINAL_RUNS))
     seen = {}

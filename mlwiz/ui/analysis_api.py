@@ -132,7 +132,11 @@ class AnalysisService:
             extract.Source(Path(path).name, spec_module.resolve_source_path(path, root))
             for path in paths[:32]
         ]
-        key = (str(root), scope, tuple(str(source.path) for source in sources), self._tree_stamp(sources), int(time.time() // 60))
+        return self._context_for(sources, scope)
+
+    def _context_for(self, sources: list[extract.Source], scope: str) -> dict[str, Any]:
+        """Cached :func:`~mlwiz.analysis.context.experiment_context` (refreshed when runs change or after a minute)."""
+        key = (scope, tuple((source.label, str(source.path)) for source in sources), self._tree_stamp(sources), int(time.time() // 60))
         with self._context_lock:
             cached = self._contexts.get(key)
         if cached is not None:
@@ -182,7 +186,7 @@ class AnalysisService:
         parsed = spec_module.parse(spec_payload, root)
         workspace = None if payload.get("examples") else self.workspace
         if parsed.kind == registry.TABLE:
-            result = render.render_table(parsed, root, workspace, self.cache)
+            result = render.render_table(parsed, root, workspace, self.cache, self._context_for)
             return {
                 "kind": "table",
                 "html": render.table_text(result.table, "html"),
@@ -192,7 +196,7 @@ class AnalysisService:
                 "warnings": result.warnings,
                 "spec": spec_module.relative_sources(parsed.raw, root),
             }
-        result = render.render_plot(parsed, root, workspace, self.cache)
+        result = render.render_plot(parsed, root, workspace, self.cache, self._context_for)
         fmt = payload.get("format", "svg")
         if fmt not in ("svg", "png"):
             raise ValueError("Preview format must be svg or png.")
@@ -233,13 +237,13 @@ class AnalysisService:
             return text.encode(), _DOWNLOAD_TYPES[fmt], name
         workspace = None if payload.get("examples") else self.workspace
         if parsed.kind == registry.TABLE:
-            result = render.render_table(parsed, root, workspace, self.cache)
+            result = render.render_table(parsed, root, workspace, self.cache, self._context_for)
             if fmt == "csv" and payload.get("data", True):
                 return result.data.to_csv(index=False).encode(), _DOWNLOAD_TYPES[fmt], f"{stem}_data.csv"
             if fmt not in ("csv", "latex", "markdown", "html"):
                 raise ValueError("Tables download as csv, latex, markdown or html.")
             return render.table_text(result.table, fmt).encode(), _DOWNLOAD_TYPES[fmt], name
-        result = render.render_plot(parsed, root, workspace, self.cache)
+        result = render.render_plot(parsed, root, workspace, self.cache, self._context_for)
         if fmt == "csv":
             return result.data.to_csv(index=False).encode(), _DOWNLOAD_TYPES[fmt], f"{stem}_data.csv"
         if fmt not in ("pdf", "png", "svg", "pgf"):

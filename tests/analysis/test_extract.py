@@ -106,6 +106,29 @@ def test_restricted_unpickler_loads_results_and_refuses_code(tmp_path):
             artifacts.RestrictedUnpickler(handle).load()
 
 
+def test_model_selection_runs_never_carry_test_results(example_root, tmp_path):
+    selection = extract.list_quantities(extract.Source("fixed", example_root / "fixed_mlp"), extract.MODEL_SELECTION)
+    final = extract.list_quantities(extract.Source("fixed", example_root / "fixed_mlp"), extract.FINAL_RUNS)
+    assert not [q for q in selection if q.startswith("result:test_")]
+    assert "result:test_main_score" in final
+
+    split = {"loss": {"main_loss": torch.tensor(0.5)}, "score": {"main_score": torch.tensor(80.0)}}
+    run = tmp_path / "run_1"
+    run.mkdir()
+    (run / "run_1_results.dill").write_bytes(pickle.dumps((split, split, 12.5)))
+    results = artifacts.run_results(run)
+    assert results["elapsed_seconds"] == 12.5
+    assert {key.split("_")[0] for key in results if key != "elapsed_seconds"} == {"training", "validation"}
+
+
+def test_reported_epoch_cannot_be_chosen_on_test_data(example_root):
+    source = extract.Source("fixed", example_root / "fixed_mlp")
+    for at in ("max:scores:test_main_score", "min:losses:test_main_loss"):
+        with pytest.raises(ValueError, match="test data"):
+            extract.endpoint_values(source, ["scores:validation_main_score"], at=at)
+    assert len(extract.endpoint_values(source, ["scores:validation_main_score"], at="max:scores:validation_main_score"))
+
+
 def _artifact_tree(tmp_path):
     outer = tmp_path / "exp" / "MODEL_ASSESSMENT" / "OUTER_FOLD_1"
     for run in (1, 2, 3):

@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.8.1]
+
+## Changed
+
+- Custom plots explain empty or failed renders: each field that finds nothing
+  in the selected experiments is named with the missing value, the closest
+  matches and the run scope that has it (`mlwiz.analysis.diagnose`); routine
+  failures say at which stage they happened, and spec errors suggest the
+  intended parameter or routine name
+- the harness picks best epochs and configurations (`at="max:..."`/`"min:..."`,
+  Pareto objectives, the ranking metric and their dashboard defaults) on
+  validation data, or training data when there is no validation data, and
+  refuses test data
+
+## Fixed
+
+- model-selection `run_<i>_results.dill` files (training, validation, elapsed)
+  are read without treating the elapsed time as test results, and the elapsed
+  time is kept
+- synthetic example model-selection runs no longer contain test results
+
 ## [1.8.0]
 
 ## Added

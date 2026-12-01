@@ -145,7 +145,7 @@ def parse(payload: dict[str, Any], root: Optional[Path] = None) -> Spec:
     try:
         routine = registry.get(name, kind)
     except KeyError as error:
-        raise ValueError(str(error)) from error
+        raise ValueError(error.args[0] if error.args else str(error)) from error
     sources_payload = payload.get("sources", [])
     if not isinstance(sources_payload, list):
         raise ValueError("'sources' must be a list.")
