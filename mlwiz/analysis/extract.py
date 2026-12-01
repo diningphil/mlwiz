@@ -24,11 +24,15 @@ Quantity identifiers
     Floating-point parameters in the best checkpoint's ``model_state``.
 ``derived:best_epoch``, ``derived:epochs``, ``derived:elapsed_seconds``
     Best epoch (1-based), recorded epochs, and run wall time.
+
+Files that project code writes into run folders are read with
+:func:`run_artifacts`, never by opening them directly.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence
@@ -538,6 +542,109 @@ def with_hyperparameters(
 ) -> pd.DataFrame:
     """Attach ``hp.*``, ``path`` and ``is_winner`` columns to a run-keyed frame."""
     return merge_runs(frame, runs_table(source, scope), columns)
+
+
+ARTIFACT_FORMATS = ("auto", "json", "jsonl", "csv")
+ARTIFACT_KEYS = ["artifact", "record"]
+MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
+
+
+def _artifact_paths(run: Path, pattern: str) -> list[Path]:
+    root = run.resolve()
+    paths = []
+    for path in sorted(run.glob(pattern)):
+        if not path.is_file():
+            continue
+        try:
+            path.resolve().relative_to(root)
+        except ValueError:
+            continue
+        paths.append(path)
+    return paths
+
+
+def _artifact_format(path: Path, fmt: str) -> str:
+    if fmt != "auto":
+        return fmt
+    suffix = path.suffix.lower()
+    if suffix in (".jsonl", ".ndjson"):
+        return "jsonl"
+    if suffix in (".json", ".csv"):
+        return suffix[1:]
+    raise ValueError(f"Cannot tell the format of '{path.name}'; pass format='json', 'jsonl' or 'csv'.")
+
+
+def _artifact_records(path: Path, fmt: str) -> list[dict[str, Any]]:
+    size = path.stat().st_size
+    if size > MAX_ARTIFACT_BYTES:
+        raise ValueError(f"{path} is {size / 2**20:.0f} MiB; run_artifacts reads files up to {MAX_ARTIFACT_BYTES // 2**20} MiB.")
+    if fmt == "csv":
+        return pd.read_csv(path).to_dict("records")
+    text = path.read_text(encoding="utf-8")
+    if fmt == "json":
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            return []
+        items = payload if isinstance(payload, list) else [payload]
+    else:
+        lines = [line for line in text.splitlines() if line.strip()]
+        items = []
+        for number, line in enumerate(lines, start=1):
+            try:
+                items.append(json.loads(line))
+            except json.JSONDecodeError:
+                if number == len(lines):
+                    break
+                raise ValueError(f"{path}: line {number} is not valid JSON.")
+    return [item if isinstance(item, dict) else {"value": item} for item in items]
+
+
+def run_artifacts(
+    source: Source | str | Path,
+    pattern: str,
+    scope: str = FINAL_RUNS,
+    outer_folds: Optional[Iterable[int]] = None,
+    configs: Optional[Iterable[int]] = None,
+    inner_folds: Optional[Iterable[int]] = None,
+    format: str = "auto",
+    flatten: bool = True,
+) -> pd.DataFrame:
+    """Rows of a file that project code writes into every run folder.
+
+    ``pattern`` is a glob relative to each run folder, for example
+    ``"distribution_shift/trajectory.jsonl"`` or ``"probes/*.csv"``. Runs are
+    selected exactly as in :func:`iter_runs`; runs without a matching file are
+    skipped. JSON files give one row per list item (or one row for an
+    object), JSONL one row per line, CSV one row per line. Non-object items
+    become a ``value`` column; with ``flatten``, nested objects become dotted
+    columns (``{"a": {"b": 1}}`` gives ``a.b``) while lists stay as values.
+
+    Columns are :data:`RUN_KEYS`, ``artifact`` (the file's path inside the run
+    folder), ``record`` (0-based position in the file), then the file's
+    fields; a field that clashes with one of these names gets an
+    ``artifact.`` prefix. A truncated last JSONL line, as left by a run that
+    is still writing, is ignored, and so is a JSON file that does not parse
+    yet. Files are only read; paths that leave the run folder (``..``,
+    absolute patterns, symbolic links pointing elsewhere) are refused.
+    """
+    if format not in ARTIFACT_FORMATS:
+        raise ValueError(f"Unknown artifact format '{format}'; use one of {ARTIFACT_FORMATS}.")
+    if not pattern or Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+        raise ValueError(f"Artifact pattern '{pattern}' must be relative to the run folder and must not contain '..'.")
+    source = Source.coerce(source)
+    reserved = set(RUN_KEYS) | set(ARTIFACT_KEYS)
+    rows: list[dict[str, Any]] = []
+    for ref in iter_runs(source, scope, outer_folds, configs, inner_folds):
+        for path in _artifact_paths(ref.path, pattern):
+            records = _artifact_records(path, _artifact_format(path, format))
+            if flatten and records:
+                records = pd.json_normalize(records, max_level=None).to_dict("records")
+            keys = dict(zip(RUN_KEYS, ref.key()), artifact=path.relative_to(ref.path).as_posix())
+            for index, record in enumerate(records):
+                fields = {(f"artifact.{name}" if name in reserved else name): value for name, value in record.items()}
+                rows.append({**keys, "record": index, **fields})
+    return _frame(rows, RUN_KEYS + ARTIFACT_KEYS)
 
 
 def _parse_result_key(key: str) -> Optional[tuple[str, str, str]]:

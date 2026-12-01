@@ -107,6 +107,17 @@ Quantities are named ``namespace:name``:
 Histories logged under a slashed top-level key (``width/total_width``) get
 the same id as grouped ones (``width:total_width``).
 
+Files that your own code writes into run folders (a JSONL trajectory, a CSV of
+probe results) are read with :func:`mlwiz.analysis.extract.run_artifacts`::
+
+    extract.run_artifacts(source, "distribution_shift/trajectory.jsonl", scope="final_runs")
+
+It selects runs like every other extractor (scope, ``outer_folds``,
+``configs``), parses JSON, JSONL and CSV, and returns one row per record with
+the run keys, the file's path inside the run (``artifact``) and the record's
+position (``record``). Nested objects become dotted columns. It only reads, and
+it refuses paths that leave the run folder.
+
 The extractors in :mod:`mlwiz.analysis.extract` return tidy
 :class:`pandas.DataFrame` objects with the run keys ``source``, ``scope``,
 ``outer_fold``, ``config``, ``inner_fold`` and ``run``. Scopes are
@@ -229,8 +240,12 @@ To build one:
    :class:`~mlwiz.analysis.routines.SelectionParams` fields if the routine reads
    runs, so scope, outer folds, configurations and ``where`` work as elsewhere.
 4. Write the ``data`` function with :mod:`mlwiz.analysis.extract` and
-   :mod:`mlwiz.analysis.aggregate`; do not re-read result files yourself. It
-   should return tidy rows; the result is cached and exported as CSV.
+   :mod:`mlwiz.analysis.aggregate`. Do not open files under the results root
+   yourself: MLWiz artifacts have dedicated extractors, and files your code
+   writes are read with :func:`~mlwiz.analysis.extract.run_artifacts`. If
+   something cannot be read through these functions, extend them instead of
+   working around them. The function should return tidy rows; the result is
+   cached and exported as CSV.
 5. Write the draw function with :func:`~mlwiz.analysis.render.new_figure`,
    :func:`~mlwiz.analysis.render.apply_axes` and
    :func:`~mlwiz.analysis.render.finish_legend`.

@@ -22,6 +22,8 @@
   Special and My plots), per-routine help and requirement checks, and fields
   whose choices and defaults are derived from the selected experiments
 - added `hp:<name>` quantities that read numeric hyperparameters as values
+- added `extract.run_artifacts` to read JSON, JSONL and CSV files that project
+  code writes into run folders, with run keys and the usual run selection
 - added `MODEL_ASSESSMENT/experiment_manifest.json`, written at launch, which
   records the data splits file; older experiments are matched by name, and
   `--splits-root` adds search folders to the dashboard

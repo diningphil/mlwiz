@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pickle
 
 import dill
@@ -103,6 +104,54 @@ def test_restricted_unpickler_loads_results_and_refuses_code(tmp_path):
     with pytest.raises(pickle.UnpicklingError):
         with open(run / "run_1_results.dill", "rb") as handle:
             artifacts.RestrictedUnpickler(handle).load()
+
+
+def _artifact_tree(tmp_path):
+    outer = tmp_path / "exp" / "MODEL_ASSESSMENT" / "OUTER_FOLD_1"
+    for run in (1, 2, 3):
+        (outer / f"final_run{run}" / "shift").mkdir(parents=True)
+    lines = [{"epoch": 1, "stage": {"id": 1}, "widths": [2, 3], "run": "mine"}, {"epoch": 2, "stage": {"id": 2}, "widths": [4]}]
+    (outer / "final_run1" / "shift" / "trajectory.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    (outer / "final_run2" / "shift" / "trajectory.jsonl").write_text(json.dumps(lines[0]) + '\n{"epoch": 2, "sta')
+    selection = outer / "MODEL_SELECTION"
+    for config in (1, 2):
+        run = selection / f"config_{config}" / "INNER_FOLD_1" / "run_1"
+        run.mkdir(parents=True)
+        (run / "probe.csv").write_text("step,loss\n0,1.5\n1,0.5\n")
+        (run / "summary.json").write_text(json.dumps([{"a": config}, 7]))
+    return tmp_path / "exp"
+
+
+def test_run_artifacts_reads_project_files_with_run_keys(tmp_path):
+    experiment = _artifact_tree(tmp_path)
+    frame = extract.run_artifacts(experiment, "shift/trajectory.jsonl")
+    assert list(frame.columns[:8]) == extract.RUN_KEYS + extract.ARTIFACT_KEYS
+    assert frame["run"].tolist() == [1, 1, 2]
+    assert frame["record"].tolist() == [0, 1, 0]
+    assert frame["stage.id"].tolist() == [1, 2, 1]
+    assert frame["widths"].iloc[0] == [2, 3]
+    assert frame["artifact.run"].iloc[0] == "mine"
+    assert set(frame["artifact"]) == {"shift/trajectory.jsonl"}
+
+    csv = extract.run_artifacts(experiment, "probe.csv", scope=extract.MODEL_SELECTION, configs=[2])
+    assert csv["config"].tolist() == [2, 2] and csv["loss"].tolist() == [1.5, 0.5]
+    listed = extract.run_artifacts(experiment, "*.json", scope=extract.MODEL_SELECTION)
+    assert listed["a"].dropna().tolist() == [1, 2] and listed["value"].dropna().tolist() == [7, 7]
+    assert extract.run_artifacts(experiment, "missing/*.jsonl").empty
+
+
+def test_run_artifacts_refuses_paths_outside_the_run(tmp_path):
+    experiment = _artifact_tree(tmp_path)
+    (tmp_path / "secret.jsonl").write_text('{"x": 1}\n')
+    (experiment / "MODEL_ASSESSMENT" / "OUTER_FOLD_1" / "final_run3" / "link.jsonl").symlink_to(tmp_path / "secret.jsonl")
+    assert extract.run_artifacts(experiment, "*.jsonl").empty
+    for pattern in ("../../secret.jsonl", str(tmp_path / "secret.jsonl"), ""):
+        with pytest.raises(ValueError):
+            extract.run_artifacts(experiment, pattern)
+    bad = experiment / "MODEL_ASSESSMENT" / "OUTER_FOLD_1" / "final_run3" / "shift" / "trajectory.jsonl"
+    bad.write_text('{"epoch": 1\n{"epoch": 2}\n')
+    with pytest.raises(ValueError, match="line 1"):
+        extract.run_artifacts(experiment, "shift/trajectory.jsonl", outer_folds=[1])
 
 
 def test_summarize_and_pareto():
