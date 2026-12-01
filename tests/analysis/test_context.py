@@ -1,0 +1,142 @@
+"""Experiment context, derived defaults, requirements and the general routines."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("matplotlib")
+
+from mlwiz.analysis import context, extract, registry, render  # noqa: E402
+from mlwiz.analysis.examples import scaling_sources  # noqa: E402
+from mlwiz.static import EXPERIMENT_MANIFEST_FILENAME, MODEL_ASSESSMENT  # noqa: E402
+from mlwiz.ui.analysis_api import AnalysisService  # noqa: E402
+
+
+def _sources(root, paths):
+    return [extract.Source(path.rsplit("/", 1)[-1], root / path) for path in paths]
+
+
+def test_context_lists_quantities_hyperparameters_and_defaults(example_root):
+    ctx = context.experiment_context(_sources(example_root, ["fixed_mlp", "adaptive_mlp"]), extract.MODEL_SELECTION)
+    assert ctx["has_model_selection"] and ctx["outer_folds"] and ctx["configs"]
+    assert "result:validation_Parameters_score" in ctx["quantities"]
+    assert any(q.startswith("hp:") for q in ctx["quantities"])
+    assert "source" in ctx["groupings"]
+    defaults = ctx["defaults"]
+    assert defaults["selection_score"].endswith("validation_main_score")
+    assert defaults["objectives"] == ["min:result:validation_Parameters_score", "max:result:validation_main_score"]
+    assert defaults["series_grouping"]
+
+
+def test_context_picks_the_data_amount_hyperparameter(example_root):
+    sources = [extract.Source(s["label"], example_root / s["path"]) for s in scaling_sources()]
+    ctx = context.experiment_context(sources)
+    assert ctx["defaults"]["data_hyperparameter"].endswith("data_fraction")
+    assert not context.unmet(registry.get("data_scaling"), ctx)
+
+
+def test_requirements_explain_what_is_missing(example_root):
+    registry.ensure_builtins()
+    ctx = context.experiment_context(_sources(example_root, ["fixed_mlp"]))
+    needs = context.requirements(ctx)
+    assert needs["trajectory"] == []
+    empty = context.experiment_context([])
+    assert "Select an experiment." in context.unmet(registry.get("trajectory"), empty)
+    assert any("model-selection" in reason for reason in context.unmet(registry.get("pareto_frontier"), empty))
+    assert any("parameter" in reason.lower() for reason in context.unmet(registry.get("model_size"), empty))
+
+
+def test_size_quantity_ignores_distribution_parameters():
+    ctx = {"histories": ["width_distribution:parameter_1"], "results": ["result:validation_main_score", "result:validation_Parameters_score"], "hyperparameters": [], "sources": ["a"], "splits": [], "config_metrics": [], "result_metrics": []}
+    assert context._defaults(ctx)["size_quantity"] == "result:validation_Parameters_score"
+    ctx["results"] = ["result:validation_main_score"]
+    assert context._defaults(ctx)["size_quantity"] == "derived:parameter_count"
+
+
+def test_splits_file_from_manifest_then_by_name(tmp_path):
+    experiment = tmp_path / "RESULTS" / "mlp_Spiral"
+    (experiment / MODEL_ASSESSMENT / "OUTER_FOLD_1").mkdir(parents=True)
+    (experiment / MODEL_ASSESSMENT / "OUTER_FOLD_2").mkdir()
+    splits = tmp_path / "DATA_SPLITS"
+    (splits / "Spiral").mkdir(parents=True)
+    (splits / "Spiral" / "Spiral_outer2_inner1.splits").write_bytes(b"")
+    (splits / "Spiral" / "Spiral_outer5_inner1.splits").write_bytes(b"")
+    (splits / "Moon_outer2_inner1.splits").write_bytes(b"")
+
+    found = context.data_splits_file(experiment)
+    assert found["origin"] == "resolved" and found["file"].endswith("Spiral_outer2_inner1.splits")
+
+    (splits / "SpiralHard_outer2_inner1.splits").write_bytes(b"")
+    assert context.data_splits_file(experiment)["file"].endswith("/Spiral_outer2_inner1.splits")
+
+    manifest = {"data_splits_file": "/somewhere/else.splits"}
+    (experiment / MODEL_ASSESSMENT / EXPERIMENT_MANIFEST_FILENAME).write_text(json.dumps(manifest))
+    assert context.data_splits_file(experiment) == {"file": "/somewhere/else.splits", "origin": "manifest", "candidates": ["/somewhere/else.splits"]}
+
+    assert context.data_splits_file(tmp_path / "RESULTS" / "other", [splits])["origin"] == "missing"
+
+
+def test_hyperparameter_quantities_are_endpoint_values(example_root):
+    ctx = context.experiment_context(_sources(example_root, ["fixed_mlp"]), extract.MODEL_SELECTION)
+    name = ctx["numeric_hyperparameters"][0]
+    values = extract.endpoint_values(extract.Source("fixed_mlp", example_root / "fixed_mlp"), [f"hp:{name}"], scope=extract.MODEL_SELECTION)
+    assert len(values) and values["value"].notna().all()
+
+
+def test_pareto_frontier_ranks_and_marks_the_selection(example_root):
+    spec = registry.get("pareto_frontier").template_specs()[1]
+    result = render.render_plot(spec, root=example_root)
+    frame = result.data
+    assert {"pareto_rank", "is_winner"} <= set(frame.columns)
+    assert (frame["pareto_rank"] == 1).any() and frame["is_winner"].any()
+    assert len(result.figure.axes) >= 2
+    table = render.render_table(registry.get("pareto_front").template_specs()[0], root=example_root).table
+    assert not table.empty
+
+
+def test_data_scaling_fits_a_power_law(example_root):
+    spec = registry.get("data_scaling").template_specs()[0]
+    spec = {**spec, "params": {**spec.get("params", {}), "fit": "power_law"}}
+    result = render.render_plot(spec, root=example_root)
+    assert result.data["source"].nunique() == len(scaling_sources())
+    ax = result.figure.axes[0]
+    assert ax.get_xscale() == "log"
+
+
+def test_registry_metadata_and_tiers():
+    registry.ensure_builtins()
+    for routine in registry.routines():
+        info = routine.describe()
+        assert info["category"] in registry.CATEGORIES
+        assert info["tier"] in registry.TIERS
+        if routine.kind != registry.EVALUATOR:
+            assert info["help"]["summary"], routine.name
+            assert {entry["section"] for entry in info["layout"]} <= set(registry.SECTIONS)
+        if routine.origin.startswith("mlwiz."):
+            assert routine.tier == (registry.SPECIAL if routine.kind == registry.EVALUATOR else registry.STANDARD)
+    with pytest.raises(ValueError):
+        registry.param(1, "bad", derive="nonsense")
+
+
+def test_routine_reference_docs_are_current():
+    registry.ensure_builtins()
+    builtins = [r for r in registry.routines() if r.origin.startswith("mlwiz.")]
+    expected = registry.reference_rst(builtins)
+    assert (Path(__file__).parents[2] / "docs" / "analysis_routines.rst").read_text() == expected, "Run: mlwiz-plot docs --builtins > docs/analysis_routines.rst"
+
+
+def test_service_templates_thumbnails_and_context(example_root, workspace_home):
+    service = AnalysisService(example_root, examples_folder=example_root)
+    items = service.examples()
+    assert {item["tier"] for item in items} == {registry.STANDARD}
+    first = items[0]
+    preview = service.thumbnail(first["id"])
+    assert preview["kind"] in ("plot", "table")
+    assert service.thumbnail(first["id"]) is preview
+    with pytest.raises(ValueError):
+        service.thumbnail("nope:0")
+    payload = service.source_context(["fixed_mlp"], extract.FINAL_RUNS)
+    assert "requirements" in payload and "fixed_mlp" in payload["data_splits"]

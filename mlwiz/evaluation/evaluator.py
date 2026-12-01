@@ -47,6 +47,7 @@ from mlwiz.static import (
     END_FINAL_RUN,
     EPOCH,
     EXPERIMENT_LOGFILE,
+    EXPERIMENT_MANIFEST_FILENAME,
     FOLDS,
     INNER_FOLD,
     IS_FINAL,
@@ -755,6 +756,29 @@ class RiskAssesser:
             except Exception:
                 pass
 
+    def _write_experiment_manifest(self) -> None:
+        """Record launch facts that analysis tools cannot recover from the runs.
+
+        The data splits file is the main one: plots use it to relate results
+        to the data each run saw. Writing is best-effort and never interrupts
+        the experiment.
+        """
+        manifest = {
+            "version": 1,
+            "data_splits_file": osp.abspath(str(self.splits_filepath)),
+            "outer_folds": self.outer_folds,
+            "inner_folds": self.inner_folds,
+            "model_selection_training_runs": self.model_selection_training_runs,
+            "risk_assessment_training_runs": self.risk_assessment_training_runs,
+        }
+        destination = osp.join(self._ASSESSMENT_FOLDER, EXPERIMENT_MANIFEST_FILENAME)
+        try:
+            with open(destination + ".part", "w") as stream:
+                json.dump(manifest, stream, indent=1)
+            os.replace(destination + ".part", destination)
+        except OSError:
+            pass
+
     def risk_assessment(
         self,
         debug: bool,
@@ -782,6 +806,7 @@ class RiskAssesser:
         """
         if not osp.exists(self._ASSESSMENT_FOLDER):
             os.makedirs(self._ASSESSMENT_FOLDER)
+        self._write_experiment_manifest()
 
         # internally skip-config ids start from 0
         if skip_config_ids is None:

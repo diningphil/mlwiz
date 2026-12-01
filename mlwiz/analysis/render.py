@@ -1,0 +1,503 @@
+"""Render specs to matplotlib figures and formatted tables.
+
+Plot routines draw with the helpers in this module (:func:`new_figure`,
+:func:`series_styles`, :func:`apply_axes`, :func:`finish_legend`) so every
+figure shares the venue style, the colour-blind palette with distinct
+markers and line styles, and the axis controls of :class:`AxesParams`.
+
+Figures are created with :class:`matplotlib.figure.Figure` directly (no
+pyplot), and rendering holds a lock because matplotlib's rc settings are
+process-global.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+import pandas as pd
+
+from mlwiz.analysis import registry
+from mlwiz.analysis import spec as spec_module
+from mlwiz.analysis.extract import Source
+from mlwiz.analysis.workspace import Workspace
+
+_RENDER_LOCK = threading.RLock()
+_COLUMN_BUNDLES = {"aaai2024", "aistats2025", "cvpr2024", "icml2024", "probnum2025", "uai2023"}
+_USETEX_BUNDLES = {"colm2026", "cvpr2024", "iclr2024", "icml2024", "neurips2024"}
+_FALLBACK_PALETTE = ["#CC6677", "#332288", "#DDCC77", "#117733", "#88CCEE", "#882255", "#44AA99", "#999933", "#AA4499"]
+MARKERS = ["o", "s", "^", "D", "v", "P", "X", "<", ">", "*"]
+LINESTYLES = ["-", "--", "-.", ":", (0, (5, 1)), (0, (3, 1, 1, 1, 1, 1))]
+
+
+class MissingDependency(RuntimeError):
+    """Raised when matplotlib is not installed."""
+
+
+def _matplotlib():
+    try:
+        import matplotlib
+        from matplotlib.figure import Figure
+    except ImportError as error:  # pragma: no cover - exercised without extras
+        raise MissingDependency(
+            "Plotting needs matplotlib; install it with `pip install mlwiz[plots]`."
+        ) from error
+    return matplotlib, Figure
+
+
+class DataCache:
+    """Memory-bounded LRU of extracted DataFrames keyed by :func:`spec.data_key`."""
+
+    def __init__(self, max_entries: int = 64):
+        self.max_entries = max_entries
+        self._entries: OrderedDict[str, pd.DataFrame] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: str) -> Optional[pd.DataFrame]:
+        with self._lock:
+            frame = self._entries.get(key)
+            if frame is not None:
+                self._entries.move_to_end(key)
+            return frame
+
+    def put(self, key: str, frame: pd.DataFrame) -> None:
+        with self._lock:
+            self._entries[key] = frame
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+@dataclass
+class Context:
+    """Everything a routine may use besides its parameters."""
+
+    sources: list[Source]
+    style: dict[str, Any] = field(default_factory=lambda: dict(spec_module.STYLE_DEFAULTS))
+    root: Optional[Path] = None
+    workspace: Optional[Workspace] = None
+    warnings: list[str] = field(default_factory=list)
+
+    def warn(self, message: str) -> None:
+        if message not in self.warnings:
+            self.warnings.append(message)
+
+    def require_sources(self, minimum: int = 1) -> list[Source]:
+        if len(self.sources) < minimum:
+            raise ValueError(f"This routine needs at least {minimum} source experiment(s).")
+        return self.sources
+
+    def evaluation(self, name: str, params: dict[str, Any], source: Source) -> pd.DataFrame:
+        """Return a stored evaluator output, or explain how to produce it."""
+        key = evaluation_key(name, params, source)
+        frame = self.workspace.read_evaluation(name, key) if self.workspace else None
+        if frame is None:
+            command = (
+                f"mlwiz-plot evaluate {name} --root {self.root or '.'} --source {source.path} "
+                f"--params '{json.dumps(params, sort_keys=True)}'"
+            )
+            if self.workspace is not None:
+                command += f" --workspace {self.workspace.folder}"
+            raise LookupError(f"No stored output for evaluator '{name}'. Run:\n{command}")
+        return frame
+
+    def splits_file(self, source: Source) -> Path:
+        """The data splits file of ``source`` (launch manifest, else a unique match)."""
+        from mlwiz.analysis.context import data_splits_file
+
+        info = data_splits_file(source.path)
+        if info["file"] is None:
+            detail = "several candidates: " + ", ".join(info["candidates"]) if info["candidates"] else "no candidate found"
+            raise LookupError(f"Cannot determine the data splits file of {source.label} ({detail}).")
+        return Path(info["file"])
+
+
+def evaluation_key(name: str, params: dict[str, Any], source: Source) -> str:
+    import hashlib
+
+    material = json.dumps({"name": name, "params": params, "source": str(source.path)}, sort_keys=True, default=str)
+    return hashlib.sha1(material.encode()).hexdigest()[:20]
+
+
+def palette_colors(name: str) -> list[str]:
+    """Return a colour list; Paul Tol palettes are colour-blind safe."""
+    try:
+        from tueplots.constants.color import palettes
+
+        colors = getattr(palettes, name)
+        return [_hex(c) for c in colors]
+    except (ImportError, AttributeError):
+        return list(_FALLBACK_PALETTE)
+
+
+def _hex(color) -> str:
+    if isinstance(color, str):
+        text = str(color)
+        return text if text.startswith("#") or not all(ch in "0123456789abcdefABCDEF" for ch in text) else f"#{text}"
+    from matplotlib.colors import to_hex
+
+    return to_hex(color)
+
+
+def series_styles(count: int, style: dict[str, Any], lines: bool = True) -> list[dict[str, Any]]:
+    """Colour, marker and line style for ``count`` series.
+
+    Colours cycle through the chosen palette while markers and line styles
+    change too, so series stay distinguishable without colour.
+    """
+    colors = palette_colors(style.get("palette", "paultol_muted"))
+    output = []
+    for index in range(count):
+        item = {"color": colors[index % len(colors)], "marker": MARKERS[index % len(MARKERS)]}
+        if lines:
+            item["linestyle"] = LINESTYLES[index % len(LINESTYLES)]
+        output.append(item)
+    return output
+
+
+def rc_params(style: dict[str, Any], nrows: int = 1, ncols: int = 1) -> dict[str, Any]:
+    """Return matplotlib rc settings for a venue bundle and figure grid."""
+    bundle = style.get("bundle", "neurips2024")
+    rc: dict[str, Any] = {}
+    if bundle != "plain":
+        try:
+            from tueplots import bundles
+
+            factory = getattr(bundles, bundle)
+            kwargs: dict[str, Any] = {"nrows": nrows, "ncols": ncols}
+            if bundle in _COLUMN_BUNDLES:
+                kwargs["column"] = style.get("width", "half")
+            else:
+                kwargs["rel_width"] = 1.0 if style.get("width") == "full" else 0.5
+            if bundle in _USETEX_BUNDLES:
+                kwargs["usetex"] = bool(style.get("latex"))
+            try:
+                rc = dict(factory(**kwargs))
+            except TypeError:
+                kwargs.pop("nrows"), kwargs.pop("ncols")
+                rc = dict(factory(**kwargs))
+        except (ImportError, AttributeError):
+            rc = {}
+    if not rc:
+        width = 6.75 if style.get("width") == "full" else 3.25
+        rc = {"figure.figsize": (width, width / 1.618 * nrows / max(ncols, 1)), "font.size": 8, "axes.labelsize": 8, "legend.fontsize": 7, "xtick.labelsize": 7, "ytick.labelsize": 7}
+    width, height = rc.get("figure.figsize", (3.25, 2.0))
+    rc["figure.figsize"] = (width, height * float(style.get("height", 1.0)))
+    rc["text.usetex"] = bool(style.get("latex"))
+    rc.update(
+        {
+            "axes.grid": bool(style.get("grid", True)),
+            "axes.grid.which": "major",
+            "grid.alpha": 0.28,
+            "figure.dpi": 150,
+            "savefig.dpi": 300,
+            "figure.constrained_layout.use": True,
+            "figure.autolayout": False,
+        }
+    )
+    return rc
+
+
+def new_figure(ctx: Context, nrows: int = 1, ncols: int = 1, sharex: bool = False, sharey: bool = False, squeeze: bool = True):
+    """Create a figure sized for the spec's venue style; returns ``(figure, axes)``."""
+    matplotlib, Figure = _matplotlib()
+    rc = rc_params(ctx.style, nrows, ncols)
+    with matplotlib.rc_context(rc):
+        figure = Figure(figsize=rc["figure.figsize"], layout="constrained")
+        axes = figure.subplots(nrows, ncols, sharex=sharex, sharey=sharey, squeeze=squeeze)
+    figure._mlwiz_rc = rc
+    return figure, axes
+
+
+def apply_axes(ax, params: Any, xlabel: str = "", ylabel: str = "", title: str = "") -> None:
+    """Apply :class:`AxesParams` (limits, scales, labels, title) to one axis.
+
+    The automatic ``xlabel``/``ylabel``/``title`` are used when the
+    corresponding parameter is empty.
+    """
+    # Setting a scale resets tick locators, which would drop categorical labels.
+    if getattr(params, "xscale", "linear") != ax.get_xscale():
+        ax.set_xscale(params.xscale)
+    if getattr(params, "yscale", "linear") != ax.get_yscale():
+        ax.set_yscale(params.yscale)
+    import math
+
+    from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
+
+    # Minor log labels collide on short ranges; label 1-2-5 steps there instead.
+    for axis, scale, limits in ((ax.xaxis, ax.get_xscale(), ax.get_xlim()), (ax.yaxis, ax.get_yscale(), ax.get_ylim())):
+        if scale != "log":
+            continue
+        axis.set_minor_formatter(NullFormatter())
+        low, high = sorted(limits)
+        if low > 0 and math.log10(high / low) < 2:
+            axis.set_major_locator(LogLocator(subs=(1.0, 2.0, 5.0)))
+            axis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+    left, right = getattr(params, "xmin", None), getattr(params, "xmax", None)
+    if left is not None or right is not None:
+        ax.set_xlim(left=left, right=right)
+    bottom, top = getattr(params, "ymin", None), getattr(params, "ymax", None)
+    if bottom is not None or top is not None:
+        ax.set_ylim(bottom=bottom, top=top)
+    ax.set_xlabel(getattr(params, "xlabel", "") or xlabel)
+    ax.set_ylabel(getattr(params, "ylabel", "") or ylabel)
+    panel_title = getattr(params, "title", "") or title
+    if panel_title:
+        ax.set_title(panel_title)
+
+
+def outer_labels(axes: Sequence, ncols: int) -> None:
+    """In a panel grid, keep x labels on the bottom panel of each column and y labels on the first column."""
+    count = len(axes)
+    for index, ax in enumerate(axes):
+        if index + ncols < count:
+            ax.set_xlabel("")
+        if index % ncols:
+            ax.set_ylabel("")
+
+
+def finish_legend(figure, axes: Sequence, params: Any) -> None:
+    """Place one legend according to ``params.legend`` (deduplicating entries across panels)."""
+    placement = getattr(params, "legend", "best")
+    if placement == "none":
+        return
+    handles, labels, seen = [], [], set()
+    for ax in axes:
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            if label and not label.startswith("_") and label not in seen:
+                seen.add(label)
+                handles.append(handle)
+                labels.append(label)
+    if not handles:
+        return
+    if placement == "outside right":
+        figure.legend(handles, labels, loc="outside right center", frameon=False)
+    elif placement == "below":
+        figure.legend(handles, labels, loc="outside lower center", ncols=min(len(labels), 4), frameon=False)
+    else:
+        axes[0].legend(handles, labels, loc=placement, frameon=False)
+
+
+def readable(quantity: str) -> str:
+    """Human label for a quantity id such as ``scores:validation_main_score``."""
+    namespace, _, name = quantity.partition(":")
+    if not name:
+        name = namespace
+    elif namespace == "hp":
+        name = name.rsplit(".", 1)[-1]
+    return name.replace("/", " · ").replace("_", " ")
+
+
+@dataclass
+class PlotResult:
+    figure: Any
+    data: pd.DataFrame
+    spec: spec_module.Spec
+    warnings: list[str]
+
+
+@dataclass
+class TableResult:
+    table: pd.DataFrame
+    data: pd.DataFrame
+    spec: spec_module.Spec
+    warnings: list[str]
+
+
+def _data(parsed: spec_module.Spec, ctx: Context, cache: Optional[DataCache]) -> pd.DataFrame:
+    key = spec_module.data_key(parsed)
+    frame = cache.get(key) if cache is not None else None
+    if frame is None:
+        frame = parsed.definition.data(ctx, parsed.params)
+        if not isinstance(frame, pd.DataFrame):
+            raise TypeError(f"Routine '{parsed.routine}' data() must return a DataFrame.")
+        if cache is not None:
+            cache.put(key, frame)
+    return frame
+
+
+def _context(parsed: spec_module.Spec, root: Optional[Path], workspace: Optional[Workspace]) -> Context:
+    return Context(sources=parsed.sources, style=parsed.style, root=root, workspace=workspace)
+
+
+def render_plot(
+    payload: dict[str, Any] | spec_module.Spec,
+    root: Optional[Path] = None,
+    workspace: Optional[Workspace] = None,
+    cache: Optional[DataCache] = None,
+) -> PlotResult:
+    """Validate a plot spec, extract (or reuse) its data and draw it."""
+    parsed = payload if isinstance(payload, spec_module.Spec) else spec_module.parse(payload, root)
+    if parsed.kind != registry.PLOT:
+        raise ValueError("render_plot needs a plot spec.")
+    ctx = _context(parsed, root, workspace)
+    frame = _data(parsed, ctx, cache)
+    matplotlib, _ = _matplotlib()
+    with _RENDER_LOCK:
+        with matplotlib.rc_context(rc_params(parsed.style)):
+            figure = parsed.definition.render(frame, parsed.params, ctx)
+    if frame.empty:
+        ctx.warn("The selected sources produced no data for these parameters.")
+    return PlotResult(figure, frame, parsed, ctx.warnings)
+
+
+def render_table(
+    payload: dict[str, Any] | spec_module.Spec,
+    root: Optional[Path] = None,
+    workspace: Optional[Workspace] = None,
+    cache: Optional[DataCache] = None,
+) -> TableResult:
+    """Validate a table spec, extract (or reuse) its data and lay it out."""
+    parsed = payload if isinstance(payload, spec_module.Spec) else spec_module.parse(payload, root)
+    if parsed.kind != registry.TABLE:
+        raise ValueError("render_table needs a table spec.")
+    ctx = _context(parsed, root, workspace)
+    frame = _data(parsed, ctx, cache)
+    table = parsed.definition.render(frame, parsed.params, ctx)
+    if frame.empty:
+        ctx.warn("The selected sources produced no data for these parameters.")
+    return TableResult(table, frame, parsed, ctx.warnings)
+
+
+def render(payload: dict[str, Any], root: Optional[Path] = None, workspace: Optional[Workspace] = None, cache: Optional[DataCache] = None):
+    """Render a plot or table spec depending on its ``kind``."""
+    if payload.get("kind", registry.PLOT) == registry.TABLE:
+        return render_table(payload, root, workspace, cache)
+    return render_plot(payload, root, workspace, cache)
+
+
+def figure_bytes(figure, fmt: str = "svg") -> bytes:
+    """Serialize a figure (``svg``, ``png``, ``pdf`` or ``pgf``) with its style settings."""
+    if fmt not in {"svg", "png", "pdf", "pgf"}:
+        raise ValueError("Format must be svg, png, pdf or pgf.")
+    matplotlib, _ = _matplotlib()
+    buffer = io.BytesIO()
+    rc = getattr(figure, "_mlwiz_rc", {})
+    with _RENDER_LOCK, matplotlib.rc_context(rc):
+        figure.savefig(buffer, format=fmt, bbox_inches="tight", pad_inches=0.02)
+    return buffer.getvalue()
+
+
+def mark_bold(table: pd.DataFrame, cells: Sequence[tuple[int, str]]) -> pd.DataFrame:
+    """Mark ``(row position, column)`` cells to be emphasized in every output format."""
+    table.attrs.setdefault("bold", [])
+    table.attrs["bold"] = list(table.attrs["bold"]) + [(int(r), str(c)) for r, c in cells]
+    return table
+
+
+_LATEX_ESCAPES = {"&": r"\&", "%": r"\%", "#": r"\#", "_": r"\_", "{": r"\{", "}": r"\}"}
+
+
+def _latex_cell(text: str) -> str:
+    escaped = "".join(_LATEX_ESCAPES.get(ch, ch) for ch in text)
+    return escaped.replace("±", r"$\pm$")
+
+
+def _html_cell(text: str) -> str:
+    from html import escape
+
+    return escape(text)
+
+
+def table_text(table: pd.DataFrame, fmt: str = "markdown", caption: str = "", label: str = "") -> str:
+    """Serialize a formatted table to ``markdown``, ``latex``, ``html`` or ``csv``.
+
+    Cells are plain text (``±`` for spreads); cells registered with
+    :func:`mark_bold` become ``**bold**``, ``\\textbf{}`` or ``<strong>``.
+    """
+    if fmt not in {"markdown", "latex", "html", "csv"}:
+        raise ValueError("Format must be markdown, latex, html or csv.")
+    if fmt == "csv":
+        return table.to_csv(index=False)
+    bold = {(r, c) for r, c in table.attrs.get("bold", [])}
+    columns = [str(c) for c in table.columns]
+    rows = []
+    for position, row in enumerate(table.itertuples(index=False)):
+        cells = []
+        for column, value in zip(columns, row):
+            text = "–" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value)
+            emphasized = (position, column) in bold
+            if fmt == "latex":
+                text = _latex_cell(text) if text != "–" else "--"
+                text = f"\\textbf{{{text}}}" if emphasized else text
+            elif fmt == "html":
+                text = _html_cell(text)
+                text = f"<strong>{text}</strong>" if emphasized else text
+            else:
+                text = text.replace("|", "\\|")
+                text = f"**{text}**" if emphasized else text
+            cells.append(text)
+        rows.append(cells)
+    if fmt == "markdown":
+        lines = ["| " + " | ".join(columns) + " |", "| " + " | ".join("---" for _ in columns) + " |"]
+        lines += ["| " + " | ".join(cells) + " |" for cells in rows]
+        return "\n".join(lines) + "\n"
+    if fmt == "html":
+        head = "".join(f"<th>{_html_cell(c)}</th>" for c in columns)
+        body = "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>" for cells in rows)
+        return f'<table class="analysis-table"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+    alignment = "l" + "c" * (len(columns) - 1)
+    body = [f"\\begin{{tabular}}{{{alignment}}}", "\\toprule", " & ".join(_latex_cell(c) for c in columns) + r" \\", "\\midrule"]
+    body += [" & ".join(cells) + r" \\" for cells in rows]
+    body += ["\\bottomrule", "\\end{tabular}"]
+    if not caption and not label:
+        return "\n".join(body) + "\n"
+    lines = ["\\begin{table}[t]", "\\centering"]
+    if caption:
+        lines.append(f"\\caption{{{caption}}}")
+    if label:
+        lines.append(f"\\label{{{label}}}")
+    lines += body + ["\\end{table}"]
+    return "\n".join(lines) + "\n"
+
+
+def python_script(payload: dict[str, Any], root: Optional[Path] = None, plugins: Sequence[str] = (), fmt: str = "pdf") -> str:
+    """Return a short script that re-renders a spec through the registered routine.
+
+    The script calls :mod:`mlwiz.analysis`, so it always uses the same
+    extraction and drawing code as the dashboard.
+    """
+    spec_text = json.dumps(payload, indent=2, sort_keys=True).replace('"""', '\\"\\"\\"')
+    stem = workspace_slug(payload.get("name") or payload.get("routine", "figure"))
+    plugin_line = f"registry.load_plugins({list(plugins)!r})\n" if plugins else ""
+    root_text = repr(str(root)) if root is not None else "'.'"
+    if payload.get("kind") == registry.TABLE:
+        output = (
+            "result = render.render_table(SPEC, root=ROOT)\n"
+            f"Path('{stem}.tex').write_text(render.table_text(result.table, 'latex'))\n"
+            f"result.data.to_csv('{stem}_data.csv', index=False)\n"
+            "print(render.table_text(result.table, 'markdown'))\n"
+        )
+    else:
+        output = (
+            "result = render.render_plot(SPEC, root=ROOT)\n"
+            f"Path('{stem}.{fmt}').write_bytes(render.figure_bytes(result.figure, '{fmt}'))\n"
+            f"result.data.to_csv('{stem}_data.csv', index=False)\n"
+        )
+    return (
+        '"""Re-render an MLWiz analysis spec with the registered routine.\n\n'
+        "Requires: pip install 'mlwiz[plots]'. Edit SPEC to change parameters;\n"
+        "see `mlwiz-plot list` for every routine and its parameters.\n"
+        '"""\n\n'
+        "import json\nfrom pathlib import Path\n\n"
+        "from mlwiz.analysis import registry, render\n\n"
+        f"{plugin_line}"
+        f"ROOT = Path({root_text})\n"
+        f'SPEC = json.loads(r"""{spec_text}""")\n\n'
+        f"{output}"
+    )
+
+
+def workspace_slug(text: str) -> str:
+    from mlwiz.analysis.workspace import slug
+
+    return slug(text).replace("-", "_")

@@ -10,6 +10,8 @@ MLWiz Documentation
 
    intro
    tutorial
+   analysis
+   analysis_routines
 
 .. toctree::
    :maxdepth: 3

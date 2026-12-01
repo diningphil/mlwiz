@@ -1,0 +1,374 @@
+Plots and tables
+================
+
+``mlwiz.analysis`` turns MLWiz result folders into figures and tables through a
+registry of named *routines*. The dashboard's **Custom plots** tab, the
+``mlwiz-plot`` and ``mlwiz-table`` commands and exported Python scripts all call
+the same routines, so a number shown in the dashboard is computed exactly like
+the one in a paper table.
+
+Install the plotting extra first::
+
+    pip install 'mlwiz[plots]'
+
+Quick start
+-----------
+
+Every routine ships an example that runs on a small synthetic result tree::
+
+    mlwiz-plot examples /tmp/mlwiz_examples          # build the synthetic tree
+    mlwiz-plot list -v                               # routines and parameters
+    mlwiz-plot schema trajectory                     # parameters of one routine
+    mlwiz-plot render spec.json --root RESULTS -o figure.pdf --data figure.csv
+    mlwiz-table spec.json --root RESULTS --format latex --caption "Main results"
+
+In the dashboard, open **Custom plots** and click **Choose plot**. The
+picker shows every template rendered on the synthetic experiments, grouped by
+category: **Standard** holds the MLWiz routines, **Special** holds plugin
+routines and checkpoint evaluators, **My plots** your saved specs. Cards whose
+requirements the selected experiments do not meet say why. Axis limits,
+scales, labels and the legend are re-rendered without re-reading results; data
+parameters (quantities, scope, grouping) re-extract and are cached.
+
+Every routine has a help panel (what it shows, what it needs, how to plot it,
+common pitfalls); the :doc:`analysis_routines` lists the same text with every
+parameter.
+
+Fields follow the experiments
+-----------------------------
+
+The editor derives its choices from the selected experiments
+(:func:`mlwiz.analysis.context.experiment_context`): the quantities they log,
+their data splits, outer folds, configuration ids and hyperparameters (with the
+values they take and whether they vary). Fields you have not edited take
+defaults from that context, for example the validation main score for a
+trajectory or the numeric hyperparameter that looks like a data amount for a
+scaling plot. When you change experiments, values you set are kept while they
+are still valid; an invalid value is replaced and restored as soon as it is
+valid again. Switching to another plot keeps the experiments, the style and any
+field with the same name and type.
+
+The experiment summary also shows the data splits file. Experiments launched
+with this MLWiz version record it in
+``MODEL_ASSESSMENT/experiment_manifest.json``; for older ones it is matched by
+name (``<dataset>_outer<K>_inner<J>.splits`` with the experiment's outer-fold
+count and the dataset name in the experiment folder name) under ``DATA_SPLITS``
+folders next to the results, or under ``--splits-root`` folders.
+
+Quantities named ``hp:<dotted.name>`` read a numeric hyperparameter as if it
+were a logged value, so a learning rate or a data fraction can be an axis or a
+Pareto objective.
+
+Recording what the general routines need
+----------------------------------------
+
+The routines read what MLWiz stores; they do not reconstruct project-specific
+quantities. Three common figures need one extra thing at training time:
+
+Model size (``model_size`` table, Pareto objectives, size scatter plots)
+    Log a metric that returns the number of parameters of the model, for
+    example a metric named ``Parameters`` that returns
+    ``sum(p.numel() for p in model.parameters())`` (or the count of active
+    parameters for a model that grows or prunes). It then appears as
+    ``scores:validation_Parameters`` and ``result:test_Parameters_score``.
+    Without it, ``derived:parameter_count`` counts the tensors of the best
+    checkpoint.
+Data scaling (``data_scaling``)
+    Add a hyperparameter that sets the amount of training data of each run,
+    such as ``data_fraction: [0.125, 0.25, 0.5, 1.0]``, and apply it in the data
+    provider. The routine plots a quantity against it, one line per model, and
+    can fit a power law.
+Pareto frontiers (``pareto_frontier``, ``pareto_front``)
+    Any two or more quantities can be objectives, each with ``min`` or ``max``.
+    Model-selection runs show the whole search; ``relative`` rescales both
+    axes by the configuration MLWiz selected.
+
+``mlwiz-plot examples FOLDER`` writes experiments that have all three
+(``scaling/*`` holds the data-fraction runs), so you can try the routines
+before changing your own code.
+
+Data model
+----------
+
+Quantities are named ``namespace:name``:
+
+``group:name``
+    A per-epoch history stored in ``metrics_data.torch`` (or
+    ``best_checkpoint.pth``), for example ``scores:validation_main_score`` or
+    ``width:total_width``. Wildcards such as ``width:*`` are accepted.
+``result:<split>_<metric>``
+    Final values from ``run_<i>_results.dill``, for example
+    ``result:test_main_score``.
+``derived:parameter_count``, ``derived:best_epoch``, ``derived:epochs``, ``derived:elapsed_seconds``
+    Properties computed from checkpoints and logs.
+``assessment:<split>_<metric>``
+    Aggregates from ``assessment_results.json``.
+
+Histories logged under a slashed top-level key (``width/total_width``) get
+the same id as grouped ones (``width:total_width``).
+
+Files that your own code writes into run folders (a JSONL trajectory, a CSV of
+probe results) are read with :func:`mlwiz.analysis.extract.run_artifacts`::
+
+    extract.run_artifacts(source, "distribution_shift/trajectory.jsonl", scope="final_runs")
+
+It selects runs like every other extractor (scope, ``outer_folds``,
+``configs``), parses JSON, JSONL and CSV, and returns one row per record with
+the run keys, the file's path inside the run (``artifact``) and the record's
+position (``record``). Nested objects become dotted columns. It only reads, and
+it refuses paths that leave the run folder.
+
+The extractors in :mod:`mlwiz.analysis.extract` return tidy
+:class:`pandas.DataFrame` objects with the run keys ``source``, ``scope``,
+``outer_fold``, ``config``, ``inner_fold`` and ``run``. Scopes are
+``final_runs`` and ``model_selection``. Hyperparameters are joined as ``hp.*``
+columns. :mod:`mlwiz.analysis.aggregate` provides means with ``std``
+(``ddof=0``, as MLWiz reports), ``sample_std`` (``ddof=1``), ``sem``, ``ci95``
+or ``minmax`` spreads, smoothing and Pareto ranks (using the same dominance
+rule as MLWiz Pareto model selection).
+
+Endpoints of histories are read at an epoch chosen with ``at``: ``best`` (the
+best checkpoint), ``last``, an epoch number, or ``max:<quantity>`` /
+``min:<quantity>``, the last epoch where that history reaches its extremum.
+All quantities of a run are then read at that same epoch, for example
+``at="max:scores:validation_MulticlassAccuracy"``.
+
+Routines that read runs accept ``outer_folds``, ``configs`` (model-selection
+configuration ids) and ``where``, a mapping from hyperparameter to required
+value such as ``{"theta_prior_scale": 10}``.
+
+Result files are only read. Pickled run results are loaded with a restricted
+unpickler that accepts containers, numbers and tensors and refuses anything
+else; checkpoints are loaded with ``torch.load(weights_only=True)``.
+
+Specs
+-----
+
+A spec is a JSON document that names a routine and its parameters; it never
+contains code:
+
+.. code-block:: json
+
+    {
+      "version": 1,
+      "kind": "plot",
+      "routine": "trajectory",
+      "name": "Width over training",
+      "sources": [{"path": "adaptive_mlp", "label": "Adaptive MLP"}],
+      "params": {"quantities": ["width:total_width"], "ymin": 0},
+      "style": {"bundle": "neurips2024", "palette": "paultol_muted", "width": "half"}
+    }
+
+Sources are experiment folders relative to the results root; paths outside the
+root are rejected, as are unknown routines, unknown parameters and values
+outside a parameter's choices. Styles use `tueplots <https://github.com/pnkraemer/tueplots>`_
+bundles and colour-blind-safe Paul Tol palettes.
+
+Workspaces
+----------
+
+Saved specs, evaluator outputs and caches live in a workspace tied to the
+results root, by default ``~/.cache/mlwiz/workspaces/<hash of the root>/``.
+Reopening the dashboard on the same folder shows the same saved specs. Override
+the location with ``--workspace`` or the ``MLWIZ_WORKSPACE_HOME`` environment
+variable. A workspace can never be placed inside the results root.
+
+Why routines and plugins
+------------------------
+
+Figures and tables for a paper are usually produced by many hands over many
+months: several people, and increasingly coding agents that start every
+session without memory of the previous one. If each of them writes its own
+script, the same number gets computed in slightly different ways: another
+cohort folder, ``ddof=0`` here and ``ddof=1`` there, the best epoch in one plot
+and the last in another, model-selection runs mixed with final runs. Nobody
+notices until the paper's figure and table disagree.
+
+The harness avoids this by making every output go through one registry:
+
+- **One implementation per figure.** A routine is written once, tested once
+  and reused by the dashboard, ``mlwiz-plot``/``mlwiz-table`` and exported
+  scripts. An agent asked for "the Pareto plot again, on the new runs" reuses
+  ``pareto_frontier`` instead of writing a new script.
+- **A spec records the decision.** The JSON spec names the routine, the
+  experiments and every parameter, so a later session (human or agent) can
+  re-render exactly the same figure, see how it was made, or change one
+  parameter. Specs contain no code, so the dashboard can render specs received
+  from a browser safely.
+- **Help and requirements travel with the routine.** ``help``, ``requires``
+  and ``derive`` say what a figure shows, what the experiments must contain and
+  which values are valid. The dashboard shows them to people; ``mlwiz-plot
+  docs`` and ``mlwiz-plot schema`` show them to agents, which then do not need
+  to guess metric names or reverse-engineer result folders.
+- **Results stay read-only.** Routines only read results; saved specs and
+  evaluator outputs go to the workspace, so no session can corrupt an
+  experiment.
+
+Plugins keep this contract for project-specific figures. A plugin is an
+ordinary Python module that registers routines when it is imported with
+``--plugins``; MLWiz itself does not change. Before writing one, ask whether
+the figure is general: a routine that takes its quantities, hyperparameters
+and objectives as parameters belongs in MLWiz, where every project benefits.
+Put in a plugin only what depends on your project's own artifacts, such as a
+file format your models write. When your results lack what a general routine
+needs (a parameter-count metric, a data-amount hyperparameter), record it in
+the next runs rather than special-casing the routine.
+
+Adding a routine
+----------------
+
+Project routines live in a plugin module that is imported with
+``--plugins``::
+
+    mlwiz-dashboard --logdir RESULTS --plugins myproject.analysis
+    mlwiz-plot render spec.json --root RESULTS --plugins myproject.analysis
+
+A routine is a parameter dataclass, a ``data`` function that returns a
+DataFrame (cached on the data-stage parameters) and a draw function:
+
+.. literalinclude:: ../tests/analysis/plugin_example.py
+   :language: python
+
+To build one:
+
+1. Run ``mlwiz-plot list -v`` and check that no existing routine, or a new
+   parameter of one, already does what you need.
+2. Create a module importable from your project, for example
+   ``src/myproject/analysis.py``, and name routines ``myproject.<name>``.
+3. Declare the parameters as a dataclass. Inherit
+   :class:`~mlwiz.analysis.registry.AxesParams` for plots and use
+   :class:`~mlwiz.analysis.routines.SelectionParams` fields if the routine reads
+   runs, so scope, outer folds, configurations and ``where`` work as elsewhere.
+4. Write the ``data`` function with :mod:`mlwiz.analysis.extract` and
+   :mod:`mlwiz.analysis.aggregate`. Do not open files under the results root
+   yourself: MLWiz artifacts have dedicated extractors, and files your code
+   writes are read with :func:`~mlwiz.analysis.extract.run_artifacts`. If
+   something cannot be read through these functions, extend them instead of
+   working around them. The function should return tidy rows; the result is
+   cached and exported as CSV.
+5. Write the draw function with :func:`~mlwiz.analysis.render.new_figure`,
+   :func:`~mlwiz.analysis.render.apply_axes` and
+   :func:`~mlwiz.analysis.render.finish_legend`.
+6. Register it with a category, help, requirements and at least one template
+   that renders on the synthetic experiments (``mlwiz-plot examples``). Extend
+   your test data if the synthetic experiments lack what the routine needs.
+7. Check it: ``mlwiz-plot docs --plugins myproject.analysis`` for the help
+   text, ``mlwiz-plot render`` on a spec, and a test like
+   ``tests/analysis/test_render.py::test_documented_plugin_registers_and_renders``.
+8. Save the specs of reported figures next to the manuscript, together with
+   the ``--data`` CSV.
+
+Guidelines:
+
+- Declare every option with :func:`mlwiz.analysis.registry.param`; mark options
+  that only change appearance with ``stage="draw"``.
+- Inherit :class:`~mlwiz.analysis.registry.AxesParams` for plots and call
+  :func:`~mlwiz.analysis.render.apply_axes` so axis controls work.
+- Prefix project routine names (``project.``) and prefer adding a parameter to
+  an existing routine over writing a near-copy. A general routine belongs in
+  MLWiz; keep in a plugin only what depends on your project's own artifacts.
+- Give the routine a ``category`` (one of
+  :data:`~mlwiz.analysis.registry.CATEGORIES`), ``help`` built with
+  :func:`~mlwiz.analysis.registry.routine_help`, ``requires`` (for example
+  ``{"artifact": "my_folder/*.jsonl"}`` or ``{"quantity_like": ["*parameters*"]}``)
+  and one or more ``templates``. Plugin routines are listed under **Special**.
+- Set ``derive`` on a parameter so the editor offers only values present in
+  the selected experiments (``quantities``, ``histories``, ``hyperparameters``,
+  ``groupings``, ...), and ``default_from`` to follow a context default
+  (``selection_score``, ``data_hyperparameter``, ...). Use ``section`` and the
+  routine ``layout`` to group fields under data, runs, axes and appearance.
+- ``mlwiz-plot docs --plugins myproject.analysis`` prints the reference of
+  your routines.
+- In panel grids, call :func:`~mlwiz.analysis.render.outer_labels` so axis
+  labels appear only on the outer panels.
+- Tables register with :func:`~mlwiz.analysis.registry.register_table`; their
+  format function returns a DataFrame of display strings, and
+  :func:`~mlwiz.analysis.render.mark_bold` marks cells for emphasis. The
+  built-in ``summary`` table can pivot sources labelled ``"Dataset / Model"``
+  into rows and columns with ``label_split`` and print ``mean (std)`` with
+  ``spread_format="()"``.
+
+Checkpoint re-evaluation
+------------------------
+
+Routines that need to load models and data (for example, accuracy under a
+distribution shift) are split in two. An *evaluator*, registered with
+:func:`~mlwiz.analysis.registry.register_evaluator`, runs only from the command
+line, where the user decides to execute it::
+
+    mlwiz-plot evaluate project.shift_accuracy --root RESULTS --source my_exp \
+        --params '{"shift": 0.5}' --plugins myproject.analysis
+
+It writes a CSV and its metadata to the workspace. Plot routines read the
+stored output with :meth:`mlwiz.analysis.render.Context.evaluation`; when it is
+missing, the dashboard shows the exact command to run. The dashboard therefore
+never imports model code or loads full pickles, so a spec received from a
+browser cannot execute arbitrary code.
+
+Loading models and data
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Evaluators rebuild runs with :mod:`mlwiz.analysis.checkpoints` instead of
+re-implementing it. Every MLWiz run records its configuration, which includes
+the model class and hyperparameters and the dataset, data provider and loader
+settings, and its input and target dimensions (``model_manifest.json``).
+:func:`~mlwiz.analysis.checkpoints.iter_loaded_runs` yields every run of an
+experiment, selected like :func:`~mlwiz.analysis.extract.iter_runs`, as a
+:class:`~mlwiz.analysis.checkpoints.LoadedRun`:
+
+``run.model``
+    The model built from the run's configuration with the ``best`` or
+    ``last`` checkpoint loaded, on the requested device, in evaluation mode.
+``run.loaders(batch_size=None, shuffle=False)``
+    The data of the run's fold: ``training``, ``validation`` and ``test`` of
+    the outer split for final runs, ``training`` and ``validation`` of the
+    inner fold for model-selection runs. Batches come in a fixed order.
+``run.keys()``
+    The run-identity columns to put in every output row, so plots can join the
+    output with other extractors.
+``run.config``, ``run.epoch``, ``run.checkpoint``
+    The configuration, the checkpoint's epoch and its path.
+
+Data providers are built only when ``loaders()`` is called and are shared by
+the runs of a fold. Relative storage and splits paths are resolved against
+the current folder and ``data_root`` (the folder the experiment was launched
+from). For a single run, use :func:`~mlwiz.analysis.checkpoints.load_run`.
+
+Some models need setup that the project's training code normally does before
+their state can be restored, for example a model that grows or prunes layers
+and needs its optimizer attached. Pass ``prepare(model, config)``; it runs after
+the model is built and moved to the device and before the checkpoint is
+loaded. :func:`~mlwiz.analysis.checkpoints.configured_optimizer` builds the
+optimizer the run's configuration declares::
+
+    def prepare(model, config):
+        model.set_optimizer(checkpoints.configured_optimizer(model, config))
+
+    runs = checkpoints.iter_loaded_runs(ctx, source, prepare=prepare)
+
+.. literalinclude:: ../tests/analysis/evaluator_example.py
+   :language: python
+
+Testing an evaluator
+^^^^^^^^^^^^^^^^^^^^
+
+Test in two steps. First, call the evaluator directly on a small real
+experiment; ``tests/analysis/test_checkpoints.py`` builds one (an MLP on fake
+MNIST, two epochs, about ten seconds) and checks that the rebuilt model has
+exactly the stored weights, that the loaders follow each run's fold, and that
+the example evaluator gives plausible accuracies::
+
+    routine = registry.get("project.test_accuracy", registry.EVALUATOR)
+    ctx = render.Context(sources=[extract.Source("mlp", experiment)], root=root)
+    frame = routine.render(ctx, registry.parse_params(routine.params, {}))
+
+Then run it through the command line and read the stored output back the way a
+plot does, with the same parameters (defaults included, since they are part
+of the stored output's key)::
+
+    mlwiz-plot evaluate project.test_accuracy --root RESULTS --source mlp_FakeMNIST \
+        --plugins myproject.analysis
+    ctx.evaluation("project.test_accuracy", {"split": "test", "checkpoint": "best", "device": "cpu"}, source)
+
+The synthetic experiments of ``mlwiz-plot examples`` contain checkpoints but
+no model class, so they only test reading checkpoint tensors.

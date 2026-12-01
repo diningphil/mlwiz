@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools]
 packages = [
     "mlwiz",
+    "mlwiz.analysis",
     "mlwiz.data",
     "mlwiz.evaluation",
     "mlwiz.experiment",
@@ -49,6 +50,9 @@ dependencies = [
     "gpustat",
 ]
 
+[project.optional-dependencies]
+plots = ["matplotlib>=3.7", "tueplots>=0.2.6"]
+
 
 [project.urls]
 "Homepage" = "https://mlwiz.readthedocs.io/en/latest/"
@@ -59,6 +63,8 @@ mlwiz-data = "mlwiz.build_dataset:main"
 mlwiz-exp = "mlwiz.launch_experiment:main"
 mlwiz-config-duplicator = "mlwiz.config_duplicator:main"
 mlwiz-dashboard = "mlwiz.ui.dashboard:main"
+mlwiz-plot = "mlwiz.analysis.cli:plot_main"
+mlwiz-table = "mlwiz.analysis.cli:table_main"
 mlwiz-dashboard-export = "mlwiz.ui.dashboard_snapshot:export_main"
 mlwiz-dashboard-import = "mlwiz.ui.dashboard_snapshot:import_main"
 

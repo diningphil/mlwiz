@@ -1,5 +1,47 @@
 # Changelog
 
+## [1.8.0]
+
+## Added
+
+- added `mlwiz.analysis`, a plot and table harness built on a registry of
+  named routines; the dashboard, the new `mlwiz-plot` and `mlwiz-table`
+  commands and exported Python scripts all call the same routines, so a number
+  is computed the same way everywhere
+- added built-in routines: training trajectories, endpoint distributions,
+  scatter plots, experiment comparisons, metric against hyperparameter,
+  heatmaps, Pareto frontiers (any objectives, per-panel, relative to the
+  selected configuration), data scaling with power-law fits, and summary,
+  ranking, significance, Pareto-front and model-size tables
+- added JSON specs that contain no code, saved in a per-results-root workspace
+  outside the results folder, with export to PDF, PNG, SVG, PGF, CSV and a
+  standalone Python script
+- added `--plugins` to load project routines and `register_evaluator` for
+  checkpoint re-evaluation that runs only from the command line
+- added the dashboard **Custom plots** tab with a template picker (Standard,
+  Special and My plots), per-routine help and requirement checks, and fields
+  whose choices and defaults are derived from the selected experiments
+- added `hp:<name>` quantities that read numeric hyperparameters as values
+- added `extract.run_artifacts` to read JSON, JSONL and CSV files that project
+  code writes into run folders, with run keys and the usual run selection
+- added `mlwiz.analysis.checkpoints` for evaluators: `iter_loaded_runs` and
+  `load_run` rebuild each run's model from its recorded configuration, load
+  the best or last checkpoint, and give the data loaders of the run's fold
+- added `MODEL_ASSESSMENT/experiment_manifest.json`, written at launch, which
+  records the data splits file; older experiments are matched by name, and
+  `--splits-root` adds search folders to the dashboard
+- added synthetic example experiments (`mlwiz-plot examples`), including
+  parameter-count metrics and data-fraction runs
+- added `mlwiz-plot docs` and the generated routine reference
+  `docs/analysis_routines.rst`, plus a guide on why and how to write plugins
+- added the `plots` extra (`pip install 'mlwiz[plots]'`) for matplotlib and
+  tueplots
+
+## Changed
+
+- moved result-folder discovery and artifact reading shared by the dashboard
+  and the harness into `mlwiz.analysis.artifacts`
+
 ## [1.7.8]
 
 ## Fixed
