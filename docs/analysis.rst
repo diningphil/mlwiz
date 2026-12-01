@@ -304,3 +304,71 @@ stored output with :meth:`mlwiz.analysis.render.Context.evaluation`; when it is
 missing, the dashboard shows the exact command to run. The dashboard therefore
 never imports model code or loads full pickles, so a spec received from a
 browser cannot execute arbitrary code.
+
+Loading models and data
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Evaluators rebuild runs with :mod:`mlwiz.analysis.checkpoints` instead of
+re-implementing it. Every MLWiz run records its configuration, which includes
+the model class and hyperparameters and the dataset, data provider and loader
+settings, and its input and target dimensions (``model_manifest.json``).
+:func:`~mlwiz.analysis.checkpoints.iter_loaded_runs` yields every run of an
+experiment, selected like :func:`~mlwiz.analysis.extract.iter_runs`, as a
+:class:`~mlwiz.analysis.checkpoints.LoadedRun`:
+
+``run.model``
+    The model built from the run's configuration with the ``best`` or
+    ``last`` checkpoint loaded, on the requested device, in evaluation mode.
+``run.loaders(batch_size=None, shuffle=False)``
+    The data of the run's fold: ``training``, ``validation`` and ``test`` of
+    the outer split for final runs, ``training`` and ``validation`` of the
+    inner fold for model-selection runs. Batches come in a fixed order.
+``run.keys()``
+    The run-identity columns to put in every output row, so plots can join the
+    output with other extractors.
+``run.config``, ``run.epoch``, ``run.checkpoint``
+    The configuration, the checkpoint's epoch and its path.
+
+Data providers are built only when ``loaders()`` is called and are shared by
+the runs of a fold. Relative storage and splits paths are resolved against
+the current folder and ``data_root`` (the folder the experiment was launched
+from). For a single run, use :func:`~mlwiz.analysis.checkpoints.load_run`.
+
+Some models need setup that the project's training code normally does before
+their state can be restored, for example a model that grows or prunes layers
+and needs its optimizer attached. Pass ``prepare(model, config)``; it runs after
+the model is built and moved to the device and before the checkpoint is
+loaded. :func:`~mlwiz.analysis.checkpoints.configured_optimizer` builds the
+optimizer the run's configuration declares::
+
+    def prepare(model, config):
+        model.set_optimizer(checkpoints.configured_optimizer(model, config))
+
+    runs = checkpoints.iter_loaded_runs(ctx, source, prepare=prepare)
+
+.. literalinclude:: ../tests/analysis/evaluator_example.py
+   :language: python
+
+Testing an evaluator
+^^^^^^^^^^^^^^^^^^^^
+
+Test in two steps. First, call the evaluator directly on a small real
+experiment; ``tests/analysis/test_checkpoints.py`` builds one (an MLP on fake
+MNIST, two epochs, about ten seconds) and checks that the rebuilt model has
+exactly the stored weights, that the loaders follow each run's fold, and that
+the example evaluator gives plausible accuracies::
+
+    routine = registry.get("project.test_accuracy", registry.EVALUATOR)
+    ctx = render.Context(sources=[extract.Source("mlp", experiment)], root=root)
+    frame = routine.render(ctx, registry.parse_params(routine.params, {}))
+
+Then run it through the command line and read the stored output back the way a
+plot does, with the same parameters (defaults included, since they are part
+of the stored output's key)::
+
+    mlwiz-plot evaluate project.test_accuracy --root RESULTS --source mlp_FakeMNIST \
+        --plugins myproject.analysis
+    ctx.evaluation("project.test_accuracy", {"split": "test", "checkpoint": "best", "device": "cpu"}, source)
+
+The synthetic experiments of ``mlwiz-plot examples`` contain checkpoints but
+no model class, so they only test reading checkpoint tensors.

@@ -1,0 +1,124 @@
+"""Rebuilding models and data from a real (tiny) MLWiz experiment."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+
+from mlwiz.analysis import checkpoints, extract, registry, render
+from mlwiz.analysis.cli import plot_main
+from mlwiz.analysis.workspace import Workspace
+from mlwiz.data.util import preprocess_data
+from mlwiz.launch_experiment import evaluation
+from mlwiz.static import CONFIG_FILE, DEBUG, SKIP_SPLITS_CHECK
+
+REPOSITORY = Path(__file__).parents[2]
+
+
+class _Args:
+    def __init__(self, **values):
+        self.__dict__.update(values)
+
+
+@pytest.fixture(scope="module")
+def experiment(tmp_path_factory):
+    """One MLP experiment on fake MNIST: 3 outer folds, 2 inner folds, 2 epochs."""
+    folder = tmp_path_factory.mktemp("checkpoints")
+    data_config = yaml.safe_load((REPOSITORY / "tests/integration/DATA_CONFIGS/config_FakeMNIST.yml").read_text())
+    data_config["splitter"]["splits_folder"] = str(folder / "DATA_SPLITS")
+    data_config["dataset"]["args"]["storage_folder"] = str(folder / "DATA")
+    data_config[SKIP_SPLITS_CHECK] = False
+    preprocess_data(data_config)
+
+    configs = folder / "MODEL_CONFIGS"
+    shutil.copytree(REPOSITORY / "tests/integration/MODEL_CONFIGS", configs)
+    dataset = yaml.safe_load((configs / "dataset/fake_mnist.yml").read_text())
+    dataset["storage_folder"] = str(folder / "DATA")
+    dataset["data_splits_file"] = str(folder / "DATA_SPLITS/FakeMNIST/FakeMNIST_outer3_inner2.splits")
+    (configs / "dataset/fake_mnist.yml").write_text(yaml.safe_dump(dataset))
+    settings = yaml.safe_load((configs / "experiment/default.yml").read_text())
+    settings.update(result_folder=str(folder / "RESULTS"), risk_assessment_training_runs=1)
+    (configs / "experiment/default.yml").write_text(yaml.safe_dump(settings))
+    model = yaml.safe_load((configs / "config_MLP.yml").read_text())
+    model["experiment"]["model_selection_training_runs"] = 1
+    (configs / "config_MLP.yml").write_text(yaml.safe_dump(model))
+
+    evaluation(_Args(**{CONFIG_FILE: str(configs / "config_MLP.yml"), DEBUG: True, SKIP_SPLITS_CHECK: False}))
+    return folder / "RESULTS" / "mlp_FakeMNIST"
+
+
+def test_dashboard_never_imports_checkpoint_loading():
+    code = "import sys, mlwiz.ui.dashboard, mlwiz.ui.analysis_api, mlwiz.analysis.routines; print('mlwiz.analysis.checkpoints' in sys.modules)"
+    output = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=REPOSITORY)
+    assert output.stdout.strip() == "False"
+
+
+def test_load_run_rebuilds_the_trained_model(experiment):
+    ref = next(extract.iter_runs(experiment, extract.FINAL_RUNS))
+    run = checkpoints.load_run(ref, experiment)
+    stored = torch.load(ref.path / "best_checkpoint.pth", map_location="cpu", weights_only=True)["model_state"]
+    for name, tensor in run.model.state_dict().items():
+        assert torch.equal(tensor, stored[name])
+    assert not run.model.training and run.epoch >= 1
+    assert checkpoints.fold_counts(experiment) == (3, 2)
+    assert run.keys()["outer_fold"] == 1 and run.keys()["scope"] == extract.FINAL_RUNS
+
+
+def test_prepare_runs_before_the_checkpoint_is_loaded(experiment):
+    ref = next(extract.iter_runs(experiment, extract.FINAL_RUNS))
+    seen = {}
+
+    def prepare(model, config):
+        seen["optimizer"] = checkpoints.configured_optimizer(model, config)
+        seen["untrained"] = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+
+    run = checkpoints.load_run(ref, experiment, prepare=prepare)
+    assert type(seen["optimizer"].optimizer).__name__ == "Adam"
+    assert any(not torch.equal(seen["untrained"][name], tensor) for name, tensor in run.model.state_dict().items())
+
+
+def test_loaders_follow_the_run_fold(experiment):
+    ref = next(extract.iter_runs(experiment, extract.FINAL_RUNS, outer_folds=[2]))
+    run = checkpoints.load_run(ref, experiment)
+    loaders = run.loaders(batch_size=8)
+    assert set(loaders) == {"training", "validation", "test"}
+    inputs, targets = next(iter(loaders["test"]))
+    with torch.no_grad():
+        output = run.model(inputs)
+    assert output[0].shape[0] == targets.shape[0]
+
+    selection = next(extract.iter_runs(experiment, extract.MODEL_SELECTION, outer_folds=[1], configs=[2]))
+    inner = checkpoints.load_run(selection, experiment, checkpoint="last").loaders()
+    assert set(inner) == {"training", "validation"}
+    with pytest.raises(ValueError):
+        checkpoints.load_run(ref, experiment, checkpoint="worst")
+
+
+def test_iter_loaded_runs_shares_data_per_fold(experiment):
+    ctx = render.Context(sources=[extract.Source("mlp", experiment)], root=experiment.parent)
+    runs = list(checkpoints.iter_loaded_runs(ctx, ctx.sources[0], scope=extract.MODEL_SELECTION, outer_folds=[1]))
+    assert len({(run.ref.config, run.ref.inner_fold) for run in runs}) == len(runs) > 1
+    same_fold = [run for run in runs if run.ref.inner_fold == 1]
+    assert same_fold[0].data_provider() is same_fold[1].data_provider()
+
+
+def test_evaluator_end_to_end(experiment, workspace_home):
+    from tests.analysis import evaluator_example  # noqa: F401  (registers the evaluator)
+
+    root = experiment.parent
+    routine = registry.get("project.test_accuracy", registry.EVALUATOR)
+    ctx = render.Context(sources=[extract.Source("mlp", experiment)], root=root, workspace=Workspace(root))
+    params = registry.parse_params(routine.params, {})
+    frame = routine.render(ctx, params)
+    assert len(frame) == 3 and frame["accuracy"].between(0, 100).all()
+
+    command = ["evaluate", "project.test_accuracy", "--root", str(root), "--source", experiment.name, "--label", "mlp", "--plugins", "tests.analysis.evaluator_example"]
+    assert plot_main(command) == 0
+    stored = ctx.evaluation("project.test_accuracy", registry.params_to_dict(params), ctx.sources[0])
+    assert stored["accuracy"].tolist() == pytest.approx(frame["accuracy"].tolist())

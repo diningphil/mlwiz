@@ -24,6 +24,9 @@
 - added `hp:<name>` quantities that read numeric hyperparameters as values
 - added `extract.run_artifacts` to read JSON, JSONL and CSV files that project
   code writes into run folders, with run keys and the usual run selection
+- added `mlwiz.analysis.checkpoints` for evaluators: `iter_loaded_runs` and
+  `load_run` rebuild each run's model from its recorded configuration, load
+  the best or last checkpoint, and give the data loaders of the run's fold
 - added `MODEL_ASSESSMENT/experiment_manifest.json`, written at launch, which
   records the data splits file; older experiments are matched by name, and
   `--splits-root` adds search folders to the dashboard

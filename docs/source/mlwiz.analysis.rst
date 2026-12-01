@@ -65,6 +65,14 @@ analysis.workspace
    :undoc-members:
    :show-inheritance:
 
+analysis.checkpoints
+-----------------------
+
+.. automodule:: mlwiz.analysis.checkpoints
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 analysis.artifacts
 -----------------------
 
