@@ -96,7 +96,7 @@
     tree: null,
     details: null,
     selectedPath: storedState.selectedPath || null,
-    activeTab: ["analysis", "risk-analysis", "configuration-space"].includes(storedState.activeTab)
+    activeTab: ["analysis", "risk-analysis", "configuration-space", "custom-plots"].includes(storedState.activeTab)
       ? storedState.activeTab
       : "runs",
     configurationSpaceExperiment: storedState.configurationSpaceExperiment || null,
@@ -692,8 +692,10 @@
       if (load) loadConfigurationSpace();
     } else if (customPlots) {
       window.MLWizCustomPlots?.activate();
-    } else if (state.details) {
+    } else if (state.details?.selection?.path === state.selectedPath) {
       renderCharts();
+    } else if (load && state.selectedPath && state.tree) {
+      loadDetails(state.selectedPath, { quiet: true });
     }
   }
 
@@ -4067,7 +4069,7 @@
         await loadAnalysisData({ quiet: true });
       } else if (state.activeTab === "configuration-space") {
         await loadConfigurationSpace({ quiet: true });
-      } else if (state.selectedPath) {
+      } else if (state.activeTab === "runs" && state.selectedPath) {
         await loadDetails(state.selectedPath, { preserveScroll: true, quiet: true });
       }
     } catch (error) {

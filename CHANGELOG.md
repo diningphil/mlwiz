@@ -20,6 +20,8 @@
   are read without treating the elapsed time as test results, and the elapsed
   time is kept
 - synthetic example model-selection runs no longer contain test results
+- the dashboard stays on Custom plots when the page is reloaded or the results
+  refresh, instead of returning to the run explorer
 
 ## [1.8.0]
 
