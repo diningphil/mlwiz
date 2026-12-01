@@ -32,6 +32,7 @@ routine and send JSON parameters; it can never send code.
 from __future__ import annotations
 
 import dataclasses
+import difflib
 import importlib
 import re
 import threading
@@ -470,7 +471,11 @@ def get(name: str, kind: Optional[str] = None) -> Routine:
     with _LOCK:
         routine = _ROUTINES.get(name)
     if routine is None:
-        raise KeyError(f"No routine named '{name}' is registered.")
+        with _LOCK:
+            names = list(_ROUTINES)
+        close = difflib.get_close_matches(name, names, n=1, cutoff=0.6)
+        hint = f" Did you mean '{close[0]}'?" if close else " Is the plugin that registers it loaded (--plugins)?"
+        raise KeyError(f"No routine named '{name}' is registered.{hint}")
     if kind is not None and routine.kind != kind:
         raise KeyError(f"Routine '{name}' is a {routine.kind}, not a {kind}.")
     return routine
@@ -601,18 +606,25 @@ def parse_params(params: type, values: Optional[dict[str, Any]]) -> Any:
     known = {item.name: item for item in dataclasses.fields(params)}
     unknown = sorted(set(values) - set(known))
     if unknown:
-        raise ValueError(f"Unknown parameter(s): {', '.join(unknown)}.")
+        hints_text = []
+        for name in unknown:
+            close = difflib.get_close_matches(name, list(known), n=1, cutoff=0.6)
+            hints_text.append(f"'{name}'" + (f" (did you mean '{close[0]}'?)" if close else ""))
+        raise ValueError(f"Unknown parameter(s): {', '.join(hints_text)}. Valid parameters: {', '.join(known)}.")
     kwargs = {}
     for name, item in known.items():
         if name not in values:
             continue
-        value = _coerce(name, values[name], hints[name])
+        try:
+            value = _coerce(name, values[name], hints[name])
+        except ValueError as error:
+            raise ValueError(f"{error} Got {values[name]!r}.") from error
         choices = item.metadata.get("choices")
         if choices is not None and value is not None:
             candidates = value if isinstance(value, list) else [value]
             invalid = [v for v in candidates if v not in choices]
             if invalid:
-                raise ValueError(f"Parameter '{name}' must be one of {choices}.")
+                raise ValueError(f"Parameter '{name}' must be one of {choices}; got {', '.join(map(repr, invalid))}.")
         kwargs[name] = value
     return params(**kwargs)
 

@@ -41,6 +41,14 @@ analysis.context
    :undoc-members:
    :show-inheritance:
 
+analysis.diagnose
+-----------------------
+
+.. automodule:: mlwiz.analysis.diagnose
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 analysis.render
 -----------------------
 

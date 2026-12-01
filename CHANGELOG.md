@@ -39,6 +39,11 @@
 
 ## Changed
 
+- Custom plots explain empty or failed renders: each field that finds nothing
+  in the selected experiments is named with the missing value, the closest
+  matches and the run scope that has it (`mlwiz.analysis.diagnose`); routine
+  failures say at which stage they happened, and spec errors suggest the
+  intended parameter or routine name
 - moved result-folder discovery and artifact reading shared by the dashboard
   and the harness into `mlwiz.analysis.artifacts`
 - the harness picks best epochs and configurations (`at="max:..."`/`"min:..."`,

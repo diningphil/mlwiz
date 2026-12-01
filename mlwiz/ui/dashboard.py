@@ -2310,7 +2310,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_error(HTTPStatus.NOT_FOUND, "Page not found.")
         except (ValueError, KeyError, FileNotFoundError, LookupError) as error:
-            self._send_error(HTTPStatus.BAD_REQUEST, str(error).strip("'\""))
+            self._send_analysis_error(error)
         return True
 
     def _analysis_post(self, parsed) -> bool:
@@ -2330,7 +2330,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 return True
             self._send_json(getattr(service, method)(payload) if method != "clear_cache" else service.clear_cache())
         except (ValueError, KeyError, TypeError, FileNotFoundError, LookupError, json.JSONDecodeError) as error:
-            self._send_error(HTTPStatus.BAD_REQUEST, str(error).strip("'\""))
+            self._send_analysis_error(error)
         except Exception as error:  # noqa: BLE001 - surface routine failures in the UI
             self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, f"{type(error).__name__}: {error}")
         return True
@@ -2580,6 +2580,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
     def _send_error(self, status: HTTPStatus, message: str) -> None:
         """Send a structured JSON error response."""
         self._send_json({"error": message}, status=status)
+
+    def _send_analysis_error(self, error: Exception) -> None:
+        """Send a Custom plots error as ``{"error": headline, "details": [reasons]}``."""
+        message = getattr(error, "message", None) or str(error).strip("'\"")
+        self._send_json({"error": message, "details": list(getattr(error, "details", []))}, status=HTTPStatus.BAD_REQUEST)
 
     def _send_file(self, path: Path) -> None:
         """Serve one bundled frontend asset with its inferred content type."""

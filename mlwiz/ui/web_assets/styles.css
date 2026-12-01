@@ -771,7 +771,12 @@ html[data-theme="dark"] .configuration-space-panel > header button:hover { backg
 .cp-preview.cp-busy { opacity: .55; }
 .cp-preview img { width: 100%; max-width: 100%; height: auto; }
 .cp-empty { color: var(--faint); font-size: 0.6875rem; }
-.cp-warnings { margin: 0; padding-left: 18px; color: #7d6333; font-size: 0.5625rem; }
+.cp-warnings { margin: 0; padding-left: 18px; color: #7d6333; font-size: 0.6875rem; line-height: 1.5; }
+.cp-warnings:not(:empty) { padding: 10px 14px 10px 30px; border: 1px solid #eadfc9; border-radius: 9px; background: #fff9ea; }
+.cp-warnings li + li { margin-top: 4px; }
+.cp-notice-title { font-weight: 700; }
+.cp-notice-details { margin: 6px 0 0; padding-left: 18px; }
+.cp-notice-details li + li { margin-top: 4px; }
 .cp-divider { width: 1px; height: 20px; background: var(--line); }
 .cp-download-group { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .cp-spec-details summary { color: var(--muted); font-size: 0.5625rem; font-weight: 750; cursor: pointer; }

@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -27,6 +29,7 @@ from mlwiz.analysis import spec as spec_module
 from mlwiz.analysis.extract import Source
 from mlwiz.analysis.workspace import Workspace
 
+_LOG = logging.getLogger(__name__)
 _RENDER_LOCK = threading.RLock()
 _COLUMN_BUNDLES = {"aaai2024", "aistats2025", "cvpr2024", "icml2024", "probnum2025", "uai2023"}
 _USETEX_BUNDLES = {"colm2026", "cvpr2024", "iclr2024", "icml2024", "neurips2024"}
@@ -37,6 +40,18 @@ LINESTYLES = ["-", "--", "-.", ":", (0, (5, 1)), (0, (3, 1, 1, 1, 1, 1))]
 
 class MissingDependency(RuntimeError):
     """Raised when matplotlib is not installed."""
+
+
+class RenderError(ValueError):
+    """A spec could not be rendered; ``details`` says what is missing or wrong."""
+
+    def __init__(self, message: str, details: Sequence[str] = ()):
+        super().__init__(message)
+        self.message = message
+        self.details = list(details)
+
+    def __str__(self) -> str:
+        return "\n".join([self.message] + [f"- {detail}" for detail in self.details])
 
 
 def _matplotlib():
@@ -329,24 +344,74 @@ def _context(parsed: spec_module.Spec, root: Optional[Path], workspace: Optional
     return Context(sources=parsed.sources, style=parsed.style, root=root, workspace=workspace)
 
 
+def _diagnosis(parsed: spec_module.Spec, ctx: Context, context_for) -> list[str]:
+    from mlwiz.analysis import diagnose
+
+    try:
+        return diagnose.explain(parsed.definition, parsed.params, ctx.sources, context_for)
+    except Exception:  # noqa: BLE001 - a diagnosis must never hide the real error
+        _LOG.debug("Diagnosis failed", exc_info=True)
+        return []
+
+
+@contextmanager
+def _explained(parsed: spec_module.Spec, ctx: Context, context_for):
+    """Turn failures into a :class:`RenderError` that says what is missing; yields a mutable stage name."""
+    stage = ["reading the experiments"]
+    try:
+        yield stage
+    except (RenderError, MissingDependency):
+        raise
+    except Exception as error:
+        details = list(dict.fromkeys(ctx.warnings + _diagnosis(parsed, ctx, context_for)))
+        intended = isinstance(error, ValueError) or (isinstance(error, LookupError) and not isinstance(error, (KeyError, IndexError)))
+        if intended:
+            raise RenderError(str(error), details) from error
+        _LOG.error("Routine '%s' failed while %s", parsed.routine, stage[0], exc_info=error)
+        if not details:
+            origin = f" ({parsed.definition.origin})" if parsed.definition.origin else ""
+            details = [f"No setting looks wrong, so this is probably a bug in routine '{parsed.routine}'{origin}; the traceback is in the dashboard log."]
+        message = f"{parsed.definition.title} failed while {stage[0]}: {type(error).__name__}: {error}"
+        raise RenderError(message, details) from error
+
+
+def _explain(parsed: spec_module.Spec, ctx: Context, frame: pd.DataFrame, context_for) -> None:
+    """Warn about settings that find nothing, and why nothing at all was found."""
+    from mlwiz.analysis import diagnose
+
+    reasons = _diagnosis(parsed, ctx, context_for)
+    if frame.empty and not reasons:
+        reasons = [diagnose.no_data(parsed.definition, parsed.params, ctx.sources)]
+    for reason in reasons:
+        ctx.warn(reason)
+
+
 def render_plot(
     payload: dict[str, Any] | spec_module.Spec,
     root: Optional[Path] = None,
     workspace: Optional[Workspace] = None,
     cache: Optional[DataCache] = None,
+    context_for=None,
 ) -> PlotResult:
-    """Validate a plot spec, extract (or reuse) its data and draw it."""
+    """Validate a plot spec, extract (or reuse) its data and draw it.
+
+    Settings that find nothing in the experiments are reported as warnings
+    (:func:`mlwiz.analysis.diagnose.explain`), and failures raise
+    :class:`RenderError` with the same reasons. ``context_for(sources, scope)``
+    may supply a cached :func:`~mlwiz.analysis.context.experiment_context`.
+    """
     parsed = payload if isinstance(payload, spec_module.Spec) else spec_module.parse(payload, root)
     if parsed.kind != registry.PLOT:
         raise ValueError("render_plot needs a plot spec.")
     ctx = _context(parsed, root, workspace)
-    frame = _data(parsed, ctx, cache)
     matplotlib, _ = _matplotlib()
-    with _RENDER_LOCK:
-        with matplotlib.rc_context(rc_params(parsed.style)):
-            figure = parsed.definition.render(frame, parsed.params, ctx)
-    if frame.empty:
-        ctx.warn("The selected sources produced no data for these parameters.")
+    with _explained(parsed, ctx, context_for) as stage:
+        frame = _data(parsed, ctx, cache)
+        stage[0] = "drawing"
+        with _RENDER_LOCK:
+            with matplotlib.rc_context(rc_params(parsed.style)):
+                figure = parsed.definition.render(frame, parsed.params, ctx)
+    _explain(parsed, ctx, frame, context_for)
     return PlotResult(figure, frame, parsed, ctx.warnings)
 
 
@@ -355,24 +420,26 @@ def render_table(
     root: Optional[Path] = None,
     workspace: Optional[Workspace] = None,
     cache: Optional[DataCache] = None,
+    context_for=None,
 ) -> TableResult:
-    """Validate a table spec, extract (or reuse) its data and lay it out."""
+    """Validate a table spec, extract (or reuse) its data and lay it out (see :func:`render_plot`)."""
     parsed = payload if isinstance(payload, spec_module.Spec) else spec_module.parse(payload, root)
     if parsed.kind != registry.TABLE:
         raise ValueError("render_table needs a table spec.")
     ctx = _context(parsed, root, workspace)
-    frame = _data(parsed, ctx, cache)
-    table = parsed.definition.render(frame, parsed.params, ctx)
-    if frame.empty:
-        ctx.warn("The selected sources produced no data for these parameters.")
+    with _explained(parsed, ctx, context_for) as stage:
+        frame = _data(parsed, ctx, cache)
+        stage[0] = "laying out the table"
+        table = parsed.definition.render(frame, parsed.params, ctx)
+    _explain(parsed, ctx, frame, context_for)
     return TableResult(table, frame, parsed, ctx.warnings)
 
 
-def render(payload: dict[str, Any], root: Optional[Path] = None, workspace: Optional[Workspace] = None, cache: Optional[DataCache] = None):
+def render(payload: dict[str, Any], root: Optional[Path] = None, workspace: Optional[Workspace] = None, cache: Optional[DataCache] = None, context_for=None):
     """Render a plot or table spec depending on its ``kind``."""
     if payload.get("kind", registry.PLOT) == registry.TABLE:
-        return render_table(payload, root, workspace, cache)
-    return render_plot(payload, root, workspace, cache)
+        return render_table(payload, root, workspace, cache, context_for)
+    return render_plot(payload, root, workspace, cache, context_for)
 
 
 def figure_bytes(figure, fmt: str = "svg") -> bytes:

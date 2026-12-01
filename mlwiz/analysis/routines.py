@@ -81,9 +81,6 @@ def _attach_hyperparameters(frame: pd.DataFrame, ctx: Context, scope: str, colum
         return frame
     runs = extract.collect(extract.runs_table, ctx.sources, scope=scope)
     wanted = list(dict.fromkeys(columns + ["is_winner"]))
-    missing = [c for c in columns if c not in runs]
-    for column in missing:
-        ctx.warn(f"Hyperparameter '{column[3:]}' was not found in the configurations.")
     return extract.merge_runs(frame, runs, [c for c in wanted if c in runs])
 
 
@@ -729,10 +726,6 @@ def _pareto_frame(ctx: Context, p: ParetoSelection, extra: list[str], hp_columns
     frame = extract.collect(
         extract.endpoint_values, ctx.require_sources(), quantities=quantities, scope=p.scope, at=p.at, **_run_filter(p)
     )
-    found = set(frame["quantity"].dropna()) if not frame.empty else set()
-    for quantity in quantities:
-        if quantity not in found:
-            ctx.warn(f"No run reports '{quantity}'.")
     wide = _wide_values(frame, quantities)
     columns = list(dict.fromkeys(hp_columns + _needed_hp_columns(p.front_by)))
     wide = _attach_hyperparameters(wide, ctx, p.scope, columns)
@@ -1350,8 +1343,6 @@ def ranking_data(ctx: Context, p: RankingParams) -> pd.DataFrame:
     frame = extract.collect(extract.configuration_results, ctx.require_sources(), outer_folds=p.outer_folds or None)
     available = {extract.name_split(column.partition("_")[2]) for column in frame.columns}
     extract.check_selection(extract.name_split(p.metric.partition("_")[2]), available, p.metric, "Ranking configurations")
-    if p.metric not in frame:
-        ctx.warn(f"No configuration reports '{p.metric}'.")
     return frame
 
 
