@@ -57,9 +57,12 @@ folders next to the results, or under ``--splits-root`` folders.
 
 Data splits stay apart as in MLWiz. Model-selection runs (inner folds) have
 training and validation results only; test results come from final runs,
-``outer_results.json`` and ``assessment_results.json``. Choosing the reported
-epoch with ``at="max:..."`` or ``at="min:..."`` on a test history is refused,
-since that would select on test data. Checkpoint loaders of a model-selection
+``outer_results.json`` and ``assessment_results.json``. Everything that picks
+a best epoch or configuration (``at="max:..."``/``at="min:..."``, Pareto
+objectives, the ranking metric and their defaults) uses validation data, or
+training data when the experiments have no validation data; test data is
+refused (:func:`mlwiz.analysis.extract.check_selection`). ``at="best"`` reads
+the checkpoint MLWiz chose during training. Checkpoint loaders of a model-selection
 run return only its inner training and validation sets.
 
 Quantities named ``hp:<dotted.name>`` read a numeric hyperparameter as if it

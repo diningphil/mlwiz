@@ -57,7 +57,7 @@ def _orientation(horizontal: bool) -> dict[str, Any]:
 def _at_param():
     return param(
         "best",
-        "Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).",
+        "Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).",
         label="read histories at",
     )
 
@@ -722,6 +722,9 @@ class ParetoSelection(SelectionParams):
 
 def _pareto_frame(ctx: Context, p: ParetoSelection, extra: list[str], hp_columns: list[str]) -> pd.DataFrame:
     objectives = parse_objectives(p.objectives)
+    available = {extract.quantity_split(q) for source in ctx.require_sources() for q in extract.list_quantities(source, p.scope)}
+    for quantity in objectives:
+        extract.check_selection(extract.quantity_split(quantity), available, quantity, "A Pareto objective")
     quantities = list(dict.fromkeys(list(objectives) + [q for q in extra if q]))
     frame = extract.collect(
         extract.endpoint_values, ctx.require_sources(), quantities=quantities, scope=p.scope, at=p.at, **_run_filter(p)
@@ -1345,6 +1348,8 @@ class RankingParams:
 
 def ranking_data(ctx: Context, p: RankingParams) -> pd.DataFrame:
     frame = extract.collect(extract.configuration_results, ctx.require_sources(), outer_folds=p.outer_folds or None)
+    available = {extract.name_split(column.partition("_")[2]) for column in frame.columns}
+    extract.check_selection(extract.name_split(p.metric.partition("_")[2]), available, p.metric, "Ranking configurations")
     if p.metric not in frame:
         ctx.warn(f"No configuration reports '{p.metric}'.")
     return frame

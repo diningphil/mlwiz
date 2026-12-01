@@ -48,6 +48,8 @@ MODEL_SELECTION = "model_selection"
 SCOPES = (FINAL_RUNS, MODEL_SELECTION)
 RUN_KEYS = ["source", "scope", "outer_fold", "config", "inner_fold", "run"]
 HP_PREFIX = "hp."
+SPLITS = ("training", "validation", "test")
+SELECTION_SPLITS = ("validation", "training")
 DERIVED_QUANTITIES = (
     "derived:parameter_count",
     "derived:best_epoch",
@@ -291,6 +293,37 @@ def quantity_id(item: Mapping[str, Any]) -> str:
     return f"{group}:{name}"
 
 
+def name_split(name: str) -> Optional[str]:
+    """Data split a metric name starts with (``validation_main_score`` → ``validation``), or None."""
+    return next((split for split in SPLITS if name.startswith(f"{split}_")), None)
+
+
+def quantity_split(quantity: str) -> Optional[str]:
+    """Data split of a quantity id; None for ``hp:``, ``derived:`` and unsplit histories."""
+    namespace, _, name = quantity.partition(":")
+    return None if namespace in ("hp", "derived") else name_split(name)
+
+
+def selection_split(splits: Iterable[Optional[str]]) -> Optional[str]:
+    """Split that chooses best epochs and configurations: validation, else training."""
+    available = set(splits)
+    return next((split for split in SELECTION_SPLITS if split in available), None)
+
+
+def check_selection(split: Optional[str], available: Iterable[Optional[str]], what: str, purpose: str) -> None:
+    """Raise unless ``split`` is the one :func:`selection_split` picks from ``available``.
+
+    Values without a split (hyperparameters, parameter counts) are allowed.
+    """
+    if split is None:
+        return
+    expected = selection_split(available)
+    if split == "test":
+        raise ValueError(f"{purpose} cannot use test data ('{what}'); use {expected or 'validation'} data.")
+    if expected is not None and split != expected:
+        raise ValueError(f"{purpose} must use {expected} data when it exists; '{what}' is {split} data.")
+
+
 def _run_series(ref: RunRef) -> list[dict[str, Any]]:
     metrics_file = ref.path / artifacts.METRICS_FILENAME
     if not metrics_file.is_file():
@@ -378,12 +411,7 @@ def _check_at(at: str | int) -> None:
     if at in ("best", "last"):
         return
     if isinstance(at, str) and at.startswith(("max:", "min:")) and len(at) > 4:
-        name = at.split(":", 2)[-1]
-        if name.startswith("test_"):
-            raise ValueError(
-                f"'at={at}' would choose the reported epoch with test data. "
-                "Use a training or validation history (as early stopping does), best, last or an epoch number."
-            )
+        check_selection(quantity_split(at[4:]), (), at, "Choosing the reported epoch")
         return
     raise ValueError(f"'at' must be best, last, an epoch number, or max:<quantity>/min:<quantity>; got {at!r}.")
 
@@ -397,6 +425,13 @@ def _extremum_epoch(series: list[dict[str, Any]], at: str | int) -> tuple[Any, O
     if not isinstance(at, str) or not at.startswith(("max:", "min:")):
         return at, None
     direction, reference = at.split(":", 1)
+    histories = [item for item in series if item.get("unit", "epoch") == "epoch"]
+    check_selection(
+        quantity_split(reference),
+        (quantity_split(quantity_id(item)) for item in histories),
+        at,
+        "Choosing the reported epoch",
+    )
     for item in series:
         if item.get("unit", "epoch") == "epoch" and quantity_id(item) == reference:
             values = np.asarray([np.nan if v is None else v for v in item["values"]], dtype=float)

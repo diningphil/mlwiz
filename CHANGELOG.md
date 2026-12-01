@@ -41,8 +41,10 @@
 
 - moved result-folder discovery and artifact reading shared by the dashboard
   and the harness into `mlwiz.analysis.artifacts`
-- the harness refuses `at="max:..."`/`at="min:..."` on test histories, so the
-  reported epoch cannot be chosen with test data
+- the harness picks best epochs and configurations (`at="max:..."`/`"min:..."`,
+  Pareto objectives, the ranking metric and their dashboard defaults) on
+  validation data, or training data when there is no validation data, and
+  refuses test data
 
 ## Fixed
 

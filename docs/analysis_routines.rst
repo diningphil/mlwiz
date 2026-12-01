@@ -116,7 +116,7 @@ The search grid at a glance: one cell per combination of two hyperparameters, co
 - ``x_hyperparameter`` (default ``''``): Hyperparameter on the x axis.
 - ``y_hyperparameter`` (default ``''``): Hyperparameter on the y axis.
 - ``quantity`` (default ``'scores:validation_main_score'``): Value averaged in each cell.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``colormap`` (default ``'cividis'``): Colour map (cividis and viridis are colour-blind safe). One of ``cividis``, ``viridis``, ``magma``, ``Greys``.
 - ``annotate`` (default ``True``): Write the mean in each cell.
 - ``decimals`` (default ``2``): Decimals in annotations.
@@ -159,7 +159,7 @@ How a value changes with one hyperparameter: the mean over runs at each hyperpar
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``hyperparameter`` (default ``''``): Hyperparameter on the x axis (dotted path).
 - ``quantity`` (default ``'scores:validation_main_score'``): Value per run on the y axis.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``group_by`` (default ``['source']``): One line per combination of these.
 - ``spread`` (default ``'std'``): Error bars across runs. One of ``std``, ``sample_std``, ``sem``, ``ci95``, ``minmax``, ``none``.
 - ``categorical`` (default ``False``): Treat hyperparameter values as categories.
@@ -186,7 +186,7 @@ Lists the frontier of the Pareto frontier plot, so the selected trade-offs can b
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
 - ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
 - ``objectives`` (default ``[]``): Objectives as max:<quantity> or min:<quantity>; a point is on the frontier when no other point is at least as good in every objective and better in one.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``level`` (default ``'config'``): One point per configuration (mean over its runs) or per run. One of ``config``, ``run``.
 - ``front_by`` (default ``[]``): Compute one frontier per combination of these (empty: one frontier over all points).
 - ``only_front`` (default ``True``): Only list frontier points (otherwise every point, sorted by front).
@@ -224,7 +224,7 @@ Trade-offs between two or more objectives: the frontier holds the points that no
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
 - ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
 - ``objectives`` (default ``[]``): Objectives as max:<quantity> or min:<quantity>; a point is on the frontier when no other point is at least as good in every objective and better in one.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``level`` (default ``'config'``): One point per configuration (mean over its runs) or per run. One of ``config``, ``run``.
 - ``front_by`` (default ``[]``): Compute one frontier per combination of these (empty: one frontier over all points).
 - ``xmin`` (default ``None``): Lower x-axis limit (empty: automatic).
@@ -289,7 +289,7 @@ How one value is distributed across runs: box, violin, strip, histogram or bar w
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``quantity`` (default ``'result:test_main_score'``): Value per run (history at the chosen epoch, result:\*, derived:\*).
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``group_by`` (default ``['source']``): One distribution per combination of these.
 - ``kind`` (default ``'box'``): Distribution display. One of ``box``, ``violin``, ``strip``, ``histogram``, ``bar``.
 - ``bins`` (default ``20``): Histogram bins.
@@ -365,7 +365,7 @@ How performance (or any value) scales with the amount of training data each run 
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``hyperparameter`` (default ``''``): Numeric hyperparameter holding the amount of training data of each run (a fraction or a count).
 - ``quantity`` (default ``'result:test_main_score'``): Value per run on the y axis.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``group_by`` (default ``[]``): One line per combination of these (for example the model).
 - ``spread`` (default ``'std'``): Error bars across runs. One of ``std``, ``sample_std``, ``sem``, ``ci95``, ``minmax``, ``none``.
 - ``categorical`` (default ``False``): Treat hyperparameter values as categories.
@@ -397,7 +397,7 @@ How large the trained models are: the mean and spread of a size metric per exper
 - ``quantities`` (default ``['derived:parameter_count']``): Size columns: a metric that logs the parameter count (e.g. result:test\_Parameters\_score), derived:parameter\_count, or any other quantity.
 - ``rows_by`` (default ``['source']``): One row per combination of these.
 - ``scope`` (default ``'final_runs'``): Runs to summarize for non-assessment columns. One of ``final_runs``, ``model_selection``.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``spread`` (default ``'std'``): Spread across runs. One of ``std``, ``sample_std``, ``sem``, ``ci95``, ``minmax``, ``none``.
 - ``decimals`` (default ``1``): Decimals.
 - ``column_labels`` (default ``{}``): Display name per quantity id.
@@ -438,7 +438,7 @@ One value per experiment side by side, from the final runs or from assessment\_r
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``quantity`` (default ``'result:test_main_score'``): Value to compare (final runs) or assessment:<split>\_<metric>.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``x_values`` (default ``{}``): Optional numeric x per source label (e.g. dataset size); empty draws bars.
 - ``series`` (default ``{}``): Optional series name per source label (one line per series).
 - ``spread`` (default ``'std'``): Error bars across final runs. One of ``std``, ``sample_std``, ``sem``, ``ci95``, ``minmax``, ``none``.
@@ -478,7 +478,7 @@ Two values of each run (or each configuration's mean) against each other.
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``x_quantity`` (default ``'derived:parameter_count'``): Value on the x axis.
 - ``y_quantity`` (default ``'result:test_main_score'``): Value on the y axis.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``color_by`` (default ``['source']``): One colour per combination of these.
 - ``level`` (default ``'run'``): Plot every run or the mean of each configuration. One of ``run``, ``config``.
 - ``pareto`` (default ``'none'``): Highlight the Pareto front (x direction, y direction). One of ``none``, ``min-max``, ``max-max``, ``min-min``, ``max-min``.
@@ -512,7 +512,7 @@ The results table of a paper: one row per experiment (or hyperparameter value), 
 - ``quantities`` (default ``['result:test_main_score', 'derived:parameter_count']``): Columns: final-run values (any quantity id) or assessment:<split>\_<metric>.
 - ``rows_by`` (default ``['source']``): One row per combination of these.
 - ``scope`` (default ``'final_runs'``): Runs to summarize for non-assessment columns. One of ``final_runs``, ``model_selection``.
-- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks).
+- ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``spread`` (default ``'std'``): Spread across runs. One of ``std``, ``sample_std``, ``sem``, ``ci95``, ``minmax``, ``none``.
 - ``decimals`` (default ``2``): Decimals.
 - ``column_labels`` (default ``{}``): Display name per quantity id.

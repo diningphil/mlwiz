@@ -56,6 +56,59 @@ def test_size_quantity_ignores_distribution_parameters():
     assert context._defaults(ctx)["size_quantity"] == "derived:parameter_count"
 
 
+def test_selection_defaults_use_validation_then_training_never_test():
+    base = {"hyperparameters": [], "sources": ["a"], "splits": [], "result_metrics": []}
+    with_validation = {
+        **base,
+        "histories": ["scores:training_main_score", "scores:validation_main_score", "scores:test_main_score"],
+        "results": ["result:test_Parameters_score", "result:test_main_score", "result:validation_main_score"],
+        "config_metrics": ["avg_training_score", "avg_validation_score"],
+    }
+    defaults = context._defaults(with_validation)
+    assert defaults["objectives"] == ["min:derived:parameter_count", "max:result:validation_main_score"]
+    assert defaults["selection_score"] == "scores:validation_main_score"
+    assert defaults["config_metric"] == "avg_validation_score"
+
+    training_only = {
+        **base,
+        "histories": ["scores:training_main_score", "scores:test_main_score"],
+        "results": ["result:test_main_score", "result:training_Parameters_score", "result:training_main_score"],
+        "config_metrics": ["avg_training_score"],
+    }
+    defaults = context._defaults(training_only)
+    assert defaults["objectives"] == ["min:result:training_Parameters_score", "max:result:training_main_score"]
+    assert defaults["selection_score"] == "scores:training_main_score"
+    assert defaults["config_metric"] == "avg_training_score"
+
+
+def test_best_choices_refuse_test_and_training_when_validation_exists(example_root):
+    available = ["training", "validation", "test"]
+    extract.check_selection("validation", available, "q", "Choosing")
+    extract.check_selection(None, available, "hp:lr", "Choosing")
+    extract.check_selection("training", ["training", "test"], "q", "Choosing")
+    for split in ("training", "test"):
+        with pytest.raises(ValueError):
+            extract.check_selection(split, available, "q", "Choosing")
+    with pytest.raises(ValueError, match="test data"):
+        extract.check_selection("test", ["test"], "q", "Choosing")
+
+    source = extract.Source("fixed", example_root / "fixed_mlp")
+    with pytest.raises(ValueError, match="validation data"):
+        extract.endpoint_values(source, ["scores:validation_main_score"], scope=extract.MODEL_SELECTION, at="max:scores:training_main_score")
+
+    registry.ensure_builtins()
+    ctx = render.Context(sources=[source])
+    pareto = registry.get("pareto_frontier")
+    for objective in ("max:result:test_main_score", "max:result:training_main_score"):
+        params = pareto.params(objectives=["min:result:validation_Parameters_score", objective], scope=extract.FINAL_RUNS)
+        with pytest.raises(ValueError):
+            pareto.data(ctx, params)
+    ranking = registry.get("configuration_ranking")
+    with pytest.raises(ValueError, match="validation data"):
+        ranking.data(ctx, ranking.params(metric="avg_training_score"))
+    assert len(ranking.data(ctx, ranking.params(metric="avg_validation_score")))
+
+
 def test_splits_file_from_manifest_then_by_name(tmp_path):
     experiment = tmp_path / "RESULTS" / "mlp_Spiral"
     (experiment / MODEL_ASSESSMENT / "OUTER_FOLD_1").mkdir(parents=True)
