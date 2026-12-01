@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import torch
 import yaml
 
+from mlwiz.analysis import artifacts
 from mlwiz.evaluation.config import Config
 from mlwiz.static import (
     BEST_CHECKPOINT_FILENAME,
@@ -42,11 +43,11 @@ from mlwiz.static import (
 )
 
 
-_OUTER_FOLD_PATTERN = re.compile(r"OUTER_FOLD_(\d+)$")
-_CONFIG_PATTERN = re.compile(r"config_(\d+)$")
-_INNER_FOLD_PATTERN = re.compile(r"INNER_FOLD_(\d+)$")
-_RUN_PATTERN = re.compile(r"run_?(\d+)$")
-_FINAL_RUN_PATTERN = re.compile(r"final_run_?(\d+)$")
+_OUTER_FOLD_PATTERN = artifacts.OUTER_FOLD_PATTERN
+_CONFIG_PATTERN = artifacts.CONFIG_PATTERN
+_INNER_FOLD_PATTERN = artifacts.INNER_FOLD_PATTERN
+_RUN_PATTERN = artifacts.RUN_PATTERN
+_FINAL_RUN_PATTERN = artifacts.FINAL_RUN_PATTERN
 _ASSET_DIRECTORY = Path(__file__).with_name("web_assets")
 _MAX_METRICS_FILES_PER_SELECTION = 256
 _MAX_GRAPH_NODES = 600
@@ -60,9 +61,7 @@ _GRAPH_MODES = {"architecture", "operators"}
 # threaded, so auto-refresh and user actions must not enter export concurrently.
 _OPERATOR_GRAPH_LOCK = threading.RLock()
 _FILTER_RESULT_PATTERN = re.compile(r"^avg_(training|validation)_(.+)$")
-_ELAPSED_PATTERN = re.compile(
-    r"Total time of the experiment in seconds: (\d+(?:\.\d+)?)"
-)
+_ELAPSED_PATTERN = artifacts.ELAPSED_PATTERN
 _EXPORT_DTYPES = {
     name: dtype
     for name, dtype in (
@@ -82,156 +81,17 @@ _EXPORT_DTYPES = {
 }
 
 
-def _numbered_directories(
-    folder: Path, pattern: re.Pattern[str]
-) -> list[tuple[int, Path]]:
-    """Return matching direct child directories sorted by numeric suffix."""
-    if not folder.is_dir():
-        return []
-    matches = []
-    for path in folder.iterdir():
-        match = pattern.fullmatch(path.name)
-        if path.is_dir() and match:
-            matches.append((int(match.group(1)), path))
-    return sorted(matches, key=lambda item: item[0])
-
-
-def _read_json(path: Path) -> Optional[Any]:
-    """Read a JSON artifact, returning ``None`` while it is absent or partial."""
-    try:
-        with path.open("r", encoding="utf-8") as stream:
-            return _json_safe(json.load(stream))
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return None
-
-
-def _file_signature(path: Path) -> Optional[tuple[int, int]]:
-    """Return the change signature of an optional dashboard artifact."""
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    return stat.st_mtime_ns, stat.st_size
-
-
-def _json_safe(value: Any) -> Any:
-    """Convert common metric and metadata values to JSON-compatible objects."""
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, torch.Tensor):
-        return _json_safe(value.detach().cpu().tolist())
-    if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    if hasattr(value, "item"):
-        try:
-            return _json_safe(value.item())
-        except (TypeError, ValueError, RuntimeError):
-            pass
-    return str(value)
-
-
-def _numeric_series(value: Any) -> Optional[list[Optional[float]]]:
-    """Normalize a stored metric history to finite floats and gaps."""
-    value = _json_safe(value)
-    if not isinstance(value, list):
-        value = [value]
-
-    output: list[Optional[float]] = []
-    for item in value:
-        if item is None:
-            output.append(None)
-            continue
-        if isinstance(item, bool):
-            output.append(float(item))
-            continue
-        try:
-            number = float(item)
-        except (TypeError, ValueError):
-            return None
-        output.append(number if math.isfinite(number) else None)
-    return output
-
-
-def _step_epoch_boundaries(value: Any) -> list[dict[str, int | float]]:
-    """Normalize zero-based epoch-to-step metadata for dashboard display."""
-    if not isinstance(value, dict):
-        return []
-    boundaries = []
-    for epoch, last_step in value.items():
-        if isinstance(epoch, bool) or isinstance(last_step, bool):
-            continue
-        try:
-            epoch_id = int(epoch) + 1
-            step = float(last_step)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if epoch_id <= 0 or not math.isfinite(step):
-            continue
-        boundaries.append(
-            {
-                "epoch": epoch_id,
-                "step": int(step) if step.is_integer() else step,
-            }
-        )
-    return sorted(boundaries, key=lambda item: (item["step"], item["epoch"]))
-
-
-def _inferred_step_epoch_boundaries(
-    completed_epochs: int, last_step: Any
-) -> list[dict[str, int | bool]]:
-    """Estimate uniform legacy epoch boundaries when exact metadata is absent."""
-    if completed_epochs <= 0 or isinstance(last_step, bool):
-        return []
-    try:
-        normalized_step = float(last_step)
-    except (TypeError, ValueError, OverflowError):
-        return []
-    if not math.isfinite(normalized_step) or not normalized_step.is_integer():
-        return []
-    final_step = int(normalized_step)
-    if final_step < completed_epochs:
-        return []
-    return [
-        {
-            "epoch": epoch,
-            "step": round(final_step * epoch / completed_epochs),
-            "inferred": True,
-        }
-        for epoch in range(1, completed_epochs + 1)
-    ]
-
-
-def _configuration_leaves(
-    value: Any, prefix: str = ""
-) -> dict[str, Any]:
-    """Flatten nested configuration mappings while retaining atomic values."""
-    value = _json_safe(value)
-    if not isinstance(value, dict):
-        return {prefix: value} if prefix else {}
-    leaves = {}
-    for key, item in value.items():
-        path = f"{prefix}.{key}" if prefix else str(key)
-        if isinstance(item, dict):
-            leaves.update(_configuration_leaves(item, path))
-        else:
-            leaves[path] = item
-    return leaves
-
-
-def _unique_configuration_values(values: Iterable[Any]) -> list[Any]:
-    """Return JSON-safe values deduplicated in first-observed order."""
-    unique: dict[str, Any] = {}
-    for value in values:
-        safe_value = _json_safe(value)
-        identity = json.dumps(
-            safe_value, sort_keys=True, ensure_ascii=False, allow_nan=False
-        )
-        unique.setdefault(identity, safe_value)
-    return list(unique.values())
+_numbered_directories = artifacts.numbered_directories
+_read_json = artifacts.read_json
+_file_signature = artifacts.file_signature
+_json_safe = artifacts.json_safe
+_numeric_series = artifacts.numeric_series
+_step_epoch_boundaries = artifacts.step_epoch_boundaries
+_inferred_step_epoch_boundaries = artifacts.inferred_step_epoch_boundaries
+_configuration_leaves = artifacts.configuration_leaves
+_unique_configuration_values = artifacts.unique_in_order
+_history_series = artifacts.history_series
+_recorded_epoch_count = artifacts.recorded_epoch_count
 
 
 def _mapping_values_form_cartesian_product(values: list[dict[str, Any]]) -> bool:
@@ -289,68 +149,6 @@ def _reconstructed_configuration_space(
         return _configuration_space(configurations)
     return [_json_safe(configuration) for configuration in configurations]
 
-
-def _history_series(value: Any, prefix: str = "") -> list[tuple[str, list]]:
-    """Discover scalar histories, including epoch-by-layer curve matrices."""
-    value = _json_safe(value)
-    if isinstance(value, dict):
-        output = []
-        for key, item in value.items():
-            path = f"{prefix}/{key}" if prefix else str(key)
-            output.extend(_history_series(item, path))
-        return output
-
-    normalized = _numeric_series(value)
-    if normalized is not None:
-        return [(prefix, normalized)]
-
-    if not isinstance(value, list) or not value:
-        return []
-
-    # Histories such as ``[{layer: value}, ...]`` are common in custom
-    # plotters. Transpose their stable keys into one epoch curve per leaf.
-    if all(isinstance(item, dict) for item in value):
-        shared_keys = set(value[0])
-        for item in value[1:]:
-            shared_keys.intersection_update(item)
-        output = []
-        for key in sorted(shared_keys, key=str):
-            path = f"{prefix}/{key}" if prefix else str(key)
-            output.extend(_history_series([item[key] for item in value], path))
-        return output
-
-    # WidthPlotter-style data is stored as epochs × layers. A rectangular
-    # numeric matrix becomes one curve per layer (and higher dimensions are
-    # handled recursively as components).
-    if all(isinstance(item, list) for item in value):
-        width = len(value[0])
-        if width and all(len(item) == width for item in value):
-            output = []
-            for index in range(width):
-                label = "layer" if not prefix.endswith("stats") else "component"
-                path = f"{prefix}/{label}_{index + 1}" if prefix else f"{label}_{index + 1}"
-                output.extend(_history_series([item[index] for item in value], path))
-            return output
-    return []
-
-
-def _recorded_epoch_count(series: list[dict[str, Any]]) -> int:
-    """Prefer loss/score history lengths over auxiliary component-list lengths."""
-    histories = [
-        item
-        for item in series
-        if item.get("unit", "epoch") == "epoch"
-        and item["group"] in {"losses", "scores"}
-        and item["values"]
-    ]
-    return max(
-        (
-            len(item["values"])
-            for item in (histories or series)
-            if item.get("unit", "epoch") == "epoch"
-        ),
-        default=0,
-    )
 
 def _deep_size(value: Any, seen: Optional[set[int]] = None) -> int:
     """Estimate the resident size of a normalized cache value in bytes."""
@@ -1858,70 +1656,15 @@ class ResultsRepository:
             "cache": self.cache_status(),
         }
 
-    @staticmethod
-    def _analysis_configuration(config_folder: Path, inner_folder: Path) -> dict:
-        """Read a completed config or fall back to a live run manifest."""
-        results = _read_json(config_folder / "config_results.json")
-        if isinstance(results, dict) and isinstance(results.get("config"), dict):
-            return results["config"]
-        for manifest_path in sorted(inner_folder.glob("run_*/model_manifest.json")):
-            manifest = _read_json(manifest_path)
-            if isinstance(manifest, dict) and isinstance(manifest.get("config"), dict):
-                return manifest["config"]
-        return {}
-
-    @staticmethod
-    def _stored_configuration(config_folder: Path) -> Optional[dict[str, Any]]:
-        """Read a completed configuration or the first live run manifest."""
-        results = _read_json(config_folder / "config_results.json")
-        if isinstance(results, dict) and isinstance(results.get("config"), dict):
-            return results["config"]
-        for manifest_path in sorted(
-            config_folder.glob("INNER_FOLD_*/run_*/model_manifest.json")
-        ):
-            manifest = _read_json(manifest_path)
-            if isinstance(manifest, dict) and isinstance(manifest.get("config"), dict):
-                return manifest["config"]
-        return None
+    _analysis_configuration = staticmethod(artifacts.analysis_configuration)
+    _stored_configuration = staticmethod(artifacts.stored_configuration)
 
     @staticmethod
     def _filter_configuration(config_folder: Path) -> dict:
         """Read filterable hyperparameters from results or any live run."""
         return ResultsRepository._stored_configuration(config_folder) or {}
 
-    @staticmethod
-    def _best_checkpoint_metrics(
-        run_folder: Path,
-    ) -> tuple[dict[tuple[str, str], float], Optional[int]]:
-        """Read checkpoint metric snapshots, falling back safely when absent."""
-        checkpoint = run_folder / BEST_CHECKPOINT_FILENAME
-        if not checkpoint.is_file():
-            return {}, None
-        try:
-            payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        except (
-            OSError,
-            RuntimeError,
-            ValueError,
-            TypeError,
-            EOFError,
-            pickle.UnpicklingError,
-        ):
-            return {}, None
-        if not isinstance(payload, dict):
-            return {}, None
-        best_epoch = payload.get(BEST_EPOCH)
-        best_epoch = best_epoch if isinstance(best_epoch, int) else None
-        metrics = {}
-        for group in ("losses", "scores"):
-            group_metrics = payload.get(group)
-            if not isinstance(group_metrics, dict):
-                continue
-            for name, value in group_metrics.items():
-                normalized = _numeric_series(value)
-                if normalized and normalized[0] is not None:
-                    metrics[(str(group), str(name))] = normalized[0]
-        return metrics, best_epoch
+    _best_checkpoint_metrics = staticmethod(artifacts.best_checkpoint_metrics)
 
     def _completed_filter_values(
         self, config_folder: Path, options: dict[str, dict[str, str]]
@@ -2383,66 +2126,7 @@ class ResultsRepository:
 
     def _load_metrics_file(self, metrics_file: Path) -> list[dict[str, Any]]:
         """Load and normalize one metrics artifact on demand."""
-        stored = torch.load(metrics_file, map_location="cpu", weights_only=True)
-        if not isinstance(stored, dict):
-            raise ValueError("Expected a dictionary at the file root.")
-        series = []
-        for group, metrics in stored.items():
-            if group == "step":
-                continue
-            group_name = str(group)
-            for name, values in _history_series(metrics):
-                series.append(
-                    {
-                        "group": group_name,
-                        "name": name or group_name,
-                        "values": values,
-                        "unit": "epoch",
-                    }
-                )
-
-        step_metrics = stored.get("step")
-        if isinstance(step_metrics, dict):
-            steps = _numeric_series(step_metrics.get("steps", [])) or []
-            timestamps = _numeric_series(step_metrics.get("timestamps", [])) or []
-            epoch_boundaries = _step_epoch_boundaries(
-                step_metrics.get("epoch_last_steps")
-            )
-            if not epoch_boundaries:
-                completed_epochs = _recorded_epoch_count(series)
-                sampled_last_step = max(
-                    (step for step in steps if step is not None),
-                    default=None,
-                )
-                epoch_boundaries = _inferred_step_epoch_boundaries(
-                    completed_epochs,
-                    step_metrics.get("last_step", sampled_last_step),
-                )
-            for group, metrics in step_metrics.items():
-                if group in {
-                    "steps",
-                    "timestamps",
-                    "last_step",
-                    "epoch_last_steps",
-                }:
-                    continue
-                group_name = str(group)
-                for name, values in _history_series(metrics):
-                    item = {
-                        "group": group_name,
-                        "name": name or group_name,
-                        "values": values,
-                        "unit": "step",
-                    }
-                    has_step_positions = len(steps) == len(values)
-                    if has_step_positions:
-                        item["x_values"] = steps
-                    if len(timestamps) == len(values):
-                        item["timestamps"] = timestamps
-                    if epoch_boundaries and has_step_positions:
-                        item["epoch_boundaries"] = epoch_boundaries
-                    series.append(item)
-        return series
+        return artifacts.load_metrics_file(metrics_file)
 
     def _selection_kind(self, target: Path) -> str:
         """Return a human-readable type for a selected result directory."""
@@ -2568,11 +2252,32 @@ class DashboardServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         repository: Any,
         show_logs: bool = False,
+        analysis: Any = None,
     ):
         """Bind the server address and attach its result repository."""
         super().__init__(server_address, DashboardRequestHandler)
         self.repository = repository
         self.show_logs = show_logs
+        self._analysis = analysis
+        self._analysis_lock = threading.Lock()
+
+    @property
+    def analysis(self) -> Any:
+        """Lazily create the custom-plot service so plain dashboards stay light."""
+        with self._analysis_lock:
+            if self._analysis is None:
+                from mlwiz.ui.analysis_api import AnalysisService
+
+                self._analysis = AnalysisService(self.repository.root)
+            return self._analysis
+
+
+_ANALYSIS_POST_ROUTES = {
+    "/api/analysis/render": "render",
+    "/api/analysis/specs": "save_spec",
+    "/api/analysis/specs/delete": "delete_spec",
+    "/api/analysis/cache/reset": "clear_cache",
+}
 
 
 class DashboardRequestHandler(BaseHTTPRequestHandler):
@@ -2580,9 +2285,61 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
     server: DashboardServer
 
+    def _analysis_get(self, parsed) -> bool:
+        """Serve ``/api/analysis/*`` GET routes; returns whether one matched."""
+        if not parsed.path.startswith("/api/analysis/"):
+            return False
+        query = parse_qs(parsed.query)
+        examples = query.get("examples", ["0"])[0] in {"1", "true"}
+        service = self.server.analysis
+        try:
+            if parsed.path == "/api/analysis/registry":
+                self._send_json(service.registry_info())
+            elif parsed.path == "/api/analysis/experiments":
+                self._send_json({"experiments": service.experiments(examples)})
+            elif parsed.path == "/api/analysis/context":
+                paths = [p for p in query.get("source", []) if p]
+                scope = query.get("scope", ["final_runs"])[0]
+                self._send_json(service.source_context(paths, scope, examples))
+            elif parsed.path == "/api/analysis/examples":
+                self._send_json({"examples": service.examples()})
+            elif parsed.path == "/api/analysis/thumbnail":
+                self._send_json(service.thumbnail(query.get("id", [""])[0]))
+            elif parsed.path == "/api/analysis/specs":
+                self._send_json({"specs": service.list_specs(), "workspace": str(service.workspace.folder)})
+            else:
+                self._send_error(HTTPStatus.NOT_FOUND, "Page not found.")
+        except (ValueError, KeyError, FileNotFoundError, LookupError) as error:
+            self._send_error(HTTPStatus.BAD_REQUEST, str(error).strip("'\""))
+        return True
+
+    def _analysis_post(self, parsed) -> bool:
+        """Serve ``/api/analysis/*`` POST routes; returns whether one matched."""
+        if not parsed.path.startswith("/api/analysis/"):
+            return False
+        service = self.server.analysis
+        try:
+            payload = self._read_json_body(max_bytes=_MEBIBYTE)
+            if parsed.path == "/api/analysis/download":
+                body, content_type, name = service.download(payload)
+                self._send_bytes(body, content_type, name)
+                return True
+            method = _ANALYSIS_POST_ROUTES.get(parsed.path)
+            if method is None:
+                self._send_error(HTTPStatus.NOT_FOUND, "Page not found.")
+                return True
+            self._send_json(getattr(service, method)(payload) if method != "clear_cache" else service.clear_cache())
+        except (ValueError, KeyError, TypeError, FileNotFoundError, LookupError, json.JSONDecodeError) as error:
+            self._send_error(HTTPStatus.BAD_REQUEST, str(error).strip("'\""))
+        except Exception as error:  # noqa: BLE001 - surface routine failures in the UI
+            self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, f"{type(error).__name__}: {error}")
+        return True
+
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
         """Handle dashboard, asset, and API requests."""
         parsed = urlparse(self.path)
+        if self._analysis_get(parsed):
+            return
         try:
             if parsed.path == "/api/tree":
                 self._send_json(self.server.repository.tree())
@@ -2742,6 +2499,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
         """Handle dashboard configuration requests."""
         parsed = urlparse(self.path)
+        if self._analysis_post(parsed):
+            return
         if parsed.path == "/api/export":
             try:
                 from mlwiz.ui.dashboard_snapshot import build_snapshot, snapshot_bytes
@@ -2860,10 +2619,30 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 6006,
     show_logs: bool = False,
+    plugins: tuple[str, ...] = (),
+    workspace: Optional[str | Path] = None,
+    splits_roots: tuple[str | Path, ...] = (),
 ) -> DashboardServer:
-    """Create, but do not start, a dashboard HTTP server."""
+    """Create, but do not start, a dashboard HTTP server.
+
+    ``plugins`` are modules that register project plot and table routines;
+    ``workspace`` overrides where saved specs and evaluator outputs live;
+    ``splits_roots`` are folders searched for the data splits files of
+    experiments that did not record theirs.
+    """
+    repository = ResultsRepository(logdir)
+    analysis = None
+    if plugins or workspace or splits_roots:
+        from mlwiz.ui.analysis_api import AnalysisService
+
+        analysis = AnalysisService(
+            repository.root,
+            Path(workspace) if workspace else None,
+            tuple(plugins),
+            splits_roots=tuple(Path(p) for p in splits_roots),
+        )
     return DashboardServer(
-        (host, port), ResultsRepository(logdir), show_logs=show_logs
+        (host, port), repository, show_logs=show_logs, analysis=analysis
     )
 
 
@@ -2909,6 +2688,33 @@ def get_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Show dashboard HTTP request logs in the terminal.",
     )
+    parser.add_argument(
+        "--plugins",
+        default="",
+        help=(
+            "Comma-separated modules that register project plot and table "
+            "routines for the Custom plots tab (imported from --project-root)."
+        ),
+    )
+    parser.add_argument(
+        "--workspace",
+        default=None,
+        help=(
+            "Folder for saved custom plots and evaluator outputs (default: "
+            "~/.cache/mlwiz/workspaces/<hash of --logdir>). Never inside --logdir."
+        ),
+    )
+    parser.add_argument(
+        "--splits-root",
+        action="append",
+        default=[],
+        dest="splits_roots",
+        help=(
+            "Folder holding data splits files, searched for experiments that "
+            "did not record theirs (repeatable; default: DATA_SPLITS folders "
+            "next to each experiment and its parents)."
+        ),
+    )
     args = parser.parse_args(argv)
     if not Path(args.logdir).expanduser().is_dir():
         parser.error(f"--logdir is not a directory: {args.logdir}")
@@ -2924,7 +2730,13 @@ def main() -> None:
     args = get_args()
     _add_project_root(args.project_root)
     server = create_server(
-        args.logdir, args.host, args.port, show_logs=args.show_logs
+        args.logdir,
+        args.host,
+        args.port,
+        show_logs=args.show_logs,
+        plugins=tuple(m.strip() for m in args.plugins.split(",") if m.strip()),
+        workspace=args.workspace,
+        splits_roots=tuple(args.splits_roots),
     )
     actual_port = server.server_address[1]
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host

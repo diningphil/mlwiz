@@ -83,6 +83,7 @@ BEST_CHECKPOINT_FILENAME = "best_checkpoint.pth"
 LAST_OPTIMIZER_CHECKPOINT_FILENAME = "last_optimizer_checkpoint.pth"
 BEST_OPTIMIZER_CHECKPOINT_FILENAME = "best_optimizer_checkpoint.pth"
 MODEL_MANIFEST_FILENAME = "model_manifest.json"
+EXPERIMENT_MANIFEST_FILENAME = "experiment_manifest.json"
 MODEL_GRAPH_INPUT_SPEC_FILENAME = "model_graph_input_spec.json"
 BATCH_LOSS_EXTRA = "batch_loss_extra"
 

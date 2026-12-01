@@ -1,0 +1,97 @@
+"""HTTP tests for the dashboard's /api/analysis endpoints."""
+
+from __future__ import annotations
+
+import json
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+pytest.importorskip("matplotlib")
+
+from mlwiz.analysis.examples import build_example_results  # noqa: E402
+from mlwiz.ui.dashboard import create_server  # noqa: E402
+
+
+@pytest.fixture
+def server(tmp_path):
+    root = build_example_results(tmp_path / "results")
+    instance = create_server(root, port=0, workspace=tmp_path / "workspace")
+    thread = threading.Thread(target=instance.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{instance.server_address[1]}", tmp_path
+    finally:
+        instance.shutdown()
+        instance.server_close()
+
+
+def _get(url):
+    with urlopen(url, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def _post(url, payload, raw=False):
+    request = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
+    with urlopen(request, timeout=60) as response:
+        body = response.read()
+        return (body, response.headers.get("Content-Type")) if raw else json.loads(body)
+
+
+def _error(url, payload):
+    with pytest.raises(HTTPError) as error:
+        _post(url, payload)
+    assert error.value.code == 400
+    return json.loads(error.value.read())["error"]
+
+
+def test_registry_experiments_and_context(server):
+    base, _ = server
+    names = {routine["name"] for routine in _get(f"{base}/api/analysis/registry")["routines"]}
+    assert {"trajectory", "scatter", "summary", "significance"} <= names
+    experiments = [item["path"] for item in _get(f"{base}/api/analysis/experiments")["experiments"]]
+    assert "fixed_mlp" in experiments
+    context = _get(f"{base}/api/analysis/context?source=fixed_mlp&scope=model_selection")
+    assert "width:total_width" in context["quantities"]
+    assert "hidden_units" in json.dumps(context["hyperparameters"])
+
+
+def test_render_plot_and_table(server):
+    base, _ = server
+    plot = _post(f"{base}/api/analysis/render", {"spec": {"routine": "trajectory", "sources": ["fixed_mlp"], "params": {"ymin": 40}}})
+    assert plot["kind"] == "plot" and plot["image"].startswith("<?xml")
+    table = _post(f"{base}/api/analysis/render", {"spec": {"routine": "summary", "kind": "table", "sources": ["fixed_mlp", "adaptive_mlp"]}})
+    assert table["kind"] == "table" and "<table" in table["html"]
+
+
+def test_render_rejects_unsafe_requests(server):
+    base, _ = server
+    url = f"{base}/api/analysis/render"
+    assert "No routine" in _error(url, {"spec": {"routine": "os.system"}})
+    assert "Unknown parameter" in _error(url, {"spec": {"routine": "trajectory", "sources": ["fixed_mlp"], "params": {"evil": 1}}})
+    assert "outside" in _error(url, {"spec": {"routine": "trajectory", "sources": ["../../.."]}})
+
+
+def test_specs_persist_in_workspace_not_results(server):
+    base, tmp_path = server
+    record = _post(f"{base}/api/analysis/specs", {"spec": {"routine": "scatter", "name": "Accuracy vs size", "sources": ["fixed_mlp"]}})
+    assert record["id"] == "accuracy-vs-size"
+    assert (tmp_path / "workspace" / "specs" / "accuracy-vs-size.json").is_file()
+    assert not list((tmp_path / "results").rglob("accuracy-vs-size*"))
+    assert [item["id"] for item in _get(f"{base}/api/analysis/specs")["specs"]] == ["accuracy-vs-size"]
+    _post(f"{base}/api/analysis/specs/delete", {"id": "accuracy-vs-size"})
+    assert _get(f"{base}/api/analysis/specs")["specs"] == []
+
+
+def test_downloads_and_examples(server):
+    base, _ = server
+    body, content_type = _post(f"{base}/api/analysis/download", {"spec": {"routine": "scatter", "sources": ["fixed_mlp"]}, "format": "pdf"}, raw=True)
+    assert content_type == "application/pdf" and body.startswith(b"%PDF")
+    script, _ = _post(f"{base}/api/analysis/download", {"spec": {"routine": "scatter", "sources": ["fixed_mlp"]}, "format": "script"}, raw=True)
+    assert b"render.render_plot" in script
+    examples = _get(f"{base}/api/analysis/examples")["examples"]
+    assert examples and all(example["spec"]["routine"] == example["routine"] for example in examples)
+    preview = _post(f"{base}/api/analysis/render", {"spec": examples[0]["spec"], "examples": True, "format": "png"})
+    assert preview["image"].startswith("data:image/png;base64,")

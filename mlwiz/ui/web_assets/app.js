@@ -648,7 +648,7 @@
 
   function setActiveTab(tab, { load = true } = {}) {
     const previousTab = state.activeTab;
-    const nextTab = ["analysis", "risk-analysis", "configuration-space"].includes(tab)
+    const nextTab = ["analysis", "risk-analysis", "configuration-space", "custom-plots"].includes(tab)
       ? tab
       : "runs";
     if (previousTab !== nextTab) {
@@ -662,9 +662,13 @@
     const analysis = analysisTabActive();
     const riskAnalysis = state.activeTab === "risk-analysis";
     const configurationSpace = state.activeTab === "configuration-space";
-    el("runs-panel").hidden = analysis || configurationSpace;
+    const customPlots = state.activeTab === "custom-plots";
+    el("runs-panel").hidden = analysis || configurationSpace || customPlots;
     el("analysis-view").hidden = !analysis;
     el("configuration-space-view").hidden = !configurationSpace;
+    el("custom-plots-view").hidden = !customPlots;
+    el("custom-plots-tab").classList.toggle("active", customPlots);
+    el("custom-plots-tab").setAttribute("aria-selected", String(customPlots));
     el("runs-tab").classList.toggle("active", state.activeTab === "runs");
     el("analysis-tab").classList.toggle("active", state.activeTab === "analysis");
     el("risk-analysis-tab").classList.toggle("active", riskAnalysis);
@@ -686,6 +690,8 @@
     } else if (configurationSpace && state.tree) {
       syncConfigurationSpaceControls();
       if (load) loadConfigurationSpace();
+    } else if (customPlots) {
+      window.MLWizCustomPlots?.activate();
     } else if (state.details) {
       renderCharts();
     }
@@ -7550,6 +7556,11 @@
   el("analysis-tab").addEventListener("click", () => setActiveTab("analysis"));
   el("risk-analysis-tab").addEventListener("click", () => setActiveTab("risk-analysis"));
   el("configuration-space-tab").addEventListener("click", () => setActiveTab("configuration-space"));
+  el("custom-plots-tab").addEventListener("click", () => setActiveTab("custom-plots"));
+  window.MLWizDashboard = {
+    selectedPath: () => state.selectedPath,
+    experiments: () => (state.tree?.experiments || []).map((experiment) => experiment.path),
+  };
   el("configuration-space-experiment").addEventListener("change", (event) => {
     state.configurationSpaceExperiment = event.target.value;
     state.configurationSpaceOuterFold = null;

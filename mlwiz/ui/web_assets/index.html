@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/assets/styles.css" />
     <script src="/assets/curve_extrema.js" defer></script>
     <script src="/assets/plot_export.js" defer></script>
+    <script src="/assets/custom_plots.js" defer></script>
     <script src="/assets/app.js" defer></script>
   </head>
   <body>
@@ -98,6 +99,7 @@
           <button id="analysis-tab" type="button" aria-selected="false">Model selection analysis</button>
           <button id="risk-analysis-tab" type="button" aria-selected="false">Risk assessment analysis</button>
           <button id="configuration-space-tab" type="button" aria-selected="false">Configuration space</button>
+          <button id="custom-plots-tab" type="button" aria-selected="false">Custom plots</button>
         </nav>
         <div id="runs-panel">
         <div class="welcome" id="welcome">
@@ -401,8 +403,135 @@
             <pre><code id="configuration-space-yaml"></code></pre>
           </section>
         </section>
+
+        <section class="custom-plots-view" id="custom-plots-view" hidden>
+          <div class="analysis-head">
+            <div>
+              <p class="eyebrow">Plot and table harness</p>
+              <h2>Custom plots</h2>
+              <p>Build figures and tables from registered routines. The same routines run in <code>mlwiz-plot</code>, <code>mlwiz-table</code> and exported scripts, so every output is computed the same way.</p>
+            </div>
+            <div class="cp-head-meta">
+              <span class="cp-workspace" id="cp-workspace" title="Saved plots and evaluator outputs live here; result folders are never modified"></span>
+            </div>
+          </div>
+          <nav class="cp-sections" aria-label="Custom plot sections">
+            <button id="cp-section-examples" type="button" class="active" aria-selected="true">Examples</button>
+            <button id="cp-section-editor" type="button" aria-selected="false">Editor</button>
+            <button id="cp-section-saved" type="button" aria-selected="false">Saved <span class="cp-count" id="cp-saved-count">0</span></button>
+          </nav>
+          <div class="notice" id="cp-notice" hidden></div>
+
+          <section id="cp-examples" class="cp-examples">
+            <p class="cp-intro">Every registered routine ships templates rendered on a small synthetic result tree. Click a card to preview it, open it in the editor, or point it at the experiment selected in the sidebar.</p>
+            <div id="cp-gallery"></div>
+          </section>
+
+          <section id="cp-editor" class="cp-editor" hidden>
+            <form class="cp-form" id="cp-form" autocomplete="off">
+              <div class="cp-banner" id="cp-example-banner" hidden>
+                <span>Editing an example on synthetic data.</span>
+                <button type="button" id="cp-use-current">Use on current experiment</button>
+              </div>
+              <fieldset class="cp-group">
+                <legend>Plot</legend>
+                <div class="cp-routine-head">
+                  <div>
+                    <p class="cp-routine-meta" id="cp-routine-meta"></p>
+                    <strong id="cp-routine-title"></strong>
+                  </div>
+                  <button type="button" class="cp-primary" id="cp-choose">Choose plot…</button>
+                </div>
+                <p class="cp-help" id="cp-routine-description"></p>
+                <details class="cp-help-panel" id="cp-help">
+                  <summary>How to plot this correctly</summary>
+                  <div id="cp-help-body"></div>
+                </details>
+                <ul class="cp-unmet" id="cp-unmet"></ul>
+                <label><span>Name</span><input id="cp-name" type="text" placeholder="Figure name" /></label>
+              </fieldset>
+              <fieldset class="cp-group">
+                <legend>Experiments</legend>
+                <div id="cp-sources" class="cp-sources"></div>
+                <button type="button" class="cp-small" id="cp-add-source">+ Add experiment</button>
+                <p class="cp-context-info" id="cp-context-info"></p>
+              </fieldset>
+              <div id="cp-dynamic-sections"></div>
+              <fieldset class="cp-group">
+                <legend>Publication style</legend>
+                <div class="cp-fields" id="cp-fields-style"></div>
+              </fieldset>
+            </form>
+            <div class="cp-preview-column">
+              <div class="cp-toolbar">
+                <button type="button" class="cp-primary" id="cp-render">Render</button>
+                <label class="cp-auto"><input type="checkbox" id="cp-auto" checked /> Auto re-render</label>
+                <span class="cp-status" id="cp-status"></span>
+              </div>
+              <div class="cp-preview" id="cp-preview"><p class="cp-empty">Choose a routine and experiments, then render.</p></div>
+              <ul class="cp-warnings" id="cp-warnings"></ul>
+              <div class="cp-actions">
+                <button type="button" id="cp-save">Save</button>
+                <button type="button" id="cp-save-new">Save as new</button>
+                <span class="cp-divider"></span>
+                <span class="cp-download-group" id="cp-downloads"></span>
+                <button type="button" id="cp-copy-spec" title="Copy the JSON spec">Copy spec</button>
+              </div>
+              <details class="cp-spec-details">
+                <summary>JSON spec</summary>
+                <pre><code id="cp-spec-json"></code></pre>
+              </details>
+            </div>
+          </section>
+
+          <section id="cp-saved" class="cp-saved" hidden>
+            <p class="cp-intro">Specs saved in this dashboard's workspace. They reopen whenever the dashboard watches the same results folder.</p>
+            <div class="cp-saved-list" id="cp-saved-list"></div>
+          </section>
+        </section>
       </section>
     </main>
+
+    <dialog class="cp-dialog cp-picker" id="cp-picker" aria-labelledby="cp-picker-title">
+      <form method="dialog" class="cp-dialog-shell">
+        <header>
+          <div>
+            <p class="eyebrow">Templates on synthetic data</p>
+            <h2 id="cp-picker-title">Choose a plot or table</h2>
+            <p>Pick the closest template; its settings are adapted to the experiments in the editor.</p>
+          </div>
+          <button class="plot-code-close" value="cancel" aria-label="Close picker">×</button>
+        </header>
+        <div class="cp-picker-bar">
+          <nav class="cp-sections" aria-label="Template groups">
+            <button type="button" data-tier="standard" class="active">Standard</button>
+            <button type="button" data-tier="special">Special</button>
+            <button type="button" data-tier="saved">My plots</button>
+          </nav>
+          <input type="search" id="cp-picker-search" placeholder="Search plots, tables, quantities…" />
+        </div>
+        <p class="cp-picker-note" id="cp-picker-note"></p>
+        <div class="cp-picker-body" id="cp-picker-body"></div>
+      </form>
+    </dialog>
+
+    <dialog class="cp-dialog" id="cp-example-dialog" aria-labelledby="cp-example-title">
+      <form method="dialog" class="cp-dialog-shell">
+        <header>
+          <div>
+            <p class="eyebrow" id="cp-example-routine"></p>
+            <h2 id="cp-example-title"></h2>
+            <p id="cp-example-description"></p>
+          </div>
+          <button class="plot-code-close" value="cancel" aria-label="Close example">×</button>
+        </header>
+        <div class="cp-dialog-preview" id="cp-example-preview"></div>
+        <footer>
+          <button type="button" id="cp-example-open">Open in editor</button>
+          <button type="button" id="cp-example-current">Use on current experiment</button>
+        </footer>
+      </form>
+    </dialog>
 
     <dialog class="plot-code-dialog" id="plot-code-dialog" aria-labelledby="plot-code-title">
       <form method="dialog" class="plot-code-shell">

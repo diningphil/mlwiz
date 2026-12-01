@@ -4,6 +4,7 @@ mlwiz
 .. toctree::
    :maxdepth: 4
 
+   mlwiz.analysis
    mlwiz.data
    mlwiz.evaluation
    mlwiz.experiment

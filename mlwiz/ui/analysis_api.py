@@ -1,0 +1,310 @@
+"""Dashboard service behind the "Custom plots" tab and its Examples gallery.
+
+The browser only sends JSON specs naming registered routines; everything
+is validated by :mod:`mlwiz.analysis.spec` and rendered server-side with
+matplotlib, so the dashboard shows exactly the figure that
+``mlwiz-plot render`` writes.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from mlwiz.analysis import context as context_module
+from mlwiz.analysis import extract, registry, render
+from mlwiz.analysis import spec as spec_module
+from mlwiz.analysis.workspace import Workspace
+
+_DOWNLOAD_TYPES = {
+    "pdf": "application/pdf",
+    "png": "image/png",
+    "svg": "image/svg+xml",
+    "pgf": "text/plain; charset=utf-8",
+    "csv": "text/csv; charset=utf-8",
+    "latex": "text/x-tex; charset=utf-8",
+    "markdown": "text/markdown; charset=utf-8",
+    "html": "text/html; charset=utf-8",
+    "script": "text/x-python; charset=utf-8",
+    "json": "application/json; charset=utf-8",
+}
+_EXTENSIONS = {"latex": "tex", "markdown": "md", "script": "py"}
+
+
+def default_examples_folder() -> Path:
+    from mlwiz.analysis.examples import EXAMPLE_VERSION
+
+    base = Path(os.environ.get("MLWIZ_WORKSPACE_HOME", Path.home() / ".cache" / "mlwiz" / "workspaces"))
+    return base.parent / "examples" / f"v{EXAMPLE_VERSION}"
+
+
+class AnalysisService:
+    """Registry, rendering, saved specs and examples for one dashboard root."""
+
+    def __init__(
+        self,
+        root: Path,
+        workspace: Optional[Path] = None,
+        plugins: tuple[str, ...] = (),
+        examples_folder: Optional[Path] = None,
+        splits_roots: tuple[Path, ...] = (),
+    ):
+        self.root = Path(root).resolve()
+        self.plugins = tuple(registry.load_plugins(list(plugins)))
+        self._workspace_folder = workspace
+        self._workspace: Optional[Workspace] = None
+        self.examples_folder = Path(examples_folder) if examples_folder else default_examples_folder()
+        self.splits_roots = tuple(Path(p).expanduser().resolve() for p in splits_roots)
+        self.cache = render.DataCache()
+        self._examples_lock = threading.Lock()
+        self._examples_ready = False
+        self._context_lock = threading.Lock()
+        self._contexts: dict[tuple, dict[str, Any]] = {}
+        self._thumbnails: dict[str, dict[str, Any]] = {}
+
+    @property
+    def workspace(self) -> Workspace:
+        if self._workspace is None:
+            self._workspace = Workspace(self.root, self._workspace_folder)
+        return self._workspace
+
+    def _examples_root(self) -> Path:
+        with self._examples_lock:
+            if not self._examples_ready:
+                from mlwiz.analysis.examples import build_example_results
+
+                build_example_results(self.examples_folder)
+                self._examples_ready = True
+        return self.examples_folder.resolve()
+
+    def _root_for(self, payload: dict[str, Any]) -> Path:
+        return self._examples_root() if payload.get("examples") else self.root
+
+    # ------------------------------------------------------------------ #
+    # Read-only metadata
+    # ------------------------------------------------------------------ #
+
+    def registry_info(self) -> dict[str, Any]:
+        try:
+            render._matplotlib()
+            plotting = True
+        except render.MissingDependency:
+            plotting = False
+        return {
+            "routines": [r.describe() for r in registry.routines()],
+            "categories": list(registry.CATEGORIES),
+            "bundles": list(spec_module.BUNDLES),
+            "palettes": list(spec_module.PALETTES),
+            "style_defaults": dict(spec_module.STYLE_DEFAULTS),
+            "plugins": list(self.plugins),
+            "workspace": str(self.workspace.folder),
+            "plotting_available": plotting,
+            "scopes": list(extract.SCOPES),
+            "evaluators": [
+                {
+                    **r.describe(),
+                    "command": f"mlwiz-plot evaluate {r.name} --root {self.root} --source <experiment> --params '{{}}'"
+                    + (f" --plugins {','.join(self.plugins)}" if self.plugins else "")
+                    + f" --workspace {self.workspace.folder}",
+                }
+                for r in registry.routines(registry.EVALUATOR)
+            ],
+        }
+
+    def experiments(self, examples: bool = False) -> list[dict[str, str]]:
+        root = self._examples_root() if examples else self.root
+        output = []
+        for path in extract.find_experiments(root):
+            relative = path.resolve().relative_to(root).as_posix()
+            output.append({"path": relative or ".", "label": path.name})
+        return output
+
+    def source_context(self, paths: list[str], scope: str, examples: bool = False) -> dict[str, Any]:
+        """What the chosen experiments contain, the derived defaults and unmet routine requirements.
+
+        See :func:`mlwiz.analysis.context.experiment_context`.
+        """
+        root = self._examples_root() if examples else self.root
+        sources = [
+            extract.Source(Path(path).name, spec_module.resolve_source_path(path, root))
+            for path in paths[:32]
+        ]
+        key = (str(root), scope, tuple(str(source.path) for source in sources), self._tree_stamp(sources), int(time.time() // 60))
+        with self._context_lock:
+            cached = self._contexts.get(key)
+        if cached is not None:
+            return cached
+        payload = context_module.experiment_context(sources, scope, self.splits_roots)
+        payload["requirements"] = context_module.requirements(payload)
+        payload["data_splits"] = {
+            label: {**info, "file": self._display_path(info["file"]), "candidates": [self._display_path(c) for c in info["candidates"]]}
+            for label, info in payload["data_splits"].items()
+        }
+        with self._context_lock:
+            if len(self._contexts) > 64:
+                self._contexts.clear()
+            self._contexts[key] = payload
+        return payload
+
+    @staticmethod
+    def _tree_stamp(sources: list[extract.Source]) -> tuple:
+        stamps = []
+        for source in sources:
+            folder = source.path / "MODEL_ASSESSMENT"
+            try:
+                outer = [path.stat().st_mtime_ns for path in folder.iterdir()]
+                stamps.append((folder.stat().st_mtime_ns, max(outer, default=0)))
+            except OSError:
+                stamps.append(None)
+        return tuple(stamps)
+
+    def _display_path(self, path: Optional[str]) -> Optional[str]:
+        """Show splits files relative to the results root's parent when possible."""
+        if not path:
+            return path
+        try:
+            return Path(path).resolve().relative_to(self.root.parent).as_posix()
+        except ValueError:
+            return path
+
+    # ------------------------------------------------------------------ #
+    # Rendering
+    # ------------------------------------------------------------------ #
+
+    def render(self, payload: dict[str, Any]) -> dict[str, Any]:
+        spec_payload = payload.get("spec")
+        if not isinstance(spec_payload, dict):
+            raise ValueError("Send {'spec': {...}}.")
+        root = self._root_for(payload)
+        parsed = spec_module.parse(spec_payload, root)
+        workspace = None if payload.get("examples") else self.workspace
+        if parsed.kind == registry.TABLE:
+            result = render.render_table(parsed, root, workspace, self.cache)
+            return {
+                "kind": "table",
+                "html": render.table_text(result.table, "html"),
+                "markdown": render.table_text(result.table, "markdown"),
+                "latex": render.table_text(result.table, "latex"),
+                "rows": len(result.data),
+                "warnings": result.warnings,
+                "spec": spec_module.relative_sources(parsed.raw, root),
+            }
+        result = render.render_plot(parsed, root, workspace, self.cache)
+        fmt = payload.get("format", "svg")
+        if fmt not in ("svg", "png"):
+            raise ValueError("Preview format must be svg or png.")
+        image = render.figure_bytes(result.figure, fmt)
+        if fmt == "png":
+            import base64
+
+            image_payload = "data:image/png;base64," + base64.b64encode(image).decode()
+        else:
+            image_payload = image.decode("utf-8")
+        return {
+            "kind": "plot",
+            "format": fmt,
+            "image": image_payload,
+            "rows": len(result.data),
+            "warnings": result.warnings,
+            "spec": spec_module.relative_sources(parsed.raw, root),
+        }
+
+    def download(self, payload: dict[str, Any]) -> tuple[bytes, str, str]:
+        """Return ``(body, content type, file name)`` for a download format."""
+        spec_payload = payload.get("spec")
+        if not isinstance(spec_payload, dict):
+            raise ValueError("Send {'spec': {...}, 'format': ...}.")
+        fmt = payload.get("format", "pdf")
+        if fmt not in _DOWNLOAD_TYPES:
+            raise ValueError(f"Unknown download format '{fmt}'.")
+        root = self._root_for(payload)
+        parsed = spec_module.parse(spec_payload, root)
+        stem = render.workspace_slug(parsed.name or parsed.routine)
+        name = f"{stem}.{_EXTENSIONS.get(fmt, fmt)}"
+        if fmt == "json":
+            import json
+
+            return json.dumps(spec_module.relative_sources(parsed.raw, root), indent=2).encode(), _DOWNLOAD_TYPES[fmt], name
+        if fmt == "script":
+            text = render.python_script(spec_module.relative_sources(parsed.raw, root), root=root, plugins=self.plugins)
+            return text.encode(), _DOWNLOAD_TYPES[fmt], name
+        workspace = None if payload.get("examples") else self.workspace
+        if parsed.kind == registry.TABLE:
+            result = render.render_table(parsed, root, workspace, self.cache)
+            if fmt == "csv" and payload.get("data", True):
+                return result.data.to_csv(index=False).encode(), _DOWNLOAD_TYPES[fmt], f"{stem}_data.csv"
+            if fmt not in ("csv", "latex", "markdown", "html"):
+                raise ValueError("Tables download as csv, latex, markdown or html.")
+            return render.table_text(result.table, fmt).encode(), _DOWNLOAD_TYPES[fmt], name
+        result = render.render_plot(parsed, root, workspace, self.cache)
+        if fmt == "csv":
+            return result.data.to_csv(index=False).encode(), _DOWNLOAD_TYPES[fmt], f"{stem}_data.csv"
+        if fmt not in ("pdf", "png", "svg", "pgf"):
+            raise ValueError("Plots download as pdf, png, svg, pgf, csv, json or script.")
+        return render.figure_bytes(result.figure, fmt), _DOWNLOAD_TYPES[fmt], name
+
+    # ------------------------------------------------------------------ #
+    # Examples and saved specs
+    # ------------------------------------------------------------------ #
+
+    def examples(self) -> list[dict[str, Any]]:
+        """Every routine template, rendered on the synthetic example experiments."""
+        self._examples_root()
+        output = []
+        for routine in registry.routines():
+            for index, spec in enumerate(routine.template_specs()):
+                output.append(
+                    {
+                        "id": f"{routine.name}:{index}",
+                        "routine": routine.name,
+                        "kind": routine.kind,
+                        "title": routine.title,
+                        "description": routine.description,
+                        "category": routine.category,
+                        "tier": routine.tier,
+                        "origin": routine.origin,
+                        "name": spec.get("name", routine.title),
+                        "spec": spec,
+                    }
+                )
+        return output
+
+    def thumbnail(self, template_id: str) -> dict[str, Any]:
+        """Render (once per process) a template as a PNG preview."""
+        cached = self._thumbnails.get(template_id)
+        if cached is not None:
+            return cached
+        match = next((item for item in self.examples() if item["id"] == template_id), None)
+        if match is None:
+            raise ValueError(f"Unknown template '{template_id}'.")
+        result = self.render({"spec": match["spec"], "examples": True, "format": "png"})
+        self._thumbnails[template_id] = result
+        return result
+
+    def list_specs(self) -> list[dict[str, Any]]:
+        return self.workspace.list_specs()
+
+    def save_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
+        spec_payload = payload.get("spec")
+        if not isinstance(spec_payload, dict):
+            raise ValueError("Send {'spec': {...}}.")
+        parsed = spec_module.parse(spec_payload, self.root)
+        spec_id = payload.get("id") or None
+        return self.workspace.save_spec(spec_module.relative_sources(parsed.raw, self.root), spec_id)
+
+    def delete_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
+        spec_id = payload.get("id")
+        if not isinstance(spec_id, str):
+            raise ValueError("Send {'id': ...}.")
+        self.workspace.delete_spec(spec_id)
+        return {"deleted": spec_id}
+
+    def clear_cache(self) -> dict[str, Any]:
+        from mlwiz.analysis import artifacts
+
+        self.cache.clear()
+        artifacts.clear_caches()
+        return {"cleared": True}

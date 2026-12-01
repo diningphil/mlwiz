@@ -1382,6 +1382,32 @@ Best-checkpoint comparisons are most meaningful when runs use comparable early
 stopping monitors and checkpoint policies. Use the reported group sizes and
 the raw-point violin option to inspect variability before choosing a model.
 
+Custom plots and project plugins
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The **Custom plots** tab builds paper figures and tables from registered
+*routines* (training curves, Pareto frontiers, data scaling, model size,
+summary and significance tables, ...). Click **Choose plot**, pick a template,
+then select your experiments: the fields only offer quantities,
+hyperparameters and splits those experiments contain, and each routine's help
+panel says what it needs and how to plot it correctly. Save the result as a
+spec, or render the same spec from the command line:
+
+.. code-block:: bash
+
+    mlwiz-plot render spec.json --root RESULTS -o figure.pdf --data figure.csv
+    mlwiz-table table.json --root RESULTS --format latex
+
+Figures specific to your project, for example ones that read a file your
+model writes, go in a plugin module loaded with
+``mlwiz-dashboard --logdir RESULTS --plugins myproject.analysis``; they appear
+under **Special**. The point of routines and plugins, rather than one script
+per figure, is that every person and coding agent working on the project
+computes a number the same way, and that a saved spec reproduces a figure
+months later. See :doc:`analysis` for why this matters, how to write a plugin
+step by step, and what to record during training so the general routines
+work, and :doc:`analysis_routines` for every routine's parameters.
+
 Sharing Dashboard Results with a Peer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
