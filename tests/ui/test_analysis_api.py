@@ -108,3 +108,47 @@ def test_downloads_and_examples(server):
     assert examples and all(example["spec"]["routine"] == example["routine"] for example in examples)
     preview = _post(f"{base}/api/analysis/render", {"spec": examples[0]["spec"], "examples": True, "format": "png"})
     assert preview["image"].startswith("data:image/png;base64,")
+
+
+def test_saved_plot_preview_follows_successful_render(server, monkeypatch):
+    from mlwiz.ui.analysis_api import AnalysisService
+    from mlwiz.analysis import render
+
+    base, tmp_path = server
+    spec = {"routine": "trajectory", "name": "Rendered plot", "sources": ["fixed_mlp"]}
+    record = _post(f"{base}/api/analysis/specs", {"spec": spec})
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"] is None
+
+    _post(f"{base}/api/analysis/render", {"spec": record["spec"]})
+    saved = _get(f"{base}/api/analysis/specs")["specs"][0]
+    assert saved["preview"]["image"].startswith("data:image/png;base64,")
+    assert saved["preview"]["rendered"] > 0
+    assert not list((tmp_path / "results").rglob("previews"))
+
+    # Listing after a restart reads the previous image; it never re-renders.
+    service = AnalysisService(tmp_path / "results", workspace=tmp_path / "workspace")
+    def unexpected_render(*args, **kwargs):
+        pytest.fail("Listing saved plots must not render them")
+    monkeypatch.setattr(render, "render_plot", unexpected_render)
+    assert service.list_specs()[0]["preview"] == saved["preview"]
+
+    edited = dict(record["spec"], params={"ymin": 50})
+    _post(f"{base}/api/analysis/specs", {"id": record["id"], "spec": edited})
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"] is None
+
+
+def test_render_before_save_can_supply_saved_preview(server):
+    base, _ = server
+    spec = {"routine": "trajectory", "name": "Render then save", "sources": ["fixed_mlp"]}
+    _post(f"{base}/api/analysis/render", {"spec": spec, "format": "png"})
+    _post(f"{base}/api/analysis/specs", {"spec": spec})
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"]["image"].startswith("data:image/png;base64,")
+
+
+def test_empty_render_does_not_create_preview(server):
+    base, _ = server
+    spec = {"routine": "trajectory", "name": "No data", "sources": ["fixed_mlp"],
+            "params": {"quantities": ["absent:quantity"]}}
+    _post(f"{base}/api/analysis/render", {"spec": spec})
+    _post(f"{base}/api/analysis/specs", {"spec": spec})
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"] is None

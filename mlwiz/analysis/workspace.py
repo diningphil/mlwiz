@@ -10,6 +10,7 @@ Layout::
     workspace.json          the results root this workspace belongs to
     specs/<id>.json         saved specs, with created/updated timestamps
     evaluations/<name>/<key>.csv + .json   evaluator outputs and their inputs
+    previews/<hash>.json    last rendered PNG and timestamp per exact spec
     renders/                files written by "save render"
 """
 
@@ -112,6 +113,22 @@ class Workspace:
         record = {"id": spec_id, "created": created, "updated": now, "spec": spec}
         _atomic_write(path, json.dumps(record, indent=2, sort_keys=True))
         return record
+
+    def _preview_path(self, spec: dict[str, Any]) -> Path:
+        material = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+        key = hashlib.sha256(material.encode()).hexdigest()
+        return self.folder / "previews" / f"{key}.json"
+
+    def save_preview(self, spec: dict[str, Any], image: str) -> None:
+        """Keep the last rendered PNG for this exact spec, outside results."""
+        _atomic_write(self._preview_path(spec), json.dumps({"image": image, "rendered": time.time()}))
+
+    def get_preview(self, spec: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Return a previous render without executing the spec again."""
+        try:
+            return json.loads(self._preview_path(spec).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
 
     def delete_spec(self, spec_id: str) -> None:
         self._spec_path(spec_id).unlink(missing_ok=True)

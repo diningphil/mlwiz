@@ -192,6 +192,12 @@ Reopening the dashboard on the same folder shows the same saved specs. Override
 the location with ``--workspace`` or the ``MLWIZ_WORKSPACE_HOME`` environment
 variable. A workspace can never be placed inside the results root.
 
+After a plot is rendered in the dashboard, its saved-list entry and **My plots**
+card show the last rendered preview. Previews persist in the workspace across
+dashboard restarts; browsing saved plots does not rerun them. Changing the saved
+spec hides the old preview until that spec is rendered again. Previews are
+snapshots of the last render, not a live view of results that may still change.
+
 Why routines and plugins
 ------------------------
 

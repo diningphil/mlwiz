@@ -528,7 +528,9 @@
     if (unmet.length) body.append(make("p", "cp-card-needs", `Needs: ${unmet.join(" ")}`));
     node.append(thumb, body);
     node.addEventListener("click", () => onClick(item));
-    if (item.bare || item.saved) {
+    if (item.saved && item.preview) {
+      showResult({ kind: "plot", format: "png", image: item.preview.image }, thumb, { thumbnail: true });
+    } else if (item.bare || item.saved) {
       thumb.textContent = item.saved ? "Saved plot" : "No template preview";
       thumb.classList.add("cp-thumb-error");
     } else {
@@ -600,7 +602,8 @@
     }
   }
 
-  function openPicker() {
+  async function openPicker() {
+    await loadSaved();
     el("cp-picker-search").value = "";
     renderPicker();
     el("cp-picker").showModal();
@@ -627,6 +630,7 @@
       const items = state.saved.map((record) => ({
         id: record.id,
         saved: true,
+        preview: record.preview,
         routine: record.spec.routine,
         kind: record.spec.kind,
         title: routine(record.spec.routine)?.title || record.spec.routine,
@@ -1279,6 +1283,17 @@
     }
     for (const record of state.saved) {
       const row = make("div", "cp-saved-row");
+      const preview = make("div", "cp-saved-preview");
+      if (record.preview) {
+        const image = document.createElement("img");
+        image.src = record.preview.image;
+        image.alt = `Preview of ${record.spec.name || record.id}`;
+        image.loading = "lazy";
+        preview.title = `Last rendered ${new Date(record.preview.rendered * 1000).toLocaleString()}`;
+        preview.append(image);
+      } else {
+        preview.append(make("span", "", record.spec.kind === "table" ? "Table" : "Not rendered yet"));
+      }
       const info = document.createElement("div");
       const sources = (record.spec.sources || []).map((source) => source.label || source.path).join(", ");
       info.append(
@@ -1305,7 +1320,7 @@
         if (state.savedId === record.id) state.savedId = null;
         loadSaved();
       });
-      row.append(info, open, duplicate, remove);
+      row.append(preview, info, open, duplicate, remove);
       list.append(row);
     }
   }

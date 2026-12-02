@@ -207,6 +207,14 @@ class AnalysisService:
             image_payload = "data:image/png;base64," + base64.b64encode(image).decode()
         else:
             image_payload = image.decode("utf-8")
+        if workspace is not None and not result.data.empty:
+            import base64
+
+            png = image if fmt == "png" else render.figure_bytes(result.figure, "png")
+            workspace.save_preview(
+                spec_module.relative_sources(parsed.raw, root),
+                "data:image/png;base64," + base64.b64encode(png).decode(),
+            )
         return {
             "kind": "plot",
             "format": fmt,
@@ -289,7 +297,10 @@ class AnalysisService:
         return result
 
     def list_specs(self) -> list[dict[str, Any]]:
-        return self.workspace.list_specs()
+        records = self.workspace.list_specs()
+        for record in records:
+            record["preview"] = self.workspace.get_preview(record["spec"])
+        return records
 
     def save_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
         spec_payload = payload.get("spec")
