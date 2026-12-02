@@ -7,9 +7,9 @@ registry of named *routines*. The dashboard's **Custom plots** tab, the
 the same routines, so a number shown in the dashboard is computed exactly like
 the one in a paper table.
 
-Install the plotting extra first::
+Plotting is included in the default installation::
 
-    pip install 'mlwiz[plots]'
+    pip install mlwiz
 
 Quick start
 -----------
@@ -615,3 +615,38 @@ This redesign deliberately removes the former version/kind/routine/sources/param
 execution-spec format. Saved items contain a document. Existing recipe files
 must use plot/table/data/options; there is no compatibility translation in the
 renderer or editor.
+
+Interactive grids
+-----------------
+
+Create grid turns the current plot into the first ordinary view of a figure.
+Add plot chooses another standard plot, or reuse a saved plot from the picker.
+Each card can be expanded, edited, duplicated, reordered or hidden. Collapsing
+a card changes only the editor; Show plot controls whether it is rendered.
+
+Figure controls include columns, physical canvas size, shared x/y labels,
+one shared legend and optional common axis limits. Each plot can independently
+show or hide its title, labels, tick labels and legend. Shared axes require one
+axis per view, with matching scales and directions. Data and plot options stay
+editable through the normal editor when a card is selected.
+
+For example, a two-view grid can use the same data but different plot types::
+
+    columns: 2
+    xlabel: Capacity
+    ylabel: Validation accuracy
+    legend: shared
+    views:
+      - plot: pareto_frontier
+        data: {experiments: [experiment]}
+        options: {objectives: [min:result:validation_capacity, max:result:validation_accuracy]}
+      - plot: scatter
+        data: {experiments: [experiment]}
+        show: {ylabel: false}
+        options: {x_quantity: result:validation_capacity, y_quantity: result:validation_accuracy}
+
+Stored configuration summaries can supply standard Pareto and scatter views.
+They retain config in sampling_unit, explicit n and uncertainty metadata, and
+an explicitly declared is_winner grouping if selected configurations should be
+marked or used as references. These views never expand means into artificial
+training runs or average configuration summaries again.

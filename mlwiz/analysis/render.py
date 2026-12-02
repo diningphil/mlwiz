@@ -593,6 +593,9 @@ def render_plot(
             with matplotlib.rc_context(rc_params(parsed.style)):
                 figure = parsed.definition.render(frame, parsed.options, ctx)
     _explain(parsed, ctx, frame, context_for)
+    from mlwiz.analysis.figures import present
+
+    present(figure, parsed)
     return PlotResult(figure, frame, parsed, ctx.warnings)
 
 

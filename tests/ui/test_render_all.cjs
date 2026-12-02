@@ -37,6 +37,7 @@ function harness(fetch) {
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(assets, "analysis_documents.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(path.join(assets, "analysis_jobs.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.join(assets, "analysis_grid.js"), "utf8"), context);
   const source = fs.readFileSync(path.join(assets, "custom_plots.js"), "utf8");
   vm.runInContext(source.replace("activate: initialize,",
     "activate: initialize, renderAllSaved, cancelRenderAll, reconnectBulkRender, renderPreview, currentDocument, refreshContext,"), context);

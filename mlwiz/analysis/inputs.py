@@ -29,6 +29,8 @@ SUPPORTED = {
     "metric_vs_hyperparameter",
     "data_scaling",
     "heatmap",
+    "pareto_frontier",
+    "pareto_front",
 }
 SPREAD_TYPES = {"std", "sample_std", "sem", "ci95", "none"}
 
@@ -186,7 +188,15 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
             dict.fromkeys(extract.RUN_KEYS + dimensions + replicates + ["quantity"])
         )
     else:
-        keys = ["source", "scope", "outer_fold"] + dimensions + ["quantity"]
+        if selection.any() and "config" not in unit:
+            raise ValueError(
+                "Configuration summaries must retain config in sampling_unit."
+            )
+        keys = list(
+            dict.fromkeys(
+                ["source", "scope", "outer_fold"] + unit + dimensions + ["quantity"]
+            )
+        )
     if frame.duplicated(keys).any():
         raise ValueError(
             "Duplicate observations: declare sweep coordinates or replicate columns."
@@ -498,6 +508,8 @@ def context(sources: list[MeasurementTable], scope: str = "final_runs") -> dict:
         "input_schema": schema,
     }
     result["defaults"] = contexts._defaults(result)
+    if schema["kind"] == "summary":
+        result["defaults"]["point_level"] = "config"
     if quantities:
         defaults = result["defaults"]
         defaults["endpoint_quantity"] = (
@@ -566,3 +578,55 @@ def read_tables(tables: list[MeasurementTable], extractor, **selection) -> pd.Da
             )
         frames.append(frame)
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
+def configuration_summaries(
+    tables, quantities, scope="model_selection", outer_folds=None, configs=None, **_
+):
+    """Expose supplied configuration means without averaging summaries again.
+
+    All declared dimensions remain in the point identity. Selection flags are
+    explicit input metadata; no winner is inferred from validation or test scores.
+    """
+    frames = []
+    for table in tables:
+        frame = table.frame[table.frame.scope.eq(scope)].copy()
+        for column, allowed in (("outer_fold", outer_folds), ("config", configs)):
+            if allowed is not None:
+                frame = frame[frame[column].isin(allowed)]
+        frame = frame[frame.quantity.isin(quantities)]
+        keys = list(
+            dict.fromkeys(
+                extract.RUN_KEYS
+                + list(table.schema["coordinates"])
+                + list(table.schema["groups"])
+            )
+        )
+        if frame.empty:
+            continue
+        if frame.groupby(keys, dropna=False).n.nunique().gt(1).any():
+            raise ValueError(
+                "Configuration quantities have inconsistent sampling counts."
+            )
+        wide = (
+            frame.set_index(keys + ["quantity"])["mean"]
+            .unstack("quantity")
+            .reset_index()
+        )
+        wide.columns.name = None
+        counts = frame[keys + ["n"]].drop_duplicates()
+        wide = wide.merge(counts, on=keys, validate="one_to_one")
+        for column in table.schema["groups"]:
+            wide["hp." + column] = wide[column]
+        for column in table.schema["coordinates"]:
+            wide["hp." + column] = wide[column]
+        frames.append(wide)
+    output = (
+        pd.concat(frames, ignore_index=True)
+        if frames
+        else pd.DataFrame(columns=extract.RUN_KEYS)
+    )
+    for quantity in quantities:
+        if quantity not in output:
+            output[quantity] = float("nan")
+    return output

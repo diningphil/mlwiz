@@ -244,7 +244,10 @@ Trade-offs between two or more objectives: the frontier holds the points that no
 - ``relative`` (default ``False``): Show both axes as % of the selected configuration of each panel (needs model-selection runs).
 - ``mark_selected`` (default ``True``): Mark the configuration MLWiz selected with a star.
 - ``show_dominated`` (default ``True``): Also draw the points that are not on the frontier, faded.
-- ``connect`` (default ``True``): Join frontier points with a staircase (only when the axes are the two objectives).
+- ``connect`` (default ``True``): Join frontier points using the chosen connector (only when the axes are the two objectives).
+- ``connector`` (default ``'step'``): How frontier points are connected; lines are visual guides between measured points. One of ``step``, ``line``.
+- ``frontier_color`` (default ``'auto'``): Frontier colour (auto follows the plot palette).
+- ``dominated_color`` (default ``'auto'``): Dominated point colour (auto follows each series).
 - ``annotate`` (default ``False``): Label frontier points with their configuration id.
 - ``error_bars`` (default ``False``): level=config: draw std error bars on frontier points.
 - ``columns`` (default ``3``): Maximum panels per row.

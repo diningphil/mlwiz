@@ -89,7 +89,7 @@ jobs:
           cache-dependency-glob: pyproject.toml
 
       - name: Install dependencies
-        run: uv pip install --system -e ".[plots]" pytest
+        run: uv pip install --system -e . pytest
 
       - name: Install badge tooling
         if: ${{ inputs.generate_badges && matrix.python-version == '3.11' }}

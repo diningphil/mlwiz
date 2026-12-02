@@ -183,6 +183,8 @@ class View:
     name: str = ""
     description: str = ""
     raw: dict = field(default_factory=dict)
+    visible: bool = True
+    show: dict[str, bool] = field(default_factory=dict)
 
     @property
     def kind(self):
@@ -200,6 +202,12 @@ class Figure:
     name: str = ""
     description: str = ""
     raw: dict = field(default_factory=dict)
+    xlabel: str = ""
+    ylabel: str = ""
+    legend: str = "each"
+    sharex: bool = False
+    sharey: bool = False
+    outer_labels: bool = False
 
     @property
     def kind(self):
@@ -222,7 +230,19 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
     common = {"name", "description", "data", "style"}
     is_figure = "views" in payload
     allowed = common | (
-        {"views", "columns", "size"} if is_figure else {"plot", "table", "options"}
+        {
+            "views",
+            "columns",
+            "size",
+            "xlabel",
+            "ylabel",
+            "legend",
+            "sharex",
+            "sharey",
+            "outer_labels",
+        }
+        if is_figure
+        else {"plot", "table", "options", "visible", "show"}
     )
     unknown = set(payload) - allowed
     if unknown:
@@ -257,8 +277,28 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
         views = [parse(child, root, defaults=payload) for child in children]
         if any(not isinstance(view, View) or view.kind != "plot" for view in views):
             raise ValueError("Figure panels currently require plots.")
+        if not any(view.visible for view in views):
+            raise ValueError("A grid needs at least one visible plot.")
+        legend = payload.get("legend", "each")
+        if legend not in ("each", "shared", "none"):
+            raise ValueError("Figure legend must be each, shared or none.")
+        for key in ("sharex", "sharey", "outer_labels"):
+            if not isinstance(payload.get(key, False), bool):
+                raise ValueError(f"{key} must be true or false.")
         return Figure(
-            views, style, columns, size, name, description, copy.deepcopy(payload)
+            views,
+            style,
+            columns,
+            size,
+            name,
+            description,
+            copy.deepcopy(payload),
+            xlabel=_text(payload, "xlabel"),
+            ylabel=_text(payload, "ylabel"),
+            legend=legend,
+            sharex=payload.get("sharex", False),
+            sharey=payload.get("sharey", False),
+            outer_labels=payload.get("outer_labels", False),
         )
     selectors = [key for key in ("plot", "table") if key in payload]
     if len(selectors) != 1 or not isinstance(payload[selectors[0]], str):
@@ -269,8 +309,29 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
         raise ValueError(error.args[0]) from error
     data = Data.parse(payload.get("data", shared.get("data", {})), root)
     options = registry.parse_params(definition.params, payload.get("options"))
+    visible = payload.get("visible", True)
+    show = payload.get("show", {})
+    if not isinstance(visible, bool):
+        raise ValueError("visible must be true or false.")
+    if (
+        not isinstance(show, dict)
+        or set(show)
+        - {"xlabel", "ylabel", "xticklabels", "yticklabels", "legend", "title"}
+        or any(not isinstance(value, bool) for value in show.values())
+    ):
+        raise ValueError(
+            "show accepts boolean xlabel, ylabel, xticklabels, yticklabels, legend and title settings."
+        )
     return View(
-        definition, data, options, style, name, description, copy.deepcopy(payload)
+        definition,
+        data,
+        options,
+        style,
+        name,
+        description,
+        copy.deepcopy(payload),
+        visible=visible,
+        show=dict(show),
     )
 
 
@@ -321,10 +382,23 @@ def identity(document, root=None):
             "style": document.style,
             "columns": document.columns,
             "size": document.size,
+            **{
+                key: getattr(document, key)
+                for key in (
+                    "xlabel",
+                    "ylabel",
+                    "legend",
+                    "sharex",
+                    "sharey",
+                    "outer_labels",
+                )
+            },
         }
     return {
         "definition": document.definition.name,
         "kind": document.kind,
+        "visible": document.visible,
+        "show": document.show,
         "data": _data_identity(document.data),
         "options": registry.params_to_dict(document.options),
         "style": document.style,

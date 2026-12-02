@@ -211,7 +211,7 @@ def _restrict(
     """Attach ``columns`` (``hp.*``) and apply the winner and hyperparameter filters."""
     where = _where_columns(params)
     winner = params.scope == extract.MODEL_SELECTION and params.winner_only
-    if winner and ctx.input_schema:
+    if winner and ctx.input_schema and "is_winner" not in frame:
         raise ValueError(
             "Stored inputs do not infer winning configurations; select config IDs or input filters explicitly."
         )
@@ -1014,6 +1014,7 @@ class ScatterParams(AxesParams, SelectionParams):
         "run",
         "Plot every run or the mean of each configuration.",
         choices=["run", "config"],
+        default_from="point_level",
     )
     pareto: str = param(
         "none",
@@ -1039,23 +1040,31 @@ class ScatterParams(AxesParams, SelectionParams):
 
 
 def scatter_data(ctx: Context, p: ScatterParams) -> pd.DataFrame:
-    frame = ctx.read(
-        extract.endpoint_values,
-        quantities=[p.x_quantity, p.y_quantity],
-        scope=p.scope,
-        at=p.at,
-        **_run_filter(p),
-    )
-    if frame.empty:
-        return frame
-    wide = (
-        frame.drop_duplicates(ctx.observation_keys + ["quantity"])
-        .set_index(ctx.observation_keys + ["quantity"])["value"]
-        .unstack("quantity")
-        .reset_index()
-    )
-    wide.columns.name = None
-    wide = extract.normalize_keys(wide)
+    supplied = ctx.input_schema.get("kind") == "summary"
+    if supplied:
+        if p.level != "config":
+            raise ValueError(
+                "Configuration summaries cannot show individual training runs; choose one point per configuration."
+            )
+        from mlwiz.analysis.inputs import configuration_summaries
+
+        wide = configuration_summaries(
+            ctx.measurements,
+            [p.x_quantity, p.y_quantity],
+            scope=p.scope,
+            **_run_filter(p),
+        )
+    else:
+        frame = ctx.read(
+            extract.endpoint_values,
+            quantities=[p.x_quantity, p.y_quantity],
+            scope=p.scope,
+            at=p.at,
+            **_run_filter(p),
+        )
+        if frame.empty:
+            return frame
+        wide = _wide_values(frame, [p.x_quantity, p.y_quantity], ctx.observation_keys)
     rename = {p.x_quantity: "x", p.y_quantity: "y"}
     if p.x_quantity == p.y_quantity:
         wide["y"] = wide[p.x_quantity]
@@ -1065,7 +1074,7 @@ def scatter_data(ctx: Context, p: ScatterParams) -> pd.DataFrame:
             wide[column] = np.nan
     wide = _restrict(wide, ctx, p, _needed_hp_columns(p.color_by))
     wide = wide.dropna(subset=["x", "y"])
-    if p.level == "config":
+    if p.level == "config" and not supplied:
         keys = (
             ["source", "outer_fold", "config"]
             + list(ctx.input_schema.get("coordinates", {}))
@@ -1214,14 +1223,15 @@ def parse_objectives(objectives: list[str]) -> dict[str, str]:
     return parsed
 
 
-def _wide_values(frame: pd.DataFrame, quantities: list[str]) -> pd.DataFrame:
+def _wide_values(frame: pd.DataFrame, quantities: list[str], keys=None) -> pd.DataFrame:
     """One row per run and one column per quantity."""
+    keys = list(keys or extract.RUN_KEYS)
     if frame.empty:
-        wide = pd.DataFrame(columns=extract.RUN_KEYS)
+        wide = pd.DataFrame(columns=keys)
     else:
         wide = (
-            frame.drop_duplicates(extract.RUN_KEYS + ["quantity"])
-            .set_index(extract.RUN_KEYS + ["quantity"])["value"]
+            frame.drop_duplicates(keys + ["quantity"])
+            .set_index(keys + ["quantity"])["value"]
             .unstack("quantity")
             .reset_index()
         )
@@ -1266,29 +1276,45 @@ def _pareto_frame(
     ctx: Context, p: ParetoSelection, extra: list[str], hp_columns: list[str]
 ) -> pd.DataFrame:
     objectives = parse_objectives(p.objectives)
-    available = {
-        extract.quantity_split(q)
-        for source in ctx.require_sources()
-        for q in extract.list_quantities(source, p.scope)
-    }
+    available = (
+        {extract.quantity_split(q) for q in ctx.input_schema["quantities"]}
+        if ctx.input_schema
+        else {
+            extract.quantity_split(q)
+            for source in ctx.require_sources()
+            for q in extract.list_quantities(source, p.scope)
+        }
+    )
     for quantity in objectives:
         extract.check_selection(
             extract.quantity_split(quantity), available, quantity, "A Pareto objective"
         )
     quantities = list(dict.fromkeys(list(objectives) + [q for q in extra if q]))
-    frame = ctx.read(
-        extract.endpoint_values,
-        quantities=quantities,
-        scope=p.scope,
-        at=p.at,
-        **_run_filter(p),
-    )
-    wide = _wide_values(frame, quantities)
+    supplied = ctx.input_schema.get("kind") == "summary"
+    if supplied:
+        if p.level != "config":
+            raise ValueError(
+                "Configuration summaries cannot show individual training runs."
+            )
+        from mlwiz.analysis.inputs import configuration_summaries
+
+        wide = configuration_summaries(
+            ctx.measurements, quantities, scope=p.scope, **_run_filter(p)
+        )
+    else:
+        frame = ctx.read(
+            extract.endpoint_values,
+            quantities=quantities,
+            scope=p.scope,
+            at=p.at,
+            **_run_filter(p),
+        )
+        wide = _wide_values(frame, quantities, ctx.observation_keys)
     columns = list(dict.fromkeys(hp_columns + _needed_hp_columns(p.front_by)))
     wide = _attach_hyperparameters(wide, ctx, p.scope, columns)
     wide = _restrict(wide, ctx, p, [])
     wide = wide.dropna(subset=list(objectives))
-    if p.level == "config" and not wide.empty:
+    if p.level == "config" and not wide.empty and not supplied:
         keys = ["source", "outer_fold", "config"] + [
             c
             for c in wide.columns
@@ -1368,9 +1394,31 @@ class ParetoParams(AxesParams, ParetoSelection):
     )
     connect: bool = param(
         True,
-        "Join frontier points with a staircase (only when the axes are the two objectives).",
+        "Join frontier points using the chosen connector (only when the axes are the two objectives).",
         stage="draw",
         section="appearance",
+    )
+    connector: str = param(
+        "step",
+        "How frontier points are connected; lines are visual guides between measured points.",
+        choices=["step", "line"],
+        stage="draw",
+        section="appearance",
+        label="frontier connector",
+    )
+    frontier_color: str = param(
+        "auto",
+        "Frontier colour (auto follows the plot palette).",
+        stage="draw",
+        section="appearance",
+        label="frontier colour",
+    )
+    dominated_color: str = param(
+        "auto",
+        "Dominated point colour (auto follows each series).",
+        stage="draw",
+        section="appearance",
+        label="dominated colour",
     )
     annotate: bool = param(
         False,
@@ -1408,6 +1456,7 @@ def _relative_to_selected(
         ctx.warn("'% of selected' needs model-selection runs.")
         return frame
     frame = frame.copy()
+    frame[columns] = frame[columns].astype(float)
     for _, group in frame.groupby(["source", "outer_fold"], dropna=False):
         winner = group[group["is_winner"].fillna(False).astype(bool)]
         if winner.empty:
@@ -1415,6 +1464,10 @@ def _relative_to_selected(
                 f"No selected configuration in {_group_text('source', group['source'].iloc[0])}; values left absolute."
             )
             continue
+        if "config" in winner and winner["config"].nunique(dropna=False) != 1:
+            raise ValueError(
+                "Relative axes need exactly one selected configuration per experiment and outer fold; filter the input cohorts."
+            )
         for column in columns:
             reference = winner[column].mean()
             if reference:
@@ -1516,7 +1569,9 @@ def pareto_frontier(frame: pd.DataFrame, p: ParetoParams, ctx: Context):
                     others[x],
                     others[y],
                     s=10,
-                    color=style["color"],
+                    color=style["color"]
+                    if p.dominated_color == "auto"
+                    else p.dominated_color,
                     marker=style["marker"],
                     alpha=0.3,
                     linewidth=0,
@@ -1537,7 +1592,9 @@ def pareto_frontier(frame: pd.DataFrame, p: ParetoParams, ctx: Context):
                 front[x],
                 front[y],
                 s=20,
-                color=style["color"],
+                color=style["color"]
+                if p.frontier_color == "auto"
+                else p.frontier_color,
                 marker=style["marker"],
                 edgecolor="black",
                 linewidth=0.4,
@@ -1568,15 +1625,19 @@ def pareto_frontier(frame: pd.DataFrame, p: ParetoParams, ctx: Context):
                         if (objectives[x] == "min") == (objectives[y] == "max")
                         else "pre"
                     )
-                    ax.step(
+                    line = ax.step if p.connector == "step" else ax.plot
+                    kwargs = {"where": where} if p.connector == "step" else {}
+                    line(
                         front[x],
                         front[y],
-                        where=where,
-                        color="black",
+                        color="black"
+                        if p.frontier_color == "auto"
+                        else p.frontier_color,
                         linewidth=0.8,
-                        linestyle="--",
+                        linestyle="--" if p.connector == "step" else "-",
                         zorder=2,
                         label="Pareto frontier",
+                        **kwargs,
                     )
         if p.mark_selected and "is_winner" in data:
             selected = data[data["is_winner"].fillna(False).astype(bool)]

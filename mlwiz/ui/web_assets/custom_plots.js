@@ -368,7 +368,7 @@
   /**
    * Change routine keeping what still makes sense: the experiments, the
    * style and every data parameter the user chose that the new routine also
-   * has. Axis settings are reset; everything else is derived again.
+   * has. Compatible axes and presentation settings stay with the view.
    */
   function switchRoutine(name, { template = null } = {}) {
     const next = routine(name);
@@ -391,7 +391,7 @@
       for (const field of next.params) {
         const old = previous.params.find((item) => item.name === field.name);
         if (!old || !state.touched.has(field.name) || old.type !== field.type) continue;
-        if (old.section === "axes" && field.name !== "legend") continue;
+
         params[field.name] = clone(state.view.options[field.name]);
         touched.add(field.name);
         kept.push(field.label);
@@ -400,15 +400,17 @@
     const data = clone(template?.data || state.view?.data || {experiments: currentExperimentSources()});
     state.view = {
       [next.kind]: name,
-      name: template?.name || "",
-      description: template?.description || state.view?.description || "",
+      name: template?.name ?? state.view?.name ?? "",
+      description: template?.description ?? state.view?.description ?? "",
+      visible: template?.visible ?? state.view?.visible ?? true,
+      show: clone(template?.show ?? state.view?.show ?? {}),
       data,
       options: params,
       style: { ...(state.view?.style || state.registry.style_defaults), ...(template?.style || {}) },
     };
     state.touched = touched;
     state.preferred = new Map();
-    state.savedId = null;
+    if (!state.figure) state.savedId = null;
     notice(kept.length ? `Kept from the previous plot: ${kept.join(", ")}. Other fields were filled from the experiments.` : "", "info");
     renderForm();
     state.contextKey = "";
@@ -420,6 +422,12 @@
 
   function applyTemplate(item) {
     closePicker();
+    if (state.figure) {
+      gridEditor.replaceSelected(item.document, {keepData: !item.saved});
+      showSection("editor");
+      return;
+    }
+
     if (item.saved) {
       openDocument(item.document, { savedId: item.id });
       showSection("editor");
@@ -720,58 +728,10 @@
     updateDocumentPreview();
   }
 
-  function renderFigureControls() {
-    const container = el("cp-figure-controls");
-    if (!container) return;
-    container.replaceChildren();
-    const reopen = (document, index) => openDocument(document, {
-      examples: state.examplesMode, savedId: state.savedId, viewIndex: index,
-    });
-    if (state.figure) {
-      const title = document.createElement("input");
-      title.value = state.figure.name || "";
-      title.placeholder = "Figure name";
-      title.setAttribute("aria-label", "Figure name");
-      title.addEventListener("change", () => { state.figure.name = title.value; changed("draw"); });
-      const choose = document.createElement("select");
-      choose.setAttribute("aria-label", "Panel to edit");
-      state.figure.views.forEach((view, index) => choose.append(new Option(
-        "Panel " + (index + 1) + ": " + (view.name || view.plot), String(index))));
-      choose.value = String(state.viewIndex);
-      choose.addEventListener("change", () => reopen(currentDocument(), Number(choose.value)));
-      const columns = document.createElement("input");
-      columns.type = "number"; columns.min = 1; columns.max = state.figure.views.length;
-      columns.value = state.figure.columns || 2;
-      columns.setAttribute("aria-label", "Columns");
-      columns.title = "Number of panel columns";
-      columns.addEventListener("change", () => {
-        if (!columns.checkValidity()) return;
-        state.figure.columns = Number(columns.value); changed("draw");
-      });
-      const remove = make("button", "", "Remove panel");
-      remove.type = "button"; remove.disabled = state.figure.views.length < 2;
-      remove.addEventListener("click", () => {
-        const document = currentDocument();
-        document.views.splice(state.viewIndex, 1);
-        reopen(document, Math.min(state.viewIndex, document.views.length - 1));
-      });
-      container.append(title, choose, make("span", "", "Columns"), columns, remove);
-      container.append(make("p", "cp-help", "Controls below edit the selected panel. Render, Save and Download apply to the whole figure."));
-    }
-    const add = make("button", "", state.figure ? "Duplicate panel" : "Add a second panel");
-    add.type = "button";
-    add.disabled = routine(viewName(state.view))?.kind !== "plot";
-    add.addEventListener("click", () => {
-      const current = currentDocument();
-      const document = state.figure ? current : {
-        name: current.name || "Combined figure", columns: 2,
-        views: [current],
-      };
-      document.views.push(currentView());
-      reopen(document, document.views.length - 1);
-    });
-    container.append(add);
-  }
+  const gridEditor = window.MLWizAnalysisGrid.create({
+    state, el, make, model, currentDocument, openDocument, changed, openPicker, switchRoutine, notice
+  });
+  function renderFigureControls() { gridEditor.render(); }
 
   function renderHelp(definition) {
     const help = definition.help || {};
