@@ -198,6 +198,8 @@ class AnalysisService:
         if mode not in ("editor", "bulk"):
             raise ValueError("Unknown render job mode.")
         specs = [payload.get("spec")] if mode == "editor" else [r["spec"] for r in self.workspace.list_specs()]
+        if mode == "bulk" and payload.get("missing_only"):
+            specs = [spec for spec in specs if spec.get("kind", "plot") == "plot" and self.workspace.get_preview(spec) is None]
         if mode == "editor":
             spec_module.parse(specs[0], self._root_for(payload))
         examples = bool(payload.get("examples"))
@@ -208,6 +210,9 @@ class AnalysisService:
                 if mode == "bulk" and job["status"] in ("running", "cancelling"):
                     return {"job": copy.deepcopy(job)}
                 if mode == "editor" and payload.get("reuse", True) and job["specs"] == specs and job["examples"] == examples and job["status"] != "failed":
+                    result = job.get("result")
+                    if not examples and result and result["kind"] == "plot":
+                        self.workspace.save_preview(specs[0], result["image"])
                     return {"job": copy.deepcopy(job)}
             # Bound retained results; active jobs are never evicted.
             for key in list(self._jobs):

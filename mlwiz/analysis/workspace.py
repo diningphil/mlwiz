@@ -114,9 +114,22 @@ class Workspace:
         _atomic_write(path, json.dumps(record, indent=2, sort_keys=True))
         return record
 
-    def _preview_path(self, spec: dict[str, Any]) -> Path:
-        material = json.dumps(spec, sort_keys=True, separators=(",", ":"))
-        key = hashlib.sha256(material.encode()).hexdigest()
+    def _preview_path(self, spec: dict[str, Any], *, canonical: bool = True) -> Path:
+        from mlwiz.analysis import spec as spec_module
+
+        material = spec
+        if canonical:
+            try:
+                parsed = spec_module.parse(spec, self.root)
+                material = {
+                    "kind": parsed.kind, "routine": parsed.routine,
+                    "params": parsed.raw["params"], "style": parsed.style,
+                    "sources": [{"label": source.label, "path": str(source.path)} for source in parsed.sources],
+                }
+            except (ValueError, TypeError):
+                # Specs whose plugin is unavailable must still be listable.
+                pass
+        key = hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         return self.folder / "previews" / f"{key}.json"
 
     def save_preview(self, spec: dict[str, Any], image: str) -> None:
@@ -124,11 +137,32 @@ class Workspace:
         _atomic_write(self._preview_path(spec), json.dumps({"image": image, "rendered": time.time()}))
 
     def get_preview(self, spec: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """Return a previous render without executing the spec again."""
+        """Look up equivalent specs and migrate previews from older cache keys."""
+        from mlwiz.analysis import spec as spec_module
+
+        canonical = self._preview_path(spec)
+        paths = [canonical, self._preview_path(spec, canonical=False)]
         try:
-            return json.loads(self._preview_path(spec).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
+            expanded = spec_module.relative_sources(spec_module.parse(spec, self.root).raw, self.root)
+            paths.append(self._preview_path(expanded, canonical=False))
+            expanded.pop("notes", None)
+            expanded.setdefault("name", "")
+            paths.append(self._preview_path(expanded, canonical=False))
+            # The editor adds an empty label when the imported recipe omits it.
+            for source, original in zip(expanded.get("sources", []), spec.get("sources", [])):
+                source["label"] = (original.get("label") or "") if isinstance(original, dict) else ""
+            paths.append(self._preview_path(expanded, canonical=False))
+        except (ValueError, TypeError):
+            pass
+        for path in dict.fromkeys(paths):
+            try:
+                preview = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if path != canonical:
+                _atomic_write(canonical, json.dumps(preview))
+            return preview
+        return None
 
     def delete_spec(self, spec_id: str) -> None:
         self._spec_path(spec_id).unlink(missing_ok=True)

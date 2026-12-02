@@ -1297,10 +1297,9 @@
 
   async function watchBulkRender(job) {
     state.bulkRender = job;
-    const button = el("cp-render-all");
     const cancel = el("cp-cancel-render-all");
     const progress = el("cp-bulk-progress");
-    button.disabled = true;
+    updateBulkButtons();
     el("cp-bulk-progress-wrap").hidden = false;
     try {
       for (;;) {
@@ -1334,21 +1333,28 @@
     } finally {
       state.bulkRender = null;
       cancel.hidden = true;
-      button.disabled = !state.saved.length;
+      updateBulkButtons();
     }
   }
 
-  async function renderAllSaved() {
+  function updateBulkButtons() {
+    el("cp-render-all").disabled = !!state.bulkRender || !state.saved.length;
+    el("cp-render-missing").disabled = !!state.bulkRender || !state.saved.some(
+      (record) => (record.spec.kind || "plot") === "plot" && !record.preview
+    );
+  }
+
+  async function renderAllSaved(missingOnly = false) {
     if (state.bulkRender) return;
     state.bulkRender = { id: null };
-    el("cp-render-all").disabled = true;
+    updateBulkButtons();
     el("cp-bulk-status").textContent = "Starting saved renders…";
     try {
-      const { job } = await post("/api/analysis/jobs/start", { mode: "bulk" });
+      const { job } = await post("/api/analysis/jobs/start", { mode: "bulk", missing_only: missingOnly });
       await watchBulkRender(job);
     } catch (error) {
       state.bulkRender = null;
-      el("cp-render-all").disabled = !state.saved.length;
+      updateBulkButtons();
       el("cp-bulk-status").textContent = `Render all failed: ${errorText(error)}`;
     }
   }
@@ -1375,7 +1381,7 @@
   }
 
   function renderSaved() {
-    el("cp-render-all").disabled = !!state.bulkRender || !state.saved.length;
+    updateBulkButtons();
     const list = el("cp-saved-list");
     list.replaceChildren();
     if (!state.saved.length) {
@@ -1470,7 +1476,8 @@
       changed("data", { context: true });
     });
     el("cp-render").addEventListener("click", () => scheduleRender(0, true));
-    el("cp-render-all").addEventListener("click", renderAllSaved);
+    el("cp-render-all").addEventListener("click", () => renderAllSaved(false));
+    el("cp-render-missing").addEventListener("click", () => renderAllSaved(true));
     el("cp-cancel-render-all").addEventListener("click", cancelRenderAll);
     el("cp-save").addEventListener("click", () => save(false));
     el("cp-save-new").addEventListener("click", () => save(true));

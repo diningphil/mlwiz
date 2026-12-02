@@ -195,7 +195,7 @@ variable. A workspace can never be placed inside the results root.
 After a plot is rendered in the dashboard, its saved-list entry and **My plots**
 card show the last rendered preview. Previews persist in the workspace across
 dashboard restarts; browsing saved plots does not rerun them. Changing the saved
-spec hides the old preview until that spec is rendered again. Previews are
+rendering parameters or style hides the old preview until that plot is rendered again. Previews are
 snapshots of the last render, not a live view of results that may still change.
 
 The Saved List panel offers **Render all** to render its saved plots and tables
@@ -203,6 +203,12 @@ one at a time. A progress bar and item count track completed renders, and plot
 previews update as each render finishes. Failures are listed individually while
 the queue continues. **Cancel** stops the remaining queue after the active
 render finishes; completed previews are retained.
+
+Use **Render missing previews** to resume after cancellation: it queues only saved
+plots without a cached preview and skips tables. Preview matching expands default
+parameters and styles and normalizes source labels, so equivalent imported and
+editor-generated specs share the same image. Name and notes changes do not
+invalidate a preview; actual data or appearance changes do.
 
 Render work is owned by the dashboard server. Switching panels or plots, or
 reloading the browser, does not stop an active render or saved queue. The editor

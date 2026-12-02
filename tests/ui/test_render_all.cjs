@@ -25,7 +25,7 @@ class Element {
 
 const assets = path.resolve(__dirname, "../../mlwiz/ui/web_assets");
 function harness(fetch) {
-  const ids = ["cp-render-all", "cp-cancel-render-all", "cp-bulk-status",
+  const ids = ["cp-render-all", "cp-render-missing", "cp-cancel-render-all", "cp-bulk-status",
     "cp-bulk-progress", "cp-bulk-progress-wrap", "cp-bulk-errors", "cp-saved-list", "cp-saved-count", "cp-status", "cp-preview", "cp-warnings", "cp-notice"];
   const html = fs.readFileSync(path.join(assets, "index.html"), "utf8");
   for (const id of ids) assert.ok(html.includes('id="' + id + '"'), "Missing control " + id);
@@ -148,4 +148,19 @@ test("returning from another dashboard tab reconnects the Saved panel",async()=>
  await app.activate();
  assert.equal(reconnects,1);
  assert.match(e["cp-bulk-status"].textContent,/Finished: 3 of 3/);
+});
+test("Render missing previews requests only missing plots and shares progress/cancellation controls",async()=>{
+ let request;
+ const {app,elements:e}=harness(async(url,options)=>{
+  if(url.endsWith("/start")){
+   request=JSON.parse(options.body);
+   return response({job:{...job("finished"),total:1,completed:1,succeeded:1}});
+  }
+  return response({specs:[]});
+ });
+ await app.renderAllSaved(true);
+ assert.equal(request.mode,"bulk");
+ assert.equal(request.missing_only,true);
+ assert.match(e["cp-bulk-status"].textContent,/Finished: 1 of 1/);
+ assert.equal(e["cp-render-missing"].disabled,true);
 });
