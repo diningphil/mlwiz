@@ -486,6 +486,17 @@
 
           <section id="cp-saved" class="cp-saved" hidden>
             <p class="cp-intro">Specs saved in this dashboard's workspace. They reopen whenever the dashboard watches the same results folder.</p>
+            <div class="cp-saved-toolbar">
+              <button type="button" class="cp-small" id="cp-render-all" disabled>Render all</button>
+              <button type="button" class="cp-small" id="cp-render-missing" disabled>Render missing previews</button>
+              <button type="button" class="cp-small" id="cp-cancel-render-all" hidden>Cancel</button>
+              <span id="cp-bulk-status" role="status" aria-live="polite"></span>
+            </div>
+            <div id="cp-bulk-progress-wrap" hidden>
+              <progress id="cp-bulk-progress" max="1" value="0" aria-label="Saved renders completed"></progress>
+              <p class="cp-bulk-hint">Cancel stops the remaining queue after the current render finishes.</p>
+            </div>
+            <ul id="cp-bulk-errors" class="cp-bulk-errors" hidden></ul>
             <div class="cp-saved-list" id="cp-saved-list"></div>
           </section>
         </section>

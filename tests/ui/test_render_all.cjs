@@ -1,0 +1,166 @@
+/* Run with: node --test tests/ui/test_render_all.cjs */
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+class Element {
+  constructor(tag = "div") {
+    this.tagName = tag;
+    this.children = [];
+    this.hidden = false;
+    this.disabled = false;
+    this.value = 0;
+    this._text = "";
+    this.classList = { add() {}, remove() {}, contains() { return false; } };
+  }
+  set textContent(value) { this._text = value; this.children = []; }
+  get textContent() { return this._text + this.children.map((c) => c.textContent || "").join(""); }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this._text = ""; this.children = nodes; }
+  addEventListener() {}
+  removeAttribute(name) { delete this[name]; }
+}
+
+const assets = path.resolve(__dirname, "../../mlwiz/ui/web_assets");
+function harness(fetch) {
+  const ids = ["cp-render-all", "cp-render-missing", "cp-cancel-render-all", "cp-bulk-status",
+    "cp-bulk-progress", "cp-bulk-progress-wrap", "cp-bulk-errors", "cp-saved-list", "cp-saved-count", "cp-status", "cp-preview", "cp-warnings", "cp-notice"];
+  const html = fs.readFileSync(path.join(assets, "index.html"), "utf8");
+  for (const id of ids) assert.ok(html.includes('id="' + id + '"'), "Missing control " + id);
+  const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
+  const context = {
+    window: {}, fetch, Date, JSON, Set, Map, setTimeout: (fn) => setImmediate(fn),
+    document: { getElementById: (id) => elements[id], createElement: (tag) => new Element(tag) },
+  };
+  vm.createContext(context);
+  const source = fs.readFileSync(path.join(assets, "custom_plots.js"), "utf8");
+  vm.runInContext(source.replace("activate: initialize,",
+    "activate: initialize, renderAllSaved, cancelRenderAll, reconnectBulkRender, renderPreview,"), context);
+  return { app: context.window.MLWizCustomPlots, elements };
+}
+const response = (body, ok = true) => ({ ok, status: ok ? 200 : 400, text: async () => JSON.stringify(body) });
+const records = (count) => Array.from({ length: count }, (_, i) => ({
+  id: "plot-" + i, updated: 1,
+  spec: { kind: "plot", routine: "trajectory", name: "Plot " + i, sources: [] },
+  preview: null,
+}));
+const plot = { kind: "plot", rows: 4, format: "png", image: "data:image/png;base64,abc", warnings: [] };
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+
+const job = (status = "running") => ({
+ id:"server-job",status,total:3,completed:0,succeeded:0,current:"Plot 0",errors:[],
+});
+test("Render all delegates execution to one server job and polls progress", async () => {
+ const done={...job("finished"),completed:3,succeeded:2,errors:[{name:"Plot 1",message:"Bad configuration"}]};
+ const calls=[];
+ const {app,elements:e}=harness(async(url,options)=>{
+  calls.push(url);
+  if(url.endsWith("/start"))return response({job:job()});
+  if(url.includes("/jobs?id="))return response({job:done});
+  return response({specs:records(3)});
+ });
+ await app.renderAllSaved();
+ assert.equal(calls.filter(u=>u.endsWith("/start")).length,1);
+ assert.ok(!calls.includes("/api/analysis/render"),"browser must not own the render queue");
+ assert.equal(e["cp-bulk-progress"].value,3);
+ assert.match(e["cp-bulk-status"].textContent,/2 rendered · 1 failed/);
+ assert.match(e["cp-bulk-errors"].textContent,/Bad configuration/);
+});
+test("a new page reconnects to an existing job without restarting renders", async()=>{
+ const calls=[];
+ const {app,elements:e}=harness(async(url)=>{
+  calls.push(url);
+  if(url.includes("mode=bulk"))return response({job:job()});
+  if(url.includes("id="))return response({job:{...job("finished"),completed:3,succeeded:3}});
+  return response({specs:records(3)});
+ });
+ await app.reconnectBulkRender();
+ assert.ok(!calls.some(u=>u.endsWith("/start")));
+ assert.equal(e["cp-bulk-progress"].value,3);
+ assert.match(e["cp-bulk-status"].textContent,/Finished: 3 of 3/);
+});
+test("cancellation targets the server job; navigating does not create another queue",async()=>{
+ const entered=deferred(),finish=deferred();
+ let starts=0,cancels=0;
+ const {app,elements:e}=harness(async(url)=>{
+  if(url.endsWith("/start")){starts++;return response({job:job()});}
+  if(url.endsWith("/cancel")){cancels++;return response({job:job("cancelling")});}
+  if(url.includes("id=")){entered.resolve();await finish.promise;return response({job:{...job("cancelled"),completed:1,succeeded:1}});}
+  return response({specs:records(3)});
+ });
+ const active=app.renderAllSaved();await entered.promise;
+ await app.renderAllSaved();await app.reconnectBulkRender();
+ await app.cancelRenderAll();
+ assert.equal(e["cp-cancel-render-all"].disabled,true);
+ finish.resolve();await active;
+ assert.equal(starts,1);assert.equal(cancels,1);
+ assert.match(e["cp-bulk-status"].textContent,/Cancelled: 1 of 3/);
+});
+test("a disconnected progress request restores controls so the job can reconnect",async()=>{
+ const {app,elements:e}=harness(async(url)=>{
+  if(url.endsWith("/start"))return response({job:job()});
+  throw new Error("Offline");
+ });
+ app.state.saved=records(1);
+ await app.renderAllSaved();
+ assert.equal(app.state.bulkRender,null);
+ assert.equal(e["cp-render-all"].disabled,false);
+ assert.match(e["cp-bulk-status"].textContent,/disconnected/);
+});
+test("late results cannot overwrite another plot; returning and a fresh page restore the matching render",async()=>{
+ const first=deferred(),entered=deferred();
+ let aCalls=0;
+ const requests=[];
+ const fetch=async(url,options)=>{
+  const body=JSON.parse(options.body);requests.push(body);
+  if(body.spec.name==="A"&&++aCalls===1){entered.resolve();await first.promise;}
+  return response({job:{...job("finished"),result:{...plot,image:"data:image/png;base64,"+body.spec.name}}});
+ };
+ const setup=(h,name)=>{
+  h.app.state.registry={routines:[{name:"trajectory",kind:"plot",params:[]}],style_defaults:{}};
+  h.app.state.spec={routine:"trajectory",name,sources:[{path:"fixed_mlp",label:""}],params:{},style:{}};
+ };
+ const h=harness(fetch);setup(h,"A");
+ const a=h.app.renderPreview();await entered.promise;
+ setup(h,"B");await h.app.renderPreview();
+ first.resolve();await a;
+ assert.equal(h.elements["cp-preview"].children[0].src,"data:image/png;base64,B");
+ setup(h,"A");await h.app.renderPreview();
+ assert.equal(h.elements["cp-preview"].children[0].src,"data:image/png;base64,A");
+ const reloaded=harness(fetch);setup(reloaded,"A");await reloaded.app.renderPreview();
+ assert.equal(reloaded.elements["cp-preview"].children[0].src,"data:image/png;base64,A");
+ assert.equal(requests.at(-1).reuse,true);
+ await reloaded.app.renderPreview(true);
+ assert.equal(requests.at(-1).reuse,false,"manual Render must still request fresh results");
+});
+test("returning from another dashboard tab reconnects the Saved panel",async()=>{
+ let reconnects=0;
+ const {app,elements:e}=harness(async(url)=>{
+  if(url.includes("mode=bulk")){
+   reconnects++;
+   return response({job:{...job("finished"),completed:3,succeeded:3}});
+  }
+  return response({specs:records(3)});
+ });
+ app.state.initialized=true;app.state.section="saved";
+ await app.activate();
+ assert.equal(reconnects,1);
+ assert.match(e["cp-bulk-status"].textContent,/Finished: 3 of 3/);
+});
+test("Render missing previews requests only missing plots and shares progress/cancellation controls",async()=>{
+ let request;
+ const {app,elements:e}=harness(async(url,options)=>{
+  if(url.endsWith("/start")){
+   request=JSON.parse(options.body);
+   return response({job:{...job("finished"),total:1,completed:1,succeeded:1}});
+  }
+  return response({specs:[]});
+ });
+ await app.renderAllSaved(true);
+ assert.equal(request.mode,"bulk");
+ assert.equal(request.missing_only,true);
+ assert.match(e["cp-bulk-status"].textContent,/Finished: 1 of 1/);
+ assert.equal(e["cp-render-missing"].disabled,true);
+});

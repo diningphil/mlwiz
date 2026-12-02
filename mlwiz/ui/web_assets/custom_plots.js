@@ -33,6 +33,7 @@
     thumbnails: new Map(),
     thumbnailQueue: [],
     thumbnailsRunning: 0,
+    bulkRender: null,
   };
 
   const el = (id) => document.getElementById(id);
@@ -135,6 +136,9 @@
       notice(`Routine '${spec.routine}' is not registered in this dashboard (missing plugin?).`);
       return;
     }
+    clearTimeout(state.renderTimer);
+    state.renderToken += 1;
+    el("cp-preview").replaceChildren();
     state.examplesMode = examples;
     state.savedId = savedId;
     state.spec = {
@@ -393,6 +397,8 @@
   function switchRoutine(name, { template = null } = {}) {
     const next = routine(name);
     if (!next) return;
+    clearTimeout(state.renderTimer);
+    state.renderToken += 1;
     const previous = routine(state.spec?.routine);
     const params = defaultsFor(next);
     const touched = new Set();
@@ -460,13 +466,17 @@
 
   function showSection(section) {
     state.section = section;
+    try { localStorage.setItem(storageKey + "-section", section); } catch (_error) {}
     for (const name of ["examples", "editor", "saved"]) {
       el(`cp-${name}`).hidden = name !== section;
       el(`cp-section-${name}`).classList.toggle("active", name === section);
       el(`cp-section-${name}`).setAttribute("aria-selected", String(name === section));
     }
     if (section === "examples") renderGallery();
-    if (section === "saved") loadSaved();
+    if (section === "saved") {
+      loadSaved();
+      reconnectBulkRender();
+    }
     if (section === "editor" && !state.spec) {
       if (!restore()) freshSpec();
     }
@@ -528,7 +538,9 @@
     if (unmet.length) body.append(make("p", "cp-card-needs", `Needs: ${unmet.join(" ")}`));
     node.append(thumb, body);
     node.addEventListener("click", () => onClick(item));
-    if (item.bare || item.saved) {
+    if (item.saved && item.preview) {
+      showResult({ kind: "plot", format: "png", image: item.preview.image }, thumb, { thumbnail: true });
+    } else if (item.bare || item.saved) {
       thumb.textContent = item.saved ? "Saved plot" : "No template preview";
       thumb.classList.add("cp-thumb-error");
     } else {
@@ -600,7 +612,8 @@
     }
   }
 
-  function openPicker() {
+  async function openPicker() {
+    await loadSaved();
     el("cp-picker-search").value = "";
     renderPicker();
     el("cp-picker").showModal();
@@ -627,6 +640,7 @@
       const items = state.saved.map((record) => ({
         id: record.id,
         saved: true,
+        preview: record.preview,
         routine: record.spec.routine,
         kind: record.spec.kind,
         title: routine(record.spec.routine)?.title || record.spec.routine,
@@ -1112,7 +1126,11 @@
       let control;
       if (field.choices) {
         control = document.createElement("select");
-        for (const choice of field.choices) addOption(control, choice);
+        for (const choice of field.choices) {
+          const label = field.name === "palette" && choice === "okabe_ito"
+            ? "Okabe–Ito (colorblind default)" : choice;
+          addOption(control, choice, label);
+        }
         control.value = style[field.name];
         control.addEventListener("change", () => {
           style[field.name] = control.value;
@@ -1163,6 +1181,8 @@
   }
 
   function changed(stage, { context = false } = {}) {
+    state.renderToken += 1;
+    el("cp-preview").classList.remove("cp-busy");
     persist();
     updateSpecPreview();
     if (context) {
@@ -1179,10 +1199,13 @@
   // Rendering and downloads
   // ------------------------------------------------------------------ //
 
-  function scheduleRender(delay) {
+  function scheduleRender(delay, force = false) {
     clearTimeout(state.renderTimer);
-    state.renderTimer = setTimeout(renderPreview, delay);
+    state.renderTimer = setTimeout(() => renderPreview(force), delay);
   }
+
+  const waitForRender = () => new Promise((resolve) => setTimeout(resolve, 500));
+  const jobRunning = (job) => ["running", "cancelling"].includes(job.status);
 
   function showResult(result, target, { thumbnail = false } = {}) {
     target.replaceChildren();
@@ -1200,26 +1223,31 @@
     }
   }
 
-  async function renderPreview() {
+  async function renderPreview(force = false) {
     if (!state.spec) return;
     const token = ++state.renderToken;
-    const status = el("cp-status");
     const spec = currentSpec();
+    const status = el("cp-status");
     if (!spec.sources.length) {
       status.textContent = "Add an experiment to render.";
       return;
     }
     status.textContent = "Rendering…";
     el("cp-preview").classList.add("cp-busy");
-    const started = performance.now();
     try {
-      const result = await post("/api/analysis/render", { spec, examples: state.examplesMode, format: "svg" });
+      let { job } = await post("/api/analysis/jobs/start", {
+        mode: "editor", spec, examples: state.examplesMode, reuse: !force,
+      });
+      while (jobRunning(job)) {
+        if (token !== state.renderToken) return;
+        await waitForRender();
+        ({ job } = await api(`/api/analysis/jobs?id=${encodeURIComponent(job.id)}`));
+      }
       if (token !== state.renderToken) return;
-      showResult(result, el("cp-preview"));
-      el("cp-warnings").replaceChildren(...result.warnings.map((message) => make("li", "", message)));
-      status.textContent = result.rows
-        ? `${result.rows.toLocaleString()} data rows · ${Math.round(performance.now() - started)} ms`
-        : "Nothing to show: see the reasons below the plot";
+      if (!job.result) throw new Error(job.errors.map((e) => e.message).join("\n") || "Render cancelled.");
+      showResult(job.result, el("cp-preview"));
+      el("cp-warnings").replaceChildren(...job.result.warnings.map((message) => make("li", "", message)));
+      status.textContent = `${job.result.rows.toLocaleString()} data rows · Rendered`;
       if (el("cp-notice").classList.contains("error")) notice("");
     } catch (error) {
       if (token !== state.renderToken) return;
@@ -1259,6 +1287,92 @@
   // Saved specs
   // ------------------------------------------------------------------ //
 
+  async function cancelRenderAll() {
+    if (!state.bulkRender) return;
+    el("cp-cancel-render-all").disabled = true;
+    try {
+      await post("/api/analysis/jobs/cancel", { id: state.bulkRender.id });
+      el("cp-bulk-status").textContent = "Cancelling… waiting for the current render to finish.";
+    } catch (error) {
+      el("cp-cancel-render-all").disabled = false;
+      notice(error);
+    }
+  }
+
+  async function watchBulkRender(job) {
+    state.bulkRender = job;
+    const cancel = el("cp-cancel-render-all");
+    const progress = el("cp-bulk-progress");
+    updateBulkButtons();
+    el("cp-bulk-progress-wrap").hidden = false;
+    try {
+      for (;;) {
+        state.bulkRender = job;
+        progress.max = Math.max(job.total, 1);
+        progress.value = job.completed;
+        cancel.hidden = !jobRunning(job);
+        cancel.disabled = job.status === "cancelling";
+        const errors = el("cp-bulk-errors");
+        errors.hidden = !job.errors.length;
+        errors.replaceChildren(...job.errors.map((e) => make("li", "", `${e.name}: ${e.message}`)));
+        el("cp-bulk-status").textContent = job.status === "cancelling"
+          ? "Cancelling… waiting for the current render to finish."
+          : jobRunning(job)
+            ? `Rendering ${Math.min(job.completed + 1, job.total)} of ${job.total}: ${job.current}`
+            : `${job.status === "cancelled" ? "Cancelled" : "Finished"}: ${job.completed} of ${job.total} processed · ${job.succeeded} rendered · ${job.errors.length} failed`;
+        if (job.last_preview) {
+          const preview = job.last_preview;
+          for (const record of state.saved) {
+            if (same(record.spec, preview.spec)) record.preview = preview;
+          }
+          renderSaved();
+        }
+        if (!jobRunning(job)) break;
+        await waitForRender();
+        ({ job } = await api(`/api/analysis/jobs?id=${encodeURIComponent(job.id)}`));
+      }
+      await loadSaved();
+    } catch (error) {
+      el("cp-bulk-status").textContent = `Render progress disconnected: ${errorText(error)}. Reopen Saved to reconnect.`;
+    } finally {
+      state.bulkRender = null;
+      cancel.hidden = true;
+      updateBulkButtons();
+    }
+  }
+
+  function updateBulkButtons() {
+    el("cp-render-all").disabled = !!state.bulkRender || !state.saved.length;
+    el("cp-render-missing").disabled = !!state.bulkRender || !state.saved.some(
+      (record) => (record.spec.kind || "plot") === "plot" && !record.preview
+    );
+  }
+
+  async function renderAllSaved(missingOnly = false) {
+    if (state.bulkRender) return;
+    state.bulkRender = { id: null };
+    updateBulkButtons();
+    el("cp-bulk-status").textContent = "Starting saved renders…";
+    try {
+      const { job } = await post("/api/analysis/jobs/start", { mode: "bulk", missing_only: missingOnly });
+      await watchBulkRender(job);
+    } catch (error) {
+      state.bulkRender = null;
+      updateBulkButtons();
+      el("cp-bulk-status").textContent = `Render all failed: ${errorText(error)}`;
+    }
+  }
+
+  async function reconnectBulkRender() {
+    if (state.bulkRender) return;
+    try {
+      const { job } = await api("/api/analysis/jobs?mode=bulk");
+      if (job && !state.bulkRender) await watchBulkRender(job);
+    } catch (error) {
+      notice(error);
+    }
+  }
+
   async function loadSaved() {
     try {
       const payload = await api("/api/analysis/specs");
@@ -1271,6 +1385,7 @@
   }
 
   function renderSaved() {
+    updateBulkButtons();
     const list = el("cp-saved-list");
     list.replaceChildren();
     if (!state.saved.length) {
@@ -1279,6 +1394,17 @@
     }
     for (const record of state.saved) {
       const row = make("div", "cp-saved-row");
+      const preview = make("div", "cp-saved-preview");
+      if (record.preview) {
+        const image = document.createElement("img");
+        image.src = record.preview.image;
+        image.alt = `Preview of ${record.spec.name || record.id}`;
+        image.loading = "lazy";
+        preview.title = `Last rendered ${new Date(record.preview.rendered * 1000).toLocaleString()}`;
+        preview.append(image);
+      } else {
+        preview.append(make("span", "", record.spec.kind === "table" ? "Table" : "Not rendered yet"));
+      }
       const info = document.createElement("div");
       const sources = (record.spec.sources || []).map((source) => source.label || source.path).join(", ");
       info.append(
@@ -1305,7 +1431,7 @@
         if (state.savedId === record.id) state.savedId = null;
         loadSaved();
       });
-      row.append(info, open, duplicate, remove);
+      row.append(preview, info, open, duplicate, remove);
       list.append(row);
     }
   }
@@ -1353,7 +1479,10 @@
       renderSources();
       changed("data", { context: true });
     });
-    el("cp-render").addEventListener("click", () => scheduleRender(0));
+    el("cp-render").addEventListener("click", () => scheduleRender(0, true));
+    el("cp-render-all").addEventListener("click", () => renderAllSaved(false));
+    el("cp-render-missing").addEventListener("click", () => renderAllSaved(true));
+    el("cp-cancel-render-all").addEventListener("click", cancelRenderAll);
     el("cp-save").addEventListener("click", () => save(false));
     el("cp-save-new").addEventListener("click", () => save(true));
     el("cp-copy-spec").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(currentSpec(), null, 2)));
@@ -1371,7 +1500,10 @@
   }
 
   async function initialize() {
-    if (state.initialized) return;
+    if (state.initialized) {
+      if (state.section === "saved") return reconnectBulkRender();
+      return;
+    }
     state.initialized = true;
     bind();
     try {
@@ -1395,6 +1527,10 @@
       if (!registry.plotting_available) {
         notice("matplotlib is not installed on the server: install it with pip install 'mlwiz[plots]'.");
       }
+      try {
+        const section = localStorage.getItem(storageKey + "-section");
+        if (["examples", "editor", "saved"].includes(section)) state.section = section;
+      } catch (_error) {}
       showSection(state.section);
     } catch (error) {
       state.initialized = false;

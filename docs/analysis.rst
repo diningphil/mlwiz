@@ -181,7 +181,16 @@ contains code:
 Sources are experiment folders relative to the results root; paths outside the
 root are rejected, as are unknown routines, unknown parameters and values
 outside a parameter's choices. Styles use `tueplots <https://github.com/pnkraemer/tueplots>`_
-bundles and colour-blind-safe Paul Tol palettes.
+bundles, the default Okabe–Ito colour-blind-accessible palette, and the optional
+Paul Tol palettes. The selected palette also controls Matplotlib's automatic axes
+colour cycle, so project routines using ordinary ``ax.plot`` or ``ax.scatter``
+inherit the same colours. Line styles and the built-in routines' markers provide
+additional distinctions beyond colour; continuous images default to Cividis.
+An explicit palette in a saved spec is retained. Re-render existing previews to
+apply renderer changes.
+
+The Okabe–Ito colours follow Color Universal Design
+(https://jfly.uni-koeln.de/color/), with yellow placed last for white figures.
 
 Workspaces
 ----------
@@ -191,6 +200,32 @@ results root, by default ``~/.cache/mlwiz/workspaces/<hash of the root>/``.
 Reopening the dashboard on the same folder shows the same saved specs. Override
 the location with ``--workspace`` or the ``MLWIZ_WORKSPACE_HOME`` environment
 variable. A workspace can never be placed inside the results root.
+
+After a plot is rendered in the dashboard, its saved-list entry and **My plots**
+card show the last rendered preview. Previews persist in the workspace across
+dashboard restarts; browsing saved plots does not rerun them. Changing the saved
+rendering parameters or style hides the old preview until that plot is rendered again. Previews are
+snapshots of the last render, not a live view of results that may still change.
+
+The Saved List panel offers **Render all** to render its saved plots and tables
+one at a time. A progress bar and item count track completed renders, and plot
+previews update as each render finishes. Failures are listed individually while
+the queue continues. **Cancel** stops the remaining queue after the active
+render finishes; completed previews are retained.
+
+Use **Render missing previews** to resume after cancellation: it queues only saved
+plots without a cached preview and skips tables. Preview matching expands default
+parameters and styles and normalizes source labels, so equivalent imported and
+editor-generated specs share the same image. Name and notes changes do not
+invalidate a preview; actual data or appearance changes do.
+
+Render work is owned by the dashboard server. Switching panels or plots, or
+reloading the browser, does not stop an active render or saved queue. The editor
+reconnects to its matching render and the Saved List reconnects to the latest
+queue, including progress and cancellation controls. Press **Render** to request
+a fresh render rather than reuse a completed result. Jobs are retained while the
+dashboard process runs (up to 32 completed jobs); restarting the server interrupts
+active jobs. Saved preview images remain in the workspace.
 
 Why routines and plugins
 ------------------------

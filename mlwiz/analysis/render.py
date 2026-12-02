@@ -33,6 +33,12 @@ _LOG = logging.getLogger(__name__)
 _RENDER_LOCK = threading.RLock()
 _COLUMN_BUNDLES = {"aaai2024", "aistats2025", "cvpr2024", "icml2024", "probnum2025", "uai2023"}
 _USETEX_BUNDLES = {"colm2026", "cvpr2024", "iclr2024", "icml2024", "neurips2024"}
+# Okabe & Ito, Color Universal Design: https://jfly.uni-koeln.de/color/
+# Place yellow last for more legible first comparisons on white paper.
+_BUILTIN_PALETTES = {
+    "okabe_ito": ["#0072B2", "#E69F00", "#009E73", "#CC79A7",
+                  "#D55E00", "#56B4E9", "#000000", "#F0E442"],
+}
 _FALLBACK_PALETTE = ["#CC6677", "#332288", "#DDCC77", "#117733", "#88CCEE", "#882255", "#44AA99", "#999933", "#AA4499"]
 MARKERS = ["o", "s", "^", "D", "v", "P", "X", "<", ">", "*"]
 LINESTYLES = ["-", "--", "-.", ":", (0, (5, 1)), (0, (3, 1, 1, 1, 1, 1))]
@@ -144,7 +150,9 @@ def evaluation_key(name: str, params: dict[str, Any], source: Source) -> str:
 
 
 def palette_colors(name: str) -> list[str]:
-    """Return a colour list; Paul Tol palettes are colour-blind safe."""
+    """Resolve Okabe–Ito or a tueplots palette without changing its colours."""
+    if name in _BUILTIN_PALETTES:
+        return list(_BUILTIN_PALETTES[name])
     try:
         from tueplots.constants.color import palettes
 
@@ -169,7 +177,7 @@ def series_styles(count: int, style: dict[str, Any], lines: bool = True) -> list
     Colours cycle through the chosen palette while markers and line styles
     change too, so series stay distinguishable without colour.
     """
-    colors = palette_colors(style.get("palette", "paultol_muted"))
+    colors = palette_colors(style.get("palette", spec_module.DEFAULT_PALETTE))
     output = []
     for index in range(count):
         item = {"color": colors[index % len(colors)], "marker": MARKERS[index % len(MARKERS)]}
@@ -208,8 +216,13 @@ def rc_params(style: dict[str, Any], nrows: int = 1, ncols: int = 1) -> dict[str
     width, height = rc.get("figure.figsize", (3.25, 2.0))
     rc["figure.figsize"] = (width, height * float(style.get("height", 1.0)))
     rc["text.usetex"] = bool(style.get("latex"))
+    from cycler import cycler
+
+    colors = palette_colors(style.get("palette", spec_module.DEFAULT_PALETTE))
     rc.update(
         {
+            "axes.prop_cycle": cycler(color=colors, linestyle=[LINESTYLES[i % len(LINESTYLES)] for i in range(len(colors))]),
+            "image.cmap": "cividis",
             "axes.grid": bool(style.get("grid", True)),
             "axes.grid.which": "major",
             "grid.alpha": 0.28,

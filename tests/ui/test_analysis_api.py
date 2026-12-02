@@ -108,3 +108,205 @@ def test_downloads_and_examples(server):
     assert examples and all(example["spec"]["routine"] == example["routine"] for example in examples)
     preview = _post(f"{base}/api/analysis/render", {"spec": examples[0]["spec"], "examples": True, "format": "png"})
     assert preview["image"].startswith("data:image/png;base64,")
+
+
+def test_saved_plot_preview_follows_successful_render(server, monkeypatch):
+    from mlwiz.ui.analysis_api import AnalysisService
+    from mlwiz.analysis import render
+
+    base, tmp_path = server
+    spec = {"routine": "trajectory", "name": "Rendered plot", "sources": ["fixed_mlp"]}
+    record = _post(f"{base}/api/analysis/specs", {"spec": spec})
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"] is None
+
+    _post(f"{base}/api/analysis/render", {"spec": record["spec"]})
+    saved = _get(f"{base}/api/analysis/specs")["specs"][0]
+    assert saved["preview"]["image"].startswith("data:image/png;base64,")
+    assert saved["preview"]["rendered"] > 0
+    assert not list((tmp_path / "results").rglob("previews"))
+
+    # Listing after a restart reads the previous image; it never re-renders.
+    service = AnalysisService(tmp_path / "results", workspace=tmp_path / "workspace")
+    def unexpected_render(*args, **kwargs):
+        pytest.fail("Listing saved plots must not render them")
+    monkeypatch.setattr(render, "render_plot", unexpected_render)
+    assert service.list_specs()[0]["preview"] == saved["preview"]
+
+    edited = dict(record["spec"], params={"ymin": 50})
+    _post(f"{base}/api/analysis/specs", {"id": record["id"], "spec": edited})
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"] is None
+
+
+def test_render_before_save_can_supply_saved_preview(server):
+    base, _ = server
+    spec = {"routine": "trajectory", "name": "Render then save", "sources": ["fixed_mlp"]}
+    _post(f"{base}/api/analysis/render", {"spec": spec, "format": "png"})
+    _post(f"{base}/api/analysis/specs", {"spec": spec})
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"]["image"].startswith("data:image/png;base64,")
+
+
+def test_empty_render_does_not_create_preview(server):
+    base, _ = server
+    spec = {"routine": "trajectory", "name": "No data", "sources": ["fixed_mlp"],
+            "params": {"quantities": ["absent:quantity"]}}
+    _post(f"{base}/api/analysis/render", {"spec": spec})
+    _post(f"{base}/api/analysis/specs", {"spec": spec})
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"] is None
+
+
+def test_editor_render_jobs_reconnect_and_reuse_results(server):
+    import time
+    base, _ = server
+    spec = {"routine": "trajectory", "name": "Persistent editor", "sources": ["fixed_mlp"]}
+    job = _post(f"{base}/api/analysis/jobs/start", {"mode": "editor", "spec": spec})["job"]
+    deadline = time.monotonic() + 15
+    while job["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+        job = _get(f"{base}/api/analysis/jobs?id={job['id']}")["job"]
+    assert job["status"] == "finished"
+    assert job["result"]["image"].startswith("data:image/png;base64,")
+    resumed = _post(f"{base}/api/analysis/jobs/start", {"mode": "editor", "spec": spec})["job"]
+    assert resumed["id"] == job["id"]
+    assert resumed["result"] == job["result"]
+
+
+def test_server_owned_bulk_queue_survives_clients_and_cancels(tmp_path, monkeypatch):
+    import threading
+    import time
+    from mlwiz.ui.analysis_api import AnalysisService
+    service = AnalysisService(build_example_results(tmp_path / "results"), workspace=tmp_path / "workspace")
+    for name in ("A", "B"):
+        service.save_spec({"spec": {"routine": "trajectory", "name": name, "sources": ["fixed_mlp"]}})
+    entered, finish = threading.Event(), threading.Event()
+    calls = []
+    def slow_render(payload):
+        calls.append(payload["spec"]["name"])
+        entered.set()
+        assert finish.wait(5)
+        return {"kind": "plot", "rows": 1, "image": "data:image/png;base64,abc"}
+    monkeypatch.setattr(service, "render", slow_render)
+    job = service.start_render_job({"mode": "bulk"})["job"]
+    try:
+        assert entered.wait(5)
+        assert service.render_job(mode="bulk")["job"]["id"] == job["id"]
+        assert service.start_render_job({"mode": "bulk"})["job"]["id"] == job["id"]
+        service.cancel_render_job({"id": job["id"]})
+    finally:
+        finish.set()
+    deadline = time.monotonic() + 5
+    while service.render_job(job["id"])["job"]["status"] == "cancelling":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    done = service.render_job(job["id"])["job"]
+    assert done["status"] == "cancelled" and done["completed"] == 1
+    assert len(calls) == 1
+    assert done["last_preview"]["image"].startswith("data:image/png")
+
+
+def test_saved_sparse_recipe_finds_editor_preview_with_expanded_defaults(server):
+    from mlwiz.analysis import spec as spec_module
+    from mlwiz.analysis.workspace import Workspace
+    base, tmp_path = server
+    root = tmp_path / "results"
+    workspace = Workspace(root, tmp_path / "workspace")
+    recipe = {"version": 1, "kind": "plot", "routine": "trajectory", "name": "Imported recipe",
+              "sources": ["fixed_mlp"], "params": {}, "style": {"bundle": "iclr2024"},
+              "notes": "Recipe metadata not sent by the editor"}
+    workspace.save_spec(recipe, "imported")
+    editor = dict(recipe)
+    editor.pop("notes")
+    editor["sources"] = [{"path": "fixed_mlp", "label": ""}]
+    expanded = spec_module.parse(editor, root).raw
+    _post(f"{base}/api/analysis/render", {"spec": expanded})
+    saved = _get(f"{base}/api/analysis/specs")["specs"][0]
+    assert saved["preview"]["image"].startswith("data:image/png;base64,")
+    # Real appearance changes must still invalidate the preview.
+    changed = dict(recipe, params={"ymin": 42})
+    workspace.save_spec(changed, "imported")
+    assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"] is None
+
+
+def test_missing_only_queue_skips_existing_previews_and_tables(server):
+    import time
+    from mlwiz.analysis.workspace import Workspace
+    base, tmp_path = server
+    workspace = Workspace(tmp_path / "results", tmp_path / "workspace")
+    ready = {"routine": "trajectory", "name": "Already rendered", "sources": ["fixed_mlp"], "params": {"ymin": 40}}
+    missing = dict(ready, name="Missing", params={"ymin": 50})
+    workspace.save_spec(ready, "ready")
+    workspace.save_spec(missing, "missing")
+    workspace.save_spec({"routine": "summary", "kind": "table", "name": "Table", "sources": ["fixed_mlp"]}, "table")
+    _post(f"{base}/api/analysis/render", {"spec": ready})
+    job = _post(f"{base}/api/analysis/jobs/start", {"mode": "bulk", "missing_only": True})["job"]
+    assert job["total"] == 1
+    assert [s["name"] for s in job["specs"]] == ["Missing"]
+    deadline = time.monotonic() + 15
+    while job["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+        job = _get(f"{base}/api/analysis/jobs?id={job['id']}")["job"]
+    assert job["succeeded"] == 1
+    again = _post(f"{base}/api/analysis/jobs/start", {"mode": "bulk", "missing_only": True})["job"]
+    assert again["total"] == 0
+
+
+def test_cancelled_queue_can_resume_only_unrendered_plots(tmp_path, monkeypatch):
+    import threading
+    import time
+    from mlwiz.ui.analysis_api import AnalysisService
+    service = AnalysisService(build_example_results(tmp_path / "results"), workspace=tmp_path / "workspace")
+    for number in (40, 50):
+        service.workspace.save_spec({"routine": "trajectory", "name": str(number), "sources": ["fixed_mlp"],
+                                     "params": {"ymin": number}}, str(number))
+    entered, finish = threading.Event(), threading.Event()
+    calls = []
+    def slow_render(payload):
+        calls.append(payload["spec"]["name"])
+        entered.set()
+        assert finish.wait(5)
+        image = "data:image/png;base64,abc"
+        service.workspace.save_preview(payload["spec"], image)
+        return {"kind": "plot", "rows": 1, "image": image}
+    monkeypatch.setattr(service, "render", slow_render)
+    job = service.start_render_job({"mode": "bulk"})["job"]
+    try:
+        assert entered.wait(5)
+        service.cancel_render_job({"id": job["id"]})
+    finally:
+        finish.set()
+    deadline = time.monotonic() + 5
+    while service.render_job(job["id"])["job"]["status"] == "cancelling":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    first = calls[0]
+    resumed = service.start_render_job({"mode": "bulk", "missing_only": True})["job"]
+    assert resumed["total"] == 1
+    assert resumed["specs"][0]["name"] != first
+    deadline = time.monotonic() + 5
+    while service.render_job(resumed["id"])["job"]["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert len(calls) == 2 and len(set(calls)) == 2
+
+
+def test_legacy_editor_preview_is_recovered_for_imported_recipe(server):
+    from mlwiz.analysis import spec as spec_module
+    from mlwiz.analysis.workspace import Workspace
+    base, tmp_path = server
+    root = tmp_path / "results"
+    workspace = Workspace(root, tmp_path / "workspace")
+    recipe = {"routine": "trajectory", "name": "Legacy", "sources": ["fixed_mlp"],
+              "notes": "Original metadata", "style": {"bundle": "iclr2024"}}
+    workspace.save_spec(recipe, "legacy")
+    editor = dict(recipe)
+    editor.pop("notes")
+    editor["sources"] = [{"path": "fixed_mlp", "label": ""}]
+    expanded = spec_module.parse(editor, root).raw
+    old_path = workspace._preview_path(expanded, canonical=False)
+    old_path.parent.mkdir(exist_ok=True)
+    old_path.write_text(json.dumps({"image": "data:image/png;base64,abc", "rendered": 123}))
+    preview = _get(f"{base}/api/analysis/specs")["specs"][0]["preview"]
+    assert preview["image"] == "data:image/png;base64,abc"
+    assert preview["rendered"] == 123
+    assert workspace._preview_path(recipe).is_file()

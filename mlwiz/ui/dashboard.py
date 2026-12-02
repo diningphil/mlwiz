@@ -2274,6 +2274,8 @@ class DashboardServer(ThreadingHTTPServer):
 
 _ANALYSIS_POST_ROUTES = {
     "/api/analysis/render": "render",
+    "/api/analysis/jobs/start": "start_render_job",
+    "/api/analysis/jobs/cancel": "cancel_render_job",
     "/api/analysis/specs": "save_spec",
     "/api/analysis/specs/delete": "delete_spec",
     "/api/analysis/cache/reset": "clear_cache",
@@ -2305,6 +2307,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"examples": service.examples()})
             elif parsed.path == "/api/analysis/thumbnail":
                 self._send_json(service.thumbnail(query.get("id", [""])[0]))
+            elif parsed.path == "/api/analysis/jobs":
+                self._send_json(service.render_job(query.get("id", [""])[0], query.get("mode", ["bulk"])[0]))
             elif parsed.path == "/api/analysis/specs":
                 self._send_json({"specs": service.list_specs(), "workspace": str(service.workspace.folder)})
             else:

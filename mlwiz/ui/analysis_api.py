@@ -9,6 +9,8 @@ matplotlib, so the dashboard shows exactly the figure that
 from __future__ import annotations
 
 import os
+import copy
+import uuid
 import threading
 import time
 from pathlib import Path
@@ -64,6 +66,8 @@ class AnalysisService:
         self._context_lock = threading.Lock()
         self._contexts: dict[tuple, dict[str, Any]] = {}
         self._thumbnails: dict[str, dict[str, Any]] = {}
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._jobs_lock = threading.Lock()
 
     @property
     def workspace(self) -> Workspace:
@@ -178,6 +182,88 @@ class AnalysisService:
     # Rendering
     # ------------------------------------------------------------------ #
 
+    def render_job(self, job_id: str = "", mode: str = "bulk") -> dict[str, Any]:
+        """Read a render job without tying its lifetime to an HTTP request."""
+        with self._jobs_lock:
+            job = self._jobs.get(job_id) if job_id else next(
+                (j for j in reversed(list(self._jobs.values())) if j["mode"] == mode), None
+            )
+            if job_id and job is None:
+                raise ValueError("Render job is no longer available.")
+            return {"job": copy.deepcopy(job)}
+
+    def start_render_job(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Start or reconnect to a server-owned editor render or saved queue."""
+        mode = payload.get("mode", "editor")
+        if mode not in ("editor", "bulk"):
+            raise ValueError("Unknown render job mode.")
+        specs = [payload.get("spec")] if mode == "editor" else [r["spec"] for r in self.workspace.list_specs()]
+        if mode == "bulk" and payload.get("missing_only"):
+            specs = [spec for spec in specs if spec.get("kind", "plot") == "plot" and self.workspace.get_preview(spec) is None]
+        if mode == "editor":
+            spec_module.parse(specs[0], self._root_for(payload))
+        examples = bool(payload.get("examples"))
+        with self._jobs_lock:
+            for job in reversed(list(self._jobs.values())):
+                if job["mode"] != mode:
+                    continue
+                if mode == "bulk" and job["status"] in ("running", "cancelling"):
+                    return {"job": copy.deepcopy(job)}
+                if mode == "editor" and payload.get("reuse", True) and job["specs"] == specs and job["examples"] == examples and job["status"] != "failed":
+                    result = job.get("result")
+                    if not examples and result and result["kind"] == "plot":
+                        self.workspace.save_preview(specs[0], result["image"])
+                    return {"job": copy.deepcopy(job)}
+            # Bound retained results; active jobs are never evicted.
+            for key in list(self._jobs):
+                if len(self._jobs) < 32:
+                    break
+                if self._jobs[key]["status"] not in ("running", "cancelling"):
+                    del self._jobs[key]
+            job = dict(id=uuid.uuid4().hex, mode=mode, specs=specs, examples=examples,
+                       status="running", completed=0, succeeded=0, total=len(specs),
+                       current="", errors=[], result=None)
+            self._jobs[job["id"]] = job
+        threading.Thread(target=self._run_render_job, args=(job,), daemon=True).start()
+        return self.render_job(job["id"])
+
+    def _run_render_job(self, job: dict[str, Any]) -> None:
+        for spec in job["specs"]:
+            with self._jobs_lock:
+                if job["status"] == "cancelling":
+                    break
+                job["current"] = spec.get("name") or spec.get("routine", "Plot")
+            try:
+                result = self.render({"spec": spec, "examples": job["examples"], "format": "png"})
+                if not result["rows"]:
+                    raise ValueError("\n".join(result["warnings"]) or "No data to render.")
+                with self._jobs_lock:
+                    job["succeeded"] += 1
+                    if job["mode"] == "editor":
+                        job["result"] = result
+                    elif result["kind"] == "plot":
+                        job["last_preview"] = {"spec": spec, "image": result["image"], "rendered": time.time()}
+            except Exception as error:  # noqa: BLE001 - record failure and continue the saved queue
+                with self._jobs_lock:
+                    job["errors"].append({"name": job["current"], "message": str(error)})
+            finally:
+                with self._jobs_lock:
+                    job["completed"] += 1
+        with self._jobs_lock:
+            job["status"] = "cancelled" if job["status"] == "cancelling" else (
+                "failed" if job["mode"] == "editor" and job["errors"] else "finished"
+            )
+            job["current"] = ""
+
+    def cancel_render_job(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._jobs_lock:
+            job = self._jobs.get(payload.get("id"))
+            if job is None:
+                raise ValueError("Unknown render job.")
+            if job["status"] == "running":
+                job["status"] = "cancelling"
+        return self.render_job(job["id"])
+
     def render(self, payload: dict[str, Any]) -> dict[str, Any]:
         spec_payload = payload.get("spec")
         if not isinstance(spec_payload, dict):
@@ -207,6 +293,14 @@ class AnalysisService:
             image_payload = "data:image/png;base64," + base64.b64encode(image).decode()
         else:
             image_payload = image.decode("utf-8")
+        if workspace is not None and not result.data.empty:
+            import base64
+
+            png = image if fmt == "png" else render.figure_bytes(result.figure, "png")
+            workspace.save_preview(
+                spec_module.relative_sources(parsed.raw, root),
+                "data:image/png;base64," + base64.b64encode(png).decode(),
+            )
         return {
             "kind": "plot",
             "format": fmt,
@@ -289,7 +383,10 @@ class AnalysisService:
         return result
 
     def list_specs(self) -> list[dict[str, Any]]:
-        return self.workspace.list_specs()
+        records = self.workspace.list_specs()
+        for record in records:
+            record["preview"] = self.workspace.get_preview(record["spec"])
+        return records
 
     def save_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
         spec_payload = payload.get("spec")
