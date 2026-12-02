@@ -125,25 +125,26 @@
 
   function openDocument(document, { examples = false, savedId = null, touched = null, viewIndex = 0 } = {}) {
     try { state.document = model.hydrate(document, state.registry); }
-    catch (error) { notice(error); return; }
-    state.viewIndex = viewIndex;
+    catch (error) { notice(error); return false; }
+    state.viewIndex = state.document.views?.[viewIndex] ? viewIndex : 0;
     clearTimeout(state.renderTimer);
     state.renderToken += 1;
     el("cp-preview").replaceChildren();
     state.examplesMode = examples;
     state.savedId = savedId;
-    const selected = document.views ? document.views[viewIndex] : document;
+    const selected = document.views ? document.views[state.viewIndex] : document;
     state.touched = new Set(touched || Object.keys(selected.options || {}));
     state.preferred = new Map();
     persist();
     renderForm();
     refreshContext().then(() => { reconcile(); scheduleRender(0); });
+    return true;
   }
 
   function persist() {
     if (!state.view) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ document: currentDocument(), examples: state.examplesMode, savedId: state.savedId, touched: [...state.touched] }));
+      localStorage.setItem(storageKey, JSON.stringify({ document: currentDocument(), examples: state.examplesMode, savedId: state.savedId, viewIndex: state.viewIndex, touched: [...state.touched] }));
     } catch (_error) {
       // Storage may be disabled; the editor still works for this session.
     }
@@ -153,8 +154,7 @@
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey) || "null");
       if (stored?.document && (stored.document.views || stored.document.plot || stored.document.table || routine(viewName(stored.document)))) {
-        openDocument(stored.document, { examples: stored.examples, savedId: stored.savedId, touched: stored.touched });
-        return true;
+        return openDocument(stored.document, { examples: stored.examples, savedId: stored.savedId, viewIndex: stored.viewIndex || 0, touched: stored.touched });
       }
     } catch (_error) {
       // Fall back to a new document below.
