@@ -92,7 +92,7 @@ def _matplotlib():
         from matplotlib.figure import Figure
     except ImportError as error:  # pragma: no cover - exercised without extras
         raise MissingDependency(
-            "Plotting needs matplotlib; install it with `pip install mlwiz[plots]`."
+            "Matplotlib is missing from this installation; reinstall MLWiz with its default dependencies."
         ) from error
     return matplotlib, Figure
 

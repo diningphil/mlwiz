@@ -392,7 +392,9 @@
         const old = previous.params.find((item) => item.name === field.name);
         if (!old || !state.touched.has(field.name) || old.type !== field.type) continue;
 
-        params[field.name] = clone(state.view.options[field.name]);
+        const value = state.view.options[field.name];
+        if (field.choices && (Array.isArray(value) ? value : [value]).some(item => !field.choices.includes(item))) continue;
+        params[field.name] = clone(value);
         touched.add(field.name);
         kept.push(field.label);
       }
