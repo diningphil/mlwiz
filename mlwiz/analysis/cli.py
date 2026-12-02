@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from mlwiz.analysis import registry, render
+from mlwiz.analysis import registry, render, documents
 from mlwiz.analysis import spec as spec_module
 from mlwiz.analysis.extract import Source
 from mlwiz.analysis.workspace import Workspace
@@ -36,7 +36,7 @@ def _setup(args) -> None:
 
 def _read_spec(path: str) -> dict:
     text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
-    payload = json.loads(text)
+    payload = documents.loads(text)
     if isinstance(payload, dict) and "spec" in payload and "routine" not in payload:
         payload = payload["spec"]
     return payload
@@ -72,7 +72,12 @@ def _docs(args) -> int:
 def _render_plot(args) -> int:
     root = Path(args.root).expanduser().resolve()
     payload = _read_spec(args.spec)
-    result = render.render_plot(payload, root=root, workspace=_workspace(args, root))
+    if documents.is_document(payload):
+        if documents.kind(payload) != "plot":
+            raise ValueError("Use mlwiz-table for a table document.")
+        result = documents.render_document(payload, root=root, workspace=_workspace(args, root))
+    else:
+        result = render.render_plot(payload, root=root, workspace=_workspace(args, root))
     output = Path(args.output)
     output.write_bytes(render.figure_bytes(result.figure, output.suffix.lstrip(".") or "pdf"))
     if args.data:
@@ -86,9 +91,13 @@ def _render_plot(args) -> int:
 def _script(args) -> int:
     root = Path(args.root).expanduser().resolve()
     payload = _read_spec(args.spec)
-    spec_module.parse(payload, root)
+    if documents.is_document(payload):
+        documents.validate(payload, root)
+    else:
+        spec_module.parse(payload, root)
     plugins = [m for m in args.plugins.split(",") if m.strip()]
-    print(render.python_script(payload, root=root, plugins=plugins, fmt=args.format, workspace=_workspace(args, root).folder))
+    exporter = documents.python_script if documents.is_document(payload) else render.python_script
+    print(exporter(payload, root=root, plugins=plugins, fmt=args.format, workspace=_workspace(args, root).folder))
     return 0
 
 
@@ -224,7 +233,13 @@ def table_main(argv: Optional[list[str]] = None) -> int:
     _setup(args)
     try:
         root = Path(args.root).expanduser().resolve()
-        result = render.render_table(_read_spec(args.spec), root=root, workspace=_workspace(args, root))
+        payload = _read_spec(args.spec)
+        if documents.is_document(payload):
+            if documents.kind(payload) != "table":
+                raise ValueError("mlwiz-table needs a table document.")
+            result = documents.render_document(payload, root=root, workspace=_workspace(args, root))
+        else:
+            result = render.render_table(payload, root=root, workspace=_workspace(args, root))
     except (ValueError, KeyError, LookupError, FileNotFoundError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

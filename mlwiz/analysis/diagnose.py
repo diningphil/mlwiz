@@ -153,9 +153,10 @@ def _where_problems(where: dict, context: dict[str, Any]) -> list[str]:
 
 
 def _source_problems(sources: list[extract.Source], scope: Optional[str]) -> tuple[list[str], list[extract.Source]]:
+    from mlwiz.analysis.inputs import MeasurementTable
     problems, usable = [], []
     for source in sources:
-        if hasattr(source, "frame"):
+        if isinstance(source, MeasurementTable):
             usable.append(source)
             continue
         if not (source.path / MODEL_ASSESSMENT).is_dir():

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from mlwiz.analysis import context as context_module
-from mlwiz.analysis import extract, registry, render
+from mlwiz.analysis import extract, registry, render, documents
 from mlwiz.analysis import spec as spec_module
 from mlwiz.analysis.workspace import Workspace
 
@@ -224,13 +224,12 @@ class AnalysisService:
             raise ValueError("Unknown render job mode.")
         specs = [payload.get("spec")] if mode == "editor" else [r["spec"] for r in self.workspace.list_specs()]
         if mode == "bulk" and payload.get("missing_only"):
-            specs = [spec for spec in specs if spec.get("kind", "plot") == "plot" and self.workspace.get_preview(spec) is None]
+            specs = [spec for spec in specs if documents.payload_kind(spec) == "plot" and self.workspace.get_preview(spec) is None]
         revision = ""
         if mode == "editor":
-            parsed = spec_module.parse(specs[0], self._root_for(payload))
-            if parsed.input:
-                revision = render._context(parsed, self._root_for(payload),
-                                           self.input_workspace(bool(payload.get("examples")))).input_revision
+            documents.validate_payload(specs[0], self._root_for(payload))
+            revision = documents.input_revision(specs[0], self._root_for(payload),
+                                                 self.input_workspace(bool(payload.get("examples"))))
         examples = bool(payload.get("examples"))
         with self._jobs_lock:
             for job in reversed(list(self._jobs.values())):
@@ -298,10 +297,11 @@ class AnalysisService:
         if not isinstance(spec_payload, dict):
             raise ValueError("Send {'spec': {...}}.")
         root = self._root_for(payload)
-        parsed = spec_module.parse(spec_payload, root)
-        workspace = self.input_workspace(True) if payload.get("examples") and parsed.input else (None if payload.get("examples") else self.workspace)
-        if parsed.kind == registry.TABLE:
-            result = render.render_table(parsed, root, workspace, self.cache, self._context_for)
+        documents.validate_payload(spec_payload, root)
+        workspace = self.input_workspace(bool(payload.get("examples")))
+        kind = documents.payload_kind(spec_payload)
+        result = documents.render_payload(spec_payload, root, workspace, self.cache, self._context_for)
+        if kind == registry.TABLE:
             return {
                 "kind": "table",
                 "html": render.table_text(result.table, "html"),
@@ -309,9 +309,8 @@ class AnalysisService:
                 "latex": render.table_text(result.table, "latex"),
                 "rows": len(result.data),
                 "warnings": result.warnings,
-                "spec": spec_module.relative_sources(parsed.raw, root),
+                "spec": documents.relative_payload(spec_payload, root),
             }
-        result = render.render_plot(parsed, root, workspace, self.cache, self._context_for)
         fmt = payload.get("format", "svg")
         if fmt not in ("svg", "png"):
             raise ValueError("Preview format must be svg or png.")
@@ -327,7 +326,7 @@ class AnalysisService:
 
             png = image if fmt == "png" else render.figure_bytes(result.figure, "png")
             workspace.save_preview(
-                spec_module.relative_sources(parsed.raw, root),
+                documents.relative_payload(spec_payload, root),
                 "data:image/png;base64," + base64.b64encode(png).decode(),
             )
         return {
@@ -336,7 +335,7 @@ class AnalysisService:
             "image": image_payload,
             "rows": len(result.data),
             "warnings": result.warnings,
-            "spec": spec_module.relative_sources(parsed.raw, root),
+            "spec": documents.relative_payload(spec_payload, root),
         }
 
     def download(self, payload: dict[str, Any]) -> tuple[bytes, str, str]:
@@ -348,26 +347,27 @@ class AnalysisService:
         if fmt not in _DOWNLOAD_TYPES:
             raise ValueError(f"Unknown download format '{fmt}'.")
         root = self._root_for(payload)
-        parsed = spec_module.parse(spec_payload, root)
-        stem = render.workspace_slug(parsed.name or parsed.routine)
+        documents.validate_payload(spec_payload, root)
+        kind = documents.payload_kind(spec_payload)
+        stem = render.workspace_slug(spec_payload.get("name") or spec_payload.get("routine") or spec_payload.get("plot") or spec_payload.get("table") or "figure")
         name = f"{stem}.{_EXTENSIONS.get(fmt, fmt)}"
         if fmt == "json":
             import json
 
-            return json.dumps(spec_module.relative_sources(parsed.raw, root), indent=2).encode(), _DOWNLOAD_TYPES[fmt], name
+            return json.dumps(documents.relative_payload(spec_payload, root), indent=2).encode(), _DOWNLOAD_TYPES[fmt], name
         if fmt == "script":
             workspace = self.input_workspace(bool(payload.get("examples")))
-            text = render.python_script(spec_module.relative_sources(parsed.raw, root), root=root, plugins=self.plugins, workspace=workspace.folder)
+            exporter = documents.python_script if documents.is_document(spec_payload) else render.python_script
+            text = exporter(documents.relative_payload(spec_payload, root), root=root, plugins=self.plugins, workspace=workspace.folder)
             return text.encode(), _DOWNLOAD_TYPES[fmt], name
-        workspace = self.input_workspace(True) if payload.get("examples") and parsed.input else (None if payload.get("examples") else self.workspace)
-        if parsed.kind == registry.TABLE:
-            result = render.render_table(parsed, root, workspace, self.cache, self._context_for)
+        workspace = self.input_workspace(bool(payload.get("examples")))
+        result = documents.render_payload(spec_payload, root, workspace, self.cache, self._context_for)
+        if kind == registry.TABLE:
             if fmt == "csv" and payload.get("data", True):
                 return result.data.to_csv(index=False).encode(), _DOWNLOAD_TYPES[fmt], f"{stem}_data.csv"
             if fmt not in ("csv", "latex", "markdown", "html"):
                 raise ValueError("Tables download as csv, latex, markdown or html.")
             return render.table_text(result.table, fmt).encode(), _DOWNLOAD_TYPES[fmt], name
-        result = render.render_plot(parsed, root, workspace, self.cache, self._context_for)
         if fmt == "csv":
             return result.data.to_csv(index=False).encode(), _DOWNLOAD_TYPES[fmt], f"{stem}_data.csv"
         if fmt not in ("pdf", "png", "svg", "pgf"):
@@ -403,6 +403,22 @@ class AnalysisService:
             routine = registry.get(item["routine"])
             output.append({**item, "kind": routine.kind, "title": routine.title,
                            "category": routine.category, "tier": routine.tier, "origin": routine.origin})
+        output.append({
+            "id": "figures:accuracy-capacity", "routine": "trajectory", "kind": "plot",
+            "title": "Combined figure", "name": "Accuracy and capacity",
+            "description": "Two ordinary plot views in one figure. Edit each panel with the same controls used for a standalone plot.",
+            "category": "Comparisons", "tier": "standard", "origin": "mlwiz.analysis",
+            "spec": {
+                "name": "Accuracy and capacity",
+                "description": "Synthetic example combining learning curves and an accuracy–size comparison.",
+                "data": {"experiments": ["fixed_mlp", "adaptive_mlp"]},
+                "columns": 2, "size": [9, 4],
+                "views": [
+                    {"plot": "trajectory", "options": {"quantities": ["scores:validation_main_score"]}},
+                    {"plot": "scatter", "options": {"x_quantity": "derived:parameter_count", "y_quantity": "result:test_main_score"}},
+                ],
+            },
+        })
         return output
 
     def thumbnail(self, template_id: str) -> dict[str, Any]:
@@ -427,9 +443,9 @@ class AnalysisService:
         spec_payload = payload.get("spec")
         if not isinstance(spec_payload, dict):
             raise ValueError("Send {'spec': {...}}.")
-        parsed = spec_module.parse(spec_payload, self.root)
+        documents.validate_payload(spec_payload, self.root)
         spec_id = payload.get("id") or None
-        return self.workspace.save_spec(spec_module.relative_sources(parsed.raw, self.root), spec_id)
+        return self.workspace.save_spec(documents.relative_payload(spec_payload, self.root), spec_id)
 
     def delete_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
         spec_id = payload.get("id")

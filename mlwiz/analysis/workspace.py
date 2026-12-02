@@ -123,6 +123,7 @@ class Workspace:
                 parsed = spec_module.parse(spec, self.root)
                 material = {
                     "kind": parsed.kind, "routine": parsed.routine,
+                    **({"input": parsed.input} if parsed.input else {}),
                     "params": parsed.raw["params"], "style": parsed.style,
                     "sources": [{"label": source.label, "path": str(source.path)} for source in parsed.sources],
                 }

@@ -198,3 +198,17 @@ def test_dashboard_job_reuse_tracks_stored_revision(stored, monkeypatch):
     assert second["status"] == "finished"
     assert second["id"] != first["id"]
     assert second["result"]["image"] != first["result"]["image"]
+
+def test_summary_uncertainty_can_be_changed_with_cached_data(stored):
+    root, workspace = stored
+    cache = render.DataCache()
+    payload = copy.deepcopy(input_examples.templates()[3]["spec"])
+    payload["params"]["spread"] = "none"
+    hidden = render.render_table(payload, root=root, workspace=workspace, cache=cache)
+    assert "±" not in hidden.table.to_string()
+    payload["params"]["spread"] = "sample_std"
+    shown = render.render_table(payload, root=root, workspace=workspace, cache=cache)
+    assert "±" in shown.table.to_string()
+    payload["params"]["spread"] = "sem"
+    with pytest.raises(ValueError, match="spread"):
+        render.render_table(payload, root=root, workspace=workspace, cache=cache)

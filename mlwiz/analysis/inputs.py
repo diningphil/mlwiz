@@ -168,14 +168,15 @@ def import_frame(workspace, name: str, frame: pd.DataFrame, schema: dict, proven
 
 
 @dataclass(frozen=True)
-class StoredSource(extract.Source):
+class MeasurementTable:
+    label: str
     frame: pd.DataFrame = field(compare=False, repr=False)
     schema: dict = field(compare=False, repr=False)
     x: str = ""
 
 
 def is_stored(source) -> bool:
-    return isinstance(source, StoredSource)
+    return isinstance(source, MeasurementTable)
 
 
 def _read(workspace, storage: str, key: str) -> tuple[pd.DataFrame, dict]:
@@ -188,7 +189,7 @@ def _read(workspace, storage: str, key: str) -> tuple[pd.DataFrame, dict]:
     return validate(read_csv(data, metadata["schema"]), metadata["schema"])
 
 
-def resolve(reference: dict, sources: list, workspace) -> tuple[list[StoredSource], dict, str, str]:
+def resolve(reference: dict, sources: list, workspace) -> tuple[list[MeasurementTable], dict, str, str]:
     """Resolve an input reference to ordinary run-aware extraction sources."""
     from mlwiz.analysis import aggregate
     from mlwiz.analysis.render import evaluation_key
@@ -241,14 +242,14 @@ def resolve(reference: dict, sources: list, workspace) -> tuple[list[StoredSourc
     if x and x not in schema["coordinates"]:
         raise ValueError(f"Input x coordinate {x!r} is not declared.")
     revision = hashlib.sha256((frame.to_csv(index=False) + json.dumps(schema, sort_keys=True)).encode()).hexdigest()
-    stored = [StoredSource(str(label), workspace.root / "_stored_inputs" / str(i), group.copy(), schema, x)
-              for i, (label, group) in enumerate(frame.groupby("source", sort=False))]
+    stored = [MeasurementTable(str(label), group.copy(), schema, x)
+              for label, group in frame.groupby("source", sort=False)]
     if not stored:
         raise ValueError("No stored input rows match the selected sources or filters.")
     return stored, schema, x, revision
 
 
-def rows(source: StoredSource, quantities=None, scope="final_runs", outer_folds=None,
+def rows(source: MeasurementTable, quantities=None, scope="final_runs", outer_folds=None,
          configs=None, inner_folds=None, unit="epoch", series=False, at="best") -> pd.DataFrame:
     """Adapt observations to the existing long-series and endpoint tables."""
     if source.schema["kind"] == "summary":
@@ -296,7 +297,7 @@ def catalog(workspace) -> list[dict]:
     return output
 
 
-def context(sources: list[StoredSource], scope: str = "final_runs") -> dict:
+def context(sources: list[MeasurementTable], scope: str = "final_runs") -> dict:
     """Derive the same editor choices as experiment-backed routines."""
     from mlwiz.analysis import context as contexts
     frame = pd.concat([s.frame for s in sources], ignore_index=True)
@@ -340,3 +341,31 @@ def context(sources: list[StoredSource], scope: str = "final_runs") -> dict:
         if name not in SUPPORTED:
             result["requirements"][name] = ["This routine needs native experiment results; choose a supported stored-input routine."]
     return result
+
+
+def read_tables(tables: list[MeasurementTable], extractor, **selection) -> pd.DataFrame:
+    """Adapt measurement tables at the data boundary, never inside file extractors."""
+    frames = []
+    for table in tables:
+        if extractor is extract.runs_table:
+            frame = table.frame
+            scope = selection.get("scope", "final_runs")
+            frame = frame[frame.scope.eq(scope)]
+            for column, argument in (("outer_fold", "outer_folds"), ("config", "configs"), ("inner_fold", "inner_folds")):
+                if selection.get(argument) is not None:
+                    frame = frame[frame[column].isin(selection[argument])]
+            frame = frame.drop(columns=["quantity", "value", "mean", "n", "spread_type", "spread_value"],
+                               errors="ignore").drop_duplicates()
+        elif extractor is extract.load_series:
+            frame = rows(table, **selection)
+            if not table.x or table.schema["coordinates"][table.x].get("type") != "number":
+                raise ValueError("Choose a numeric coordinate for trajectory plots.")
+            frame["x"] = frame[table.x]
+        elif extractor is extract.endpoint_values:
+            if selection.get("at", "best") not in ("best", "last"):
+                raise ValueError("Stored measurements have fixed endpoints; select checkpoints in the evaluator.")
+            frame = rows(table, **selection)
+        else:
+            raise ValueError(f"{extractor.__name__} requires experiment results, not a stored measurement table.")
+        frames.append(frame)
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()

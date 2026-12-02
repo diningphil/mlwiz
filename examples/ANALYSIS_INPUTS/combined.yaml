@@ -1,0 +1,14 @@
+name: Accuracy and capacity
+description: Compare learning curves with the final accuracy–size trade-off.
+data:
+  experiments: [fixed_mlp, adaptive_mlp]
+columns: 2
+size: [9, 4]
+views:
+  - plot: trajectory
+    options:
+      quantities: [scores:validation_main_score]
+  - plot: scatter
+    options:
+      x_quantity: derived:parameter_count
+      y_quantity: result:test_main_score

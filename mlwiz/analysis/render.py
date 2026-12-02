@@ -111,6 +111,19 @@ class Context:
     input_schema: dict[str, Any] = field(default_factory=dict)
     input_x: str = ""
     input_revision: str = ""
+    canvas: Any = None
+    measurements: list = field(default_factory=list)
+
+    def read(self, extractor, **selection) -> pd.DataFrame:
+        """Read selected data without making stored tables impersonate experiments."""
+        if self.measurements:
+            from mlwiz.analysis.inputs import read_tables
+            return read_tables(self.measurements, extractor, **selection)
+        return extract.collect(extractor, self.require_sources(), **selection)
+
+    @property
+    def source_labels(self) -> list[str]:
+        return [source.label for source in (self.measurements or self.sources)]
 
     @property
     def observation_keys(self) -> list[str]:
@@ -255,7 +268,7 @@ def new_figure(ctx: Context, nrows: int = 1, ncols: int = 1, sharex: bool = Fals
     matplotlib, Figure = _matplotlib()
     rc = rc_params(ctx.style, nrows, ncols)
     with matplotlib.rc_context(rc):
-        figure = Figure(figsize=rc["figure.figsize"], layout="constrained")
+        figure = ctx.canvas if ctx.canvas is not None else Figure(figsize=rc["figure.figsize"], layout="constrained")
         axes = figure.subplots(nrows, ncols, sharex=sharex, sharey=sharey, squeeze=squeeze)
     figure._mlwiz_rc = rc
     return figure, axes
@@ -374,7 +387,7 @@ def _context(parsed: spec_module.Spec, root: Optional[Path], workspace: Optional
         from mlwiz.analysis import inputs
         if parsed.routine not in inputs.SUPPORTED:
             raise RenderError(f"{parsed.routine} does not yet support stored inputs.")
-        ctx.sources, ctx.input_schema, ctx.input_x, ctx.input_revision = inputs.resolve(parsed.input, parsed.sources, workspace)
+        ctx.measurements, ctx.input_schema, ctx.input_x, ctx.input_revision = inputs.resolve(parsed.input, parsed.sources, workspace)
     return ctx
 
 
@@ -385,7 +398,7 @@ def _diagnosis(parsed: spec_module.Spec, ctx: Context, context_for) -> list[str]
         if ctx.input_schema:
             from mlwiz.analysis.inputs import context
             context_for = lambda sources, scope: context(sources, scope)
-        return diagnose.explain(parsed.definition, parsed.params, ctx.sources, context_for)
+        return diagnose.explain(parsed.definition, parsed.params, ctx.measurements or ctx.sources, context_for)
     except Exception:  # noqa: BLE001 - a diagnosis must never hide the real error
         _LOG.debug("Diagnosis failed", exc_info=True)
         return []

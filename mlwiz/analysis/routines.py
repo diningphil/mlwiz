@@ -84,7 +84,7 @@ def _attach_hyperparameters(frame: pd.DataFrame, ctx: Context, scope: str, colum
             if column.startswith("hp.") and column not in frame and column[3:] in frame:
                 frame[column] = frame[column[3:]]
         return frame
-    runs = extract.collect(extract.runs_table, ctx.sources, scope=scope)
+    runs = ctx.read(extract.runs_table, scope=scope)
     wanted = list(dict.fromkeys(columns + ["is_winner"]))
     return extract.merge_runs(frame, runs, [c for c in wanted if c in runs])
 
@@ -127,7 +127,7 @@ def _select(frame: pd.DataFrame, columns: list[str], key: tuple) -> pd.DataFrame
 
 
 def _source_order(ctx: Context) -> list[str]:
-    return [s.label for s in ctx.sources]
+    return ctx.source_labels
 
 
 @dataclass
@@ -195,8 +195,8 @@ class TrajectoryParams(AxesParams, SelectionParams):
 
 
 def trajectory_data(ctx: Context, p: TrajectoryParams) -> pd.DataFrame:
-    frame = extract.collect(
-        extract.load_series, ctx.require_sources(), quantities=p.quantities, scope=p.scope, **_run_filter(p), unit=p.unit
+    frame = ctx.read(
+        extract.load_series, quantities=p.quantities, scope=p.scope, **_run_filter(p), unit=p.unit
     )
     hp = _needed_hp_columns(p.group_by, p.panel_by)
     frame = _restrict(frame, ctx, p, hp)
@@ -326,8 +326,8 @@ class EndpointParams(AxesParams, SelectionParams):
 
 
 def endpoint_data(ctx: Context, p: EndpointParams) -> pd.DataFrame:
-    frame = extract.collect(
-        extract.endpoint_values, ctx.require_sources(), quantities=[p.quantity], scope=p.scope, at=p.at, **_run_filter(p)
+    frame = ctx.read(
+        extract.endpoint_values, quantities=[p.quantity], scope=p.scope, at=p.at, **_run_filter(p)
     )
     frame = _restrict(frame, ctx, p, _needed_hp_columns(p.group_by))
     return frame.dropna(subset=["value"])
@@ -427,8 +427,8 @@ class HyperparameterParams(AxesParams, SelectionParams):
 def hyperparameter_data(ctx: Context, p: HyperparameterParams) -> pd.DataFrame:
     if not p.hyperparameter:
         raise ValueError("Choose a hyperparameter for the x axis.")
-    frame = extract.collect(
-        extract.endpoint_values, ctx.require_sources(), quantities=[p.quantity], scope=p.scope, at=p.at, **_run_filter(p)
+    frame = ctx.read(
+        extract.endpoint_values, quantities=[p.quantity], scope=p.scope, at=p.at, **_run_filter(p)
     )
     column = "hp." + p.hyperparameter.removeprefix("hp:").removeprefix("hp.")
     frame = _restrict(frame, ctx, p, [column] + _needed_hp_columns(p.group_by))
@@ -594,8 +594,8 @@ class ScatterParams(AxesParams, SelectionParams):
 
 
 def scatter_data(ctx: Context, p: ScatterParams) -> pd.DataFrame:
-    frame = extract.collect(
-        extract.endpoint_values, ctx.require_sources(), quantities=[p.x_quantity, p.y_quantity], scope=p.scope, at=p.at, **_run_filter(p)
+    frame = ctx.read(
+        extract.endpoint_values, quantities=[p.x_quantity, p.y_quantity], scope=p.scope, at=p.at, **_run_filter(p)
     )
     if frame.empty:
         return frame
@@ -738,8 +738,8 @@ def _pareto_frame(ctx: Context, p: ParetoSelection, extra: list[str], hp_columns
     for quantity in objectives:
         extract.check_selection(extract.quantity_split(quantity), available, quantity, "A Pareto objective")
     quantities = list(dict.fromkeys(list(objectives) + [q for q in extra if q]))
-    frame = extract.collect(
-        extract.endpoint_values, ctx.require_sources(), quantities=quantities, scope=p.scope, at=p.at, **_run_filter(p)
+    frame = ctx.read(
+        extract.endpoint_values, quantities=quantities, scope=p.scope, at=p.at, **_run_filter(p)
     )
     wide = _wide_values(frame, quantities)
     columns = list(dict.fromkeys(hp_columns + _needed_hp_columns(p.front_by)))
@@ -902,7 +902,7 @@ class ParetoTableParams(ParetoSelection):
 
 
 def pareto_table_data(ctx: Context, p: ParetoTableParams) -> pd.DataFrame:
-    runs = extract.collect(extract.runs_table, ctx.require_sources(), scope=p.scope)
+    runs = ctx.read(extract.runs_table, scope=p.scope)
     hp_columns = [c for c in runs.columns if c.startswith(extract.HP_PREFIX)]
     return _pareto_frame(ctx, p, [], hp_columns)
 
@@ -974,7 +974,7 @@ class CompareParams(AxesParams):
 def _assessment_points(ctx: Context, quantity: str) -> pd.DataFrame:
     name = quantity.split(":", 1)[1]
     split, _, metric = name.partition("_")
-    frame = extract.collect(extract.assessment_results, ctx.require_sources())
+    frame = ctx.read(extract.assessment_results)
     frame = frame[(frame["split"] == split) & (frame["metric"] == metric)]
     return frame.rename(columns={"avg": "value"})[["source", "value", "std", "ci"]]
 
@@ -983,7 +983,7 @@ def compare_data(ctx: Context, p: CompareParams) -> pd.DataFrame:
     if p.quantity.startswith("assessment:"):
         frame = _assessment_points(ctx, p.quantity)
     else:
-        frame = extract.collect(extract.endpoint_values, ctx.require_sources(), quantities=[p.quantity], scope=extract.FINAL_RUNS, at=p.at)
+        frame = ctx.read(extract.endpoint_values, quantities=[p.quantity], scope=extract.FINAL_RUNS, at=p.at)
         frame = frame.dropna(subset=["value"])
     frame = frame.copy()
     frame["x"] = frame["source"].map(lambda s: p.x_values.get(s))
@@ -1071,8 +1071,8 @@ class HeatmapParams(AxesParams, SelectionParams):
 def heatmap_data(ctx: Context, p: HeatmapParams) -> pd.DataFrame:
     if not p.x_hyperparameter or not p.y_hyperparameter:
         raise ValueError("Choose two hyperparameters.")
-    frame = extract.collect(
-        extract.endpoint_values, ctx.require_sources(), quantities=[p.quantity], scope=p.scope, at=p.at, **_run_filter(p)
+    frame = ctx.read(
+        extract.endpoint_values, quantities=[p.quantity], scope=p.scope, at=p.at, **_run_filter(p)
     )
     x_column = "hp." + p.x_hyperparameter.removeprefix("hp:").removeprefix("hp.")
     y_column = "hp." + p.y_hyperparameter.removeprefix("hp:").removeprefix("hp.")
@@ -1177,24 +1177,21 @@ class SummaryParams:
 
 
 def summary_data(ctx: Context, p: SummaryParams) -> pd.DataFrame:
-    sources = ctx.require_sources()
     if ctx.input_schema.get("kind") == "summary":
-        frame = pd.concat([source.frame for source in sources], ignore_index=True)
+        frame = pd.concat([table.frame for table in ctx.measurements], ignore_index=True)
         frame = frame[frame.scope.eq(p.scope) & frame.quantity.isin(p.quantities)].copy()
         rows = aggregate.group_label_columns(p.rows_by)
         if frame.duplicated(rows + ["quantity"]).any():
             raise ValueError("Choose rows_by that identify each stored summary; summaries cannot be averaged again.")
-        if p.spread != "none" and not frame.spread_type.eq(p.spread).all():
-            raise ValueError("Requested spread differs from the stored summary's spread_type.")
         frame["value"] = frame["mean"]
-        frame["stored_spread"] = frame["spread_value"] if p.spread != "none" else np.nan
+        frame["stored_spread"] = frame["spread_value"]
         return frame
 
     rows_by = aggregate.group_label_columns(p.rows_by)
     frames = []
     run_quantities = [q for q in p.quantities if not q.startswith("assessment:")]
     if run_quantities:
-        values = extract.collect(extract.endpoint_values, sources, quantities=run_quantities, scope=p.scope, at=p.at)
+        values = ctx.read(extract.endpoint_values, quantities=run_quantities, scope=p.scope, at=p.at)
         hp = _needed_hp_columns(p.rows_by)
         if hp:
             values = _attach_hyperparameters(values, ctx, p.scope, hp)
@@ -1267,6 +1264,8 @@ def _pivot_summary(records: list[dict], means: dict, p: SummaryParams) -> pd.Dat
     ],
 )
 def summary(frame: pd.DataFrame, p: SummaryParams, ctx: Context):
+    if ctx.input_schema.get("kind") == "summary" and p.spread != "none" and not frame.spread_type.eq(p.spread).all():
+        raise ValueError("Requested spread differs from the stored summary's spread_type.")
     if ctx.input_schema:
         labels = {q: ctx.quantity_label(q) for q in p.quantities}
         p = replace(p, column_labels={**labels, **p.column_labels})
@@ -1288,7 +1287,7 @@ def summary(frame: pd.DataFrame, p: SummaryParams, ctx: Context):
                 stats_row = aggregate.summarize(values, [], spread=p.spread).iloc[0]
                 mean, spread = stats_row["mean"], stats_row["spread"]
             means[(len(records), quantity)] = mean
-            record[column] = _format(mean, spread, p.decimals, p.spread != "none" and len(values) > 1 or values["stored_spread"].notna().any(), p.spread_format, p.number_format)
+            record[column] = _format(mean, spread, p.decimals, p.spread != "none" and (len(values) > 1 or values["stored_spread"].notna().any()), p.spread_format, p.number_format)
         records.append(record)
     if p.label_split:
         if rows_by != ["source"]:
@@ -1370,7 +1369,7 @@ class RankingParams:
 
 
 def ranking_data(ctx: Context, p: RankingParams) -> pd.DataFrame:
-    frame = extract.collect(extract.configuration_results, ctx.require_sources(), outer_folds=p.outer_folds or None)
+    frame = ctx.read(extract.configuration_results, outer_folds=p.outer_folds or None)
     available = {extract.name_split(column.partition("_")[2]) for column in frame.columns}
     extract.check_selection(extract.name_split(p.metric.partition("_")[2]), available, p.metric, "Ranking configurations")
     return frame

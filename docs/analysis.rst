@@ -534,3 +534,73 @@ reproduction; a spec contains a reference, not the data itself.
 
 Reimporting invalidates the in-memory data cache through its content hash.
 Saved image previews represent the last explicit render.
+
+Readable views and combined figures
+===================================
+
+An analysis document describes what you want to show. It can be YAML or JSON.
+A **view** selects data and a plot or table definition. A **figure** arranges
+plot views on one vector canvas. A **saved item** retains that document; its
+preview is the last rendered output. An **evaluator** produces measurements
+that views can read.
+
+Use one plot with grouping or panel controls when the comparison is uniform.
+Use a figure with several views when panels need different plot types or
+different selections. Common tasks are examples and presets of these reusable
+views; they need not introduce new plotting implementations.
+
+A two-panel figure is written as::
+
+    name: Accuracy and capacity
+    description: Compare learning curves with final model quality and size.
+    data:
+      experiments: [fixed_mlp, adaptive_mlp]
+    columns: 2
+    size: [9, 4]
+    views:
+      - plot: trajectory
+        options:
+          quantities: [scores:validation_main_score]
+      - plot: scatter
+        options:
+          x_quantity: derived:parameter_count
+          y_quantity: result:test_main_score
+
+For one view, omit the views list and write plot or table at the top level.
+Options are the selected definition's documented parameters. Data can select
+experiments, an artifact, or an evaluation with its parameters. A stored input
+may also specify a coordinate and where filters. Artifact and evaluation are
+mutually exclusive.
+
+Figure-level data and style are shared defaults. A view's data replaces the
+shared data selection entirely; its style overrides individual shared style
+settings. This prevents a different panel's experiment selection from
+accidentally retaining a stored artifact reference. Size is [width, height]
+in inches; columns sets the maximum number of panels per row.
+
+The dashboard's Figure layout section creates a second panel from the current
+view. Choose a panel, then edit it with the normal plot controls; change its
+plot type with Choose plot. Render, Save and Download apply to the full figure.
+The configuration preview and clipboard use the readable view vocabulary.
+A combined example is available in Examples.
+
+The same files work with mlwiz-plot render, mlwiz-plot script and mlwiz-table.
+For example::
+
+    mlwiz-plot render examples/ANALYSIS_INPUTS/combined.yaml --root RESULTS -o combined.pdf
+
+Each panel uses the original registered data and drawing routines, drawing into
+a supplied SubFigure. No plot images are pasted into the output. Data export
+includes figure_view, a one-based panel index, to identify each panel's rows.
+Figure composition currently accepts plot views; tables remain separate saved
+items. Plugins support composition by creating their canvas with new_figure(ctx).
+
+Refactoring status
+------------------
+
+The readable document and vector composition path are implemented. The broader
+refactoring remains in progress: data providers still need an explicit access
+boundary, render jobs and editor behavior need smaller modules, overlapping
+standard definitions need consolidation into flexible views and presets, and
+the SOAP plugin must be migrated and checked numerically and visually against
+the paper. A successful example render does not establish SOAP paper parity.

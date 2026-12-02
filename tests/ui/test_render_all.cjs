@@ -35,6 +35,7 @@ function harness(fetch) {
     document: { getElementById: (id) => elements[id], createElement: (tag) => new Element(tag) },
   };
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(assets, "analysis_documents.js"), "utf8"), context);
   const source = fs.readFileSync(path.join(assets, "custom_plots.js"), "utf8");
   vm.runInContext(source.replace("activate: initialize,",
     "activate: initialize, renderAllSaved, cancelRenderAll, reconnectBulkRender, renderPreview, currentSpec, refreshContext,"), context);
@@ -195,4 +196,17 @@ test("Stored input context loads without source experiment paths", async () => {
  assert.equal(requested.url,"/api/analysis/input-context");
  assert.equal(requested.body.input.name,"pruning");
  assert.equal(app.state.context.quantities[0],"accuracy");
+});
+
+test("editing a panel preserves an explicit override of shared figure style", () => {
+ const {app} = harness(async()=>response({}));
+ app.state.registry={routines:[{name:"trajectory",kind:"plot",params:[]}],style_defaults:{palette:"okabe_ito"}};
+ app.state.figure={name:"Comparison",style:{palette:"paultol_muted"},views:[{plot:"trajectory"},{plot:"scatter"}]};
+ app.state.viewIndex=0;
+ app.state.spec={routine:"trajectory",name:"Panel A",notes:"Description",sources:[],params:{},style:{palette:"okabe_ito"}};
+ const saved=app.currentSpec();
+ assert.equal(saved.views[0].style.palette,"okabe_ito");
+ assert.equal(saved.style.palette,"paultol_muted");
+ assert.equal(saved.views[1].plot,"scatter");
+ assert.equal(saved.views[0].description,"Description");
 });

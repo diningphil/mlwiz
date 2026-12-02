@@ -105,7 +105,11 @@ def test_downloads_and_examples(server):
     script, _ = _post(f"{base}/api/analysis/download", {"spec": {"routine": "scatter", "sources": ["fixed_mlp"]}, "format": "script"}, raw=True)
     assert b"render.render_plot" in script
     examples = _get(f"{base}/api/analysis/examples")["examples"]
-    assert examples and all(example["spec"]["routine"] == example["routine"] for example in examples)
+    from mlwiz.analysis.documents import execution_specs
+    assert examples and all(
+        execution_specs(example["spec"])[0]["routine"] == example["routine"]
+        for example in examples
+    )
     preview = _post(f"{base}/api/analysis/render", {"spec": examples[0]["spec"], "examples": True, "format": "png"})
     assert preview["image"].startswith("data:image/png;base64,")
 
@@ -323,3 +327,29 @@ def test_stored_input_http_catalog_context_and_examples(server):
     result = _get(f"{base}/api/analysis/thumbnail?id=inputs:sweep")
     assert result["rows"] == 64
     assert result["image"].startswith("data:image/png;base64,")
+
+def test_composed_document_save_render_and_download(server):
+    base, _ = server
+    document = {"name": "Combined comparison", "data": {"experiments": ["fixed_mlp"]},
+                "views": [{"plot": "trajectory"}, {"plot": "scatter"}]}
+    record = _post(f"{base}/api/analysis/specs", {"spec": document})
+    assert record["spec"]["views"] == document["views"]
+    result = _post(f"{base}/api/analysis/render", {"spec": document, "format": "png"})
+    assert result["rows"] > 0 and result["kind"] == "plot"
+    saved = _get(f"{base}/api/analysis/specs")["specs"]
+    assert next(item for item in saved if item["id"] == record["id"])["preview"]
+    svg, _ = _post(f"{base}/api/analysis/download", {"spec": document, "format": "svg"}, raw=True)
+    assert b"<svg" in svg and b"<image" not in svg
+    script, _ = _post(f"{base}/api/analysis/download", {"spec": document, "format": "script"}, raw=True)
+    assert b"render_document" in script
+
+
+def test_previews_distinguish_stored_inputs(server):
+    from mlwiz.analysis.workspace import Workspace
+    base, folder = server
+    workspace = Workspace(folder / "results", folder / "workspace")
+    a = {"routine": "scatter", "input": {"kind": "artifact", "name": "first"}}
+    b = {"routine": "scatter", "input": {"kind": "artifact", "name": "second"}}
+    workspace.save_preview(a, "data:image/png;base64,abc")
+    assert workspace.get_preview(a)
+    assert workspace.get_preview(b) is None

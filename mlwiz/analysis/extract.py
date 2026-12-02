@@ -218,13 +218,6 @@ def runs_table(
     omitted because they cannot be grouped on.
     """
     source = Source.coerce(source)
-    if hasattr(source, "frame"):
-        frame = source.frame
-        for column, allowed in [("outer_fold", outer_folds), ("config", configs), ("inner_fold", inner_folds)]:
-            if allowed is not None:
-                frame = frame[frame[column].isin(allowed)]
-        return frame[frame.scope.eq(scope)].drop(columns=["quantity", "value", "mean", "n", "spread_type", "spread_value"], errors="ignore").drop_duplicates()
-    source = Source.coerce(source)
     cache: dict = {}
     winners: dict[int, Optional[int]] = {}
     rows = []
@@ -357,14 +350,6 @@ def load_series(
     ``unit="step"`` it is the recorded optimizer step.
     """
     source = Source.coerce(source)
-    if hasattr(source, "frame"):
-        from mlwiz.analysis.inputs import rows
-        frame = rows(source, quantities, scope, outer_folds, configs, inner_folds, unit, series=True)
-        coordinate = source.x
-        if not coordinate or source.schema["coordinates"][coordinate].get("type") != "number":
-            raise ValueError("Choose a numeric input coordinate for trajectory plots.")
-        frame["x"] = frame[coordinate]
-        return frame
     patterns = _as_patterns(quantities)
     frames = []
     for ref in iter_runs(source, scope, outer_folds, configs, inner_folds):
@@ -499,11 +484,6 @@ def endpoint_values(
     each value came from.
     """
     source = Source.coerce(source)
-    if hasattr(source, "frame"):
-        from mlwiz.analysis.inputs import rows
-        if at not in ("best", "last"):
-            raise ValueError("Stored observations have fixed evaluation endpoints; choose checkpoints in the evaluator.")
-        return rows(source, quantities, scope, outer_folds, configs, inner_folds, at=at)
     if isinstance(at, str) and at.isdigit():
         at = int(at)
     _check_at(at)

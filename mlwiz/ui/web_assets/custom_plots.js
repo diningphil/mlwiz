@@ -20,6 +20,8 @@
     saved: [],
     section: "examples",
     spec: null,
+    figure: null,
+    viewIndex: 0,
     touched: new Set(),
     preferred: new Map(),
     savedId: null,
@@ -112,18 +114,26 @@
     return output;
   }
 
-  function currentSpec() {
+  function currentViewSpec() {
     const definition = routine(state.spec.routine);
     return {
       version: 1,
       kind: definition?.kind || "plot",
       routine: state.spec.routine,
       name: state.spec.name || "",
+      notes: state.spec.notes || "",
       sources: state.spec.sources.filter((source) => source.path),
       params: definition ? compactParams(definition, state.spec.params) : {},
-      style: { ...state.spec.style },
+      style: Object.fromEntries(Object.entries(state.spec.style).filter(([key, value]) => !same(value, state.figure?.style?.[key] ?? state.registry.style_defaults?.[key]))),
       ...(state.spec.input ? { input: clone(state.spec.input) } : {}),
     };
+  }
+
+  function currentSpec() {
+    const view = currentViewSpec();
+    if (!state.figure) return view;
+    state.figure.views[state.viewIndex] = window.MLWizAnalysisDocuments.fromSpec(view);
+    return clone(state.figure);
   }
 
   function normalizeSources(sources) {
@@ -131,7 +141,11 @@
   }
 
   /** Open a spec as it is: every parameter it sets counts as chosen by the user. */
-  function loadSpec(spec, { examples = false, savedId = null, touched = null } = {}) {
+  function loadSpec(spec, { examples = false, savedId = null, touched = null, viewIndex = 0 } = {}) {
+    state.figure = spec.views ? clone(spec) : null;
+    state.viewIndex = viewIndex;
+    if (state.figure) spec = window.MLWizAnalysisDocuments.toSpec(state.figure.views[viewIndex], state.figure);
+    else if (spec.plot || spec.table) spec = window.MLWizAnalysisDocuments.toSpec(spec);
     const definition = routine(spec.routine);
     if (!definition) {
       notice(`Routine '${spec.routine}' is not registered in this dashboard (missing plugin?).`);
@@ -145,6 +159,7 @@
     state.spec = {
       routine: spec.routine,
       name: spec.name || "",
+      notes: spec.notes || "",
       sources: normalizeSources(spec.sources),
       input: clone(spec.input),
       params: { ...defaultsFor(definition), ...clone(spec.params || {}) },
@@ -172,7 +187,7 @@
   function restore() {
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey) || "null");
-      if (stored?.spec && routine(stored.spec.routine)) {
+      if (stored?.spec && (stored.spec.views || stored.spec.plot || stored.spec.table || routine(stored.spec.routine))) {
         loadSpec(stored.spec, { examples: stored.examples, savedId: stored.savedId, touched: stored.touched });
         return true;
       }
@@ -183,6 +198,7 @@
   }
 
   function freshSpec() {
+    state.figure = null;
     const sources = currentExperimentSources();
     const first = state.registry.routines.find((item) => item.name === "trajectory") || state.registry.routines.find((item) => item.kind !== "evaluator");
     state.examplesMode = false;
@@ -401,6 +417,7 @@
   function switchRoutine(name, { template = null } = {}) {
     const next = routine(name);
     if (!next) return;
+    if (state.figure && next.kind !== "plot") { notice("Choose a plot for this figure panel. Open tables separately."); return; }
     clearTimeout(state.renderTimer);
     state.renderToken += 1;
     const previous = routine(state.spec?.routine);
@@ -424,10 +441,11 @@
         kept.push(field.label);
       }
     }
-    const sources = state.spec?.sources?.some((source) => source.path) ? state.spec.sources : currentExperimentSources();
+    const sources = state.spec?.input || state.spec?.sources?.some((source) => source.path) ? state.spec.sources : currentExperimentSources();
     state.spec = {
       routine: name,
       name: template?.name || "",
+      notes: template?.notes || state.spec?.notes || "",
       sources,
       input: clone(template ? template.input : state.spec?.input),
       params,
@@ -453,7 +471,7 @@
       return;
     }
     const hasExperiments = state.experiments.length > 0;
-    if (!hasExperiments || item.spec.input) {
+    if (!hasExperiments || item.spec.input || item.spec.views) {
       loadSpec(item.spec, { examples: true });
     } else {
       if (state.examplesMode) {
@@ -646,9 +664,9 @@
         id: record.id,
         saved: true,
         preview: record.preview,
-        routine: record.spec.routine,
-        kind: record.spec.kind,
-        title: routine(record.spec.routine)?.title || record.spec.routine,
+        routine: record.spec.routine || record.spec.plot || record.spec.table || "figure",
+        kind: record.spec.kind || (record.spec.table ? "table" : "plot"),
+        title: record.spec.views ? "Combined figure" : (routine(record.spec.routine || record.spec.plot || record.spec.table)?.title || "Saved view"),
         name: record.spec.name || record.id,
         description: (record.spec.sources || []).map((source) => source.label || source.path).join(", "),
         spec: record.spec,
@@ -707,6 +725,16 @@
       notice("No experiment found under the dashboard root.");
       return;
     }
+    if (spec.views) {
+      const document = clone(spec);
+      const experiments = currentExperimentSources();
+      document.data = { experiments };
+      for (const view of document.views) view.data = { experiments };
+      loadSpec(document);
+      showSection("editor");
+      notice("Every panel now uses the current experiment. Check quantities and grouping before saving.", "info");
+      return;
+    }
     state.examplesMode = false;
     if (state.spec) {
       state.spec.sources = currentExperimentSources();
@@ -725,10 +753,12 @@
 
   function renderForm() {
     const definition = routine(state.spec.routine);
+    renderFigureControls();
     el("cp-routine-title").textContent = definition.title;
     el("cp-routine-meta").textContent = [definition.kind, definition.category, definition.tier === "special" ? `special · ${definition.origin}` : ""].filter(Boolean).join(" · ");
     el("cp-routine-description").textContent = definition.description;
     el("cp-name").value = state.spec.name;
+    if (el("cp-description")) el("cp-description").value = state.spec.notes || "";
     el("cp-example-banner").hidden = !state.examplesMode;
     renderHelp(definition);
     renderInputs();
@@ -737,6 +767,59 @@
     renderStyle();
     renderDownloads(definition.kind);
     updateSpecPreview();
+  }
+
+  function renderFigureControls() {
+    const container = el("cp-figure-controls");
+    if (!container) return;
+    container.replaceChildren();
+    const reopen = (document, index) => loadSpec(document, {
+      examples: state.examplesMode, savedId: state.savedId, viewIndex: index,
+    });
+    if (state.figure) {
+      const title = document.createElement("input");
+      title.value = state.figure.name || "";
+      title.placeholder = "Figure name";
+      title.setAttribute("aria-label", "Figure name");
+      title.addEventListener("change", () => { state.figure.name = title.value; changed("draw"); });
+      const choose = document.createElement("select");
+      choose.setAttribute("aria-label", "Panel to edit");
+      state.figure.views.forEach((view, index) => choose.append(new Option(
+        "Panel " + (index + 1) + ": " + (view.name || view.plot), String(index))));
+      choose.value = String(state.viewIndex);
+      choose.addEventListener("change", () => reopen(currentSpec(), Number(choose.value)));
+      const columns = document.createElement("input");
+      columns.type = "number"; columns.min = 1; columns.max = state.figure.views.length;
+      columns.value = state.figure.columns || 2;
+      columns.setAttribute("aria-label", "Columns");
+      columns.title = "Number of panel columns";
+      columns.addEventListener("change", () => {
+        if (!columns.checkValidity()) return;
+        state.figure.columns = Number(columns.value); changed("draw");
+      });
+      const remove = make("button", "", "Remove panel");
+      remove.type = "button"; remove.disabled = state.figure.views.length < 2;
+      remove.addEventListener("click", () => {
+        const document = currentSpec();
+        document.views.splice(state.viewIndex, 1);
+        reopen(document, Math.min(state.viewIndex, document.views.length - 1));
+      });
+      container.append(title, choose, make("span", "", "Columns"), columns, remove);
+      container.append(make("p", "cp-help", "Controls below edit the selected panel. Render, Save and Download apply to the whole figure."));
+    }
+    const add = make("button", "", state.figure ? "Duplicate panel" : "Add a second panel");
+    add.type = "button";
+    add.disabled = routine(state.spec.routine)?.kind !== "plot";
+    add.addEventListener("click", () => {
+      const current = currentSpec();
+      const document = state.figure ? current : {
+        name: current.name || "Combined figure", columns: 2,
+        views: [window.MLWizAnalysisDocuments.fromSpec(current)],
+      };
+      document.views.push(window.MLWizAnalysisDocuments.fromSpec(currentViewSpec()));
+      reopen(document, document.views.length - 1);
+    });
+    container.append(add);
   }
 
   function renderHelp(definition) {
@@ -1257,7 +1340,7 @@
   }
 
   function updateSpecPreview() {
-    el("cp-spec-json").textContent = JSON.stringify(currentSpec(), null, 2);
+    el("cp-spec-json").textContent = JSON.stringify(window.MLWizAnalysisDocuments.fromSpec(currentSpec()), null, 2);
   }
 
   function changed(stage, { context = false } = {}) {
@@ -1308,7 +1391,7 @@
     const token = ++state.renderToken;
     const spec = currentSpec();
     const status = el("cp-status");
-    if (!spec.sources.length && !spec.input) {
+    if (!spec.views && !spec.sources?.length && !spec.input) {
       status.textContent = "Add an experiment to render.";
       return;
     }
@@ -1483,13 +1566,13 @@
         preview.title = `Last rendered ${new Date(record.preview.rendered * 1000).toLocaleString()}`;
         preview.append(image);
       } else {
-        preview.append(make("span", "", record.spec.kind === "table" ? "Table" : "Not rendered yet"));
+        preview.append(make("span", "", (record.spec.kind === "table" || record.spec.table) ? "Table" : "Not rendered yet"));
       }
       const info = document.createElement("div");
       const sources = (record.spec.sources || []).map((source) => source.label || source.path).join(", ");
       info.append(
         make("strong", "", record.spec.name || record.id),
-        make("small", "", `${record.spec.kind} · ${record.spec.routine} · ${sources} · updated ${new Date(record.updated * 1000).toLocaleString()}`),
+        make("small", "", `${record.spec.views ? "Figure" : record.spec.kind || (record.spec.table ? "table" : "plot")} · ${record.spec.routine || record.spec.plot || record.spec.table || (record.spec.views.length + " panels")} · ${sources} · updated ${new Date(record.updated * 1000).toLocaleString()}`),
       );
       const open = make("button", "", "Open");
       open.type = "button";
@@ -1552,6 +1635,10 @@
       state.spec.name = el("cp-name").value;
       changed("draw");
     });
+    el("cp-description").addEventListener("change", () => {
+      state.spec.notes = el("cp-description").value;
+      changed("draw");
+    });
     el("cp-add-source").addEventListener("click", () => {
       const used = new Set(state.spec.sources.map((source) => source.path));
       const next = experimentList().find((experiment) => !used.has(experiment.path)) || experimentList()[0];
@@ -1565,7 +1652,7 @@
     el("cp-cancel-render-all").addEventListener("click", cancelRenderAll);
     el("cp-save").addEventListener("click", () => save(false));
     el("cp-save-new").addEventListener("click", () => save(true));
-    el("cp-copy-spec").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(currentSpec(), null, 2)));
+    el("cp-copy-spec").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(window.MLWizAnalysisDocuments.fromSpec(currentSpec()), null, 2)));
     el("cp-use-current").addEventListener("click", () => useOnCurrent(currentSpec()));
     el("cp-example-open").addEventListener("click", () => {
       el("cp-example-dialog").close();
