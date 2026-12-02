@@ -185,6 +185,7 @@ class View:
     raw: dict = field(default_factory=dict)
     visible: bool = True
     show: dict[str, bool] = field(default_factory=dict)
+    objects: dict = field(default_factory=dict)
 
     @property
     def kind(self):
@@ -208,6 +209,7 @@ class Figure:
     sharex: bool = False
     sharey: bool = False
     outer_labels: bool = False
+    objects: dict = field(default_factory=dict)
 
     @property
     def kind(self):
@@ -227,7 +229,10 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
     if not isinstance(payload, dict):
         raise ValueError("An analysis document must be a mapping.")
     shared = defaults or {}
-    common = {"name", "description", "data", "style"}
+    common = {"name", "description", "data", "style", "objects"}
+    from mlwiz.analysis import interaction
+
+    interaction.validate(payload.get("objects", {}))
     is_figure = "views" in payload
     allowed = common | (
         {
@@ -299,6 +304,7 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
             sharex=payload.get("sharex", False),
             sharey=payload.get("sharey", False),
             outer_labels=payload.get("outer_labels", False),
+            objects=copy.deepcopy(payload.get("objects", {})),
         )
     selectors = [key for key in ("plot", "table") if key in payload]
     if len(selectors) != 1 or not isinstance(payload[selectors[0]], str):
@@ -332,6 +338,7 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
         copy.deepcopy(payload),
         visible=visible,
         show=dict(show),
+        objects=copy.deepcopy(payload.get("objects", {})),
     )
 
 
@@ -381,6 +388,7 @@ def identity(document, root=None):
             "views": [identity(view) for view in document.views],
             "style": document.style,
             "columns": document.columns,
+            **({"objects": document.objects} if document.objects else {}),
             "size": document.size,
             **{
                 key: getattr(document, key)
@@ -399,6 +407,7 @@ def identity(document, root=None):
         "kind": document.kind,
         "visible": document.visible,
         "show": document.show,
+        **({"objects": document.objects} if document.objects else {}),
         "data": _data_identity(document.data),
         "options": registry.params_to_dict(document.options),
         "style": document.style,

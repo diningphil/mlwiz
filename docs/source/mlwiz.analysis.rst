@@ -137,3 +137,12 @@ mlwiz.analysis.marks module
    :members:
    :undoc-members:
    :show-inheritance:
+
+
+mlwiz.analysis.interaction module
+---------------------------------
+
+.. automodule:: mlwiz.analysis.interaction
+   :members:
+   :undoc-members:
+   :show-inheritance:

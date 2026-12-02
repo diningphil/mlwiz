@@ -690,3 +690,33 @@ logarithmic axis contains zero or negative changes; exported values stay raw.
 The grid's **Use selected appearance for all plots** applies shared compatible
 mark settings as well as venue/palette style, without changing sampling units
 or uncertainty definitions.
+
+
+Click-to-style previews
+-----------------------
+
+Editor previews are interactive SVGs for every registered plot type. Click a
+curve, point series, bar, filled area, label, tick, legend or background to open
+its style dialog. Fields depend on the object: colours, opacity, line and marker
+settings, fill patterns, text/font settings, or colour maps and limits.
+The object chooser also reaches hidden objects whose style you want to restore.
+A point-series edit changes all points in that rendered series; bars and text
+objects can be edited individually.
+
+Styles are stored under the owning view's ``objects`` mapping (or the figure's
+mapping for shared labels and decorations). They follow a view when a grid is
+reordered and apply to PNG, SVG and PDF exports. Editing style does not change
+data, sampling units, aggregation or cached measurements.
+
+**Reset object style** restores the selected object's configured appearance.
+The preview toolbar can undo the last object edit or reset clicked-object styles
+across the figure. Undo refuses to overwrite a figure that has since changed.
+An out-of-date preview cannot apply an edit to another plot.
+
+Object identities describe rendered artists. Replacing a plot type or changing
+its structure may remove an object; unmatched styles remain harmless until
+reset. Style fields are validated against an explicit property whitelist, and
+editor SVGs are sanitized before being placed in the page.
+
+Run frontend tests with ``npm ci --prefix tests/ui --ignore-scripts`` followed
+by ``node --test tests/ui/*.cjs``.

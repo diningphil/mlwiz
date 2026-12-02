@@ -407,6 +407,7 @@
       description: template?.description ?? state.view?.description ?? "",
       visible: template?.visible ?? state.view?.visible ?? true,
       show: clone(template?.show ?? state.view?.show ?? {}),
+      objects: clone(template?.objects ?? state.view?.objects ?? {}),
       data,
       options: params,
       style: { ...(state.view?.style || state.registry.style_defaults), ...(template?.style || {}) },
@@ -1273,9 +1274,17 @@
   const waitForRender = () => new Promise((resolve) => setTimeout(resolve, 500));
   const jobRunning = (job) => ["running", "cancelling"].includes(job.status);
 
-  function showResult(result, target, { thumbnail = false } = {}) {
+  function showResult(result, target, { thumbnail = false, snapshot = null } = {}) {
     target.replaceChildren();
     if (result.kind === "plot") {
+      if (snapshot && window.MLWizAnalysisInteraction?.mount({
+        target,result,isCurrent:()=>same(currentDocument(),snapshot),notice,
+        apply:(object,patch,reset)=>{
+          const next=window.MLWizAnalysisInteraction.patchDocument(currentDocument(),object,patch,reset);
+          state.objectUndo={before:clone(snapshot),after:clone(next)};
+          openDocument(next,{examples:state.examplesMode,savedId:state.savedId,viewIndex:object.view_index ?? state.viewIndex});
+        }
+      })) return;
       const image = document.createElement("img");
       image.alt = "Rendered figure";
       image.src = result.format === "png"
@@ -1311,7 +1320,7 @@
       }
       if (token !== state.renderToken) return;
       if (!job.result) throw new Error(job.errors.map((e) => e.message).join("\n") || "Render cancelled.");
-      showResult(job.result, el("cp-preview"));
+      showResult(job.result, el("cp-preview"), {snapshot: document});
       el("cp-warnings").replaceChildren(...job.result.warnings.map((message) => make("li", "", message)));
       status.textContent = `${job.result.rows.toLocaleString()} data rows · Rendered`;
       if (el("cp-notice").classList.contains("error")) notice("");
@@ -1507,6 +1516,20 @@
       state.view.data.experiments.push({ path: next?.path || "", label: next?.label || "" });
       renderSources();
       changed("data", { context: true });
+    });
+    el("cp-undo-object-style").addEventListener("click",()=>{
+      if(!state.objectUndo){notice("No object style edit to undo.","info");return;}
+      const undo=state.objectUndo;
+      if(!same(currentDocument(),undo.after)){notice("The figure changed after that style edit. Use Reset clicked-object styles to clear styling on the current figure.","info");return;}
+      state.objectUndo=null;
+      openDocument(undo.before,{examples:state.examplesMode,savedId:state.savedId,viewIndex:state.viewIndex});
+    });
+    el("cp-reset-object-styles").addEventListener("click",()=>{
+      if(!state.document)return;
+      const before=currentDocument(),next=clone(before);
+      delete next.objects;for(const view of next.views || [])delete view.objects;
+      state.objectUndo={before,after:clone(next)};
+      openDocument(next,{examples:state.examplesMode,savedId:state.savedId,viewIndex:state.viewIndex});
     });
     el("cp-render").addEventListener("click", () => scheduleRender(0, true));
     el("cp-render-all").addEventListener("click", () => renderAllSaved(false));

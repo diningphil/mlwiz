@@ -287,7 +287,10 @@ def test_editor_render_jobs_reconnect_and_reuse_results(server):
         time.sleep(0.02)
         job = _get(f"{base}/api/analysis/jobs?id={job['id']}")["job"]
     assert job["status"] == "finished"
-    assert job["result"]["image"].startswith("data:image/png;base64,")
+    assert job["result"]["format"] == "svg"
+    assert job["result"]["image"].startswith("<?xml")
+    assert job["result"]["objects"]
+    assert job["result"]["preview"].startswith("data:image/png;base64,")
     resumed = _post(
         f"{base}/api/analysis/jobs/start", {"mode": "editor", "document": spec}
     )["job"]

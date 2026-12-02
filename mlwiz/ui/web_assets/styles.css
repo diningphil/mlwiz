@@ -882,3 +882,13 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
 .cp-series-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .cp-series-row > summary { cursor: pointer; font-weight: 700; }
 .cp-series-row > .cp-fields { margin-top: 8px; }
+
+.cp-clickable-figure { display: block; width: 100%; height: auto; }
+.cp-clickable-object { cursor: pointer; }
+.cp-clickable-object:hover { filter: drop-shadow(0 0 2px #0072b2); }
+.cp-object-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; color: var(--muted); font-size: .625rem; }
+.cp-object-toolbar select { max-width: 100%; flex: 1; min-width: 180px; }
+.cp-object-dialog { max-width: 650px; width: calc(100vw - 32px); }
+.cp-object-dialog form { display: grid; gap: 14px; padding: 20px; }
+.cp-object-dialog h2 { font-size: 1rem; margin: 0; }
+.cp-object-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

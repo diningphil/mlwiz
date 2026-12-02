@@ -634,6 +634,8 @@ def render_plot(
     from mlwiz.analysis.figures import present
 
     present(figure, parsed)
+    from mlwiz.analysis import interaction
+    interaction.finish(figure, parsed, [(None, figure, parsed)])
     return PlotResult(figure, frame, parsed, ctx.warnings)
 
 

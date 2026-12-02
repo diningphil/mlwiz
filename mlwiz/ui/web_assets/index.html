@@ -12,6 +12,7 @@
     <script src="/assets/analysis_jobs.js" defer></script>
     <script src="/assets/analysis_grid.js" defer></script>
     <script src="/assets/analysis_series.js" defer></script>
+    <script src="/assets/analysis_interaction.js" defer></script>
     <script src="/assets/custom_plots.js" defer></script>
     <script src="/assets/app.js" defer></script>
   </head>
@@ -474,6 +475,10 @@
                 <button type="button" class="cp-primary" id="cp-render">Render</button>
                 <label class="cp-auto"><input type="checkbox" id="cp-auto" checked /> Auto re-render</label>
                 <span class="cp-status" id="cp-status"></span>
+              </div>
+              <div class="cp-object-recovery">
+                <button type="button" class="cp-small" id="cp-undo-object-style">Undo last object style</button>
+                <button type="button" class="cp-small" id="cp-reset-object-styles">Reset clicked-object styles</button>
               </div>
               <div class="cp-preview" id="cp-preview"><p class="cp-empty">Choose a routine and experiments, then render.</p></div>
               <ul class="cp-warnings" id="cp-warnings"></ul>

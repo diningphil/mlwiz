@@ -277,8 +277,11 @@ class AnalysisService:
                 documents.relative_paths(document, root),
                 "data:image/png;base64," + base64.b64encode(png).decode(),
             )
+        from mlwiz.analysis import interaction
         return {
             "kind": "plot",
+            "objects": interaction.describe(result.figure),
+            "preview": "data:image/png;base64," + base64.b64encode(png).decode() if workspace is not None and not result.data.empty else None,
             "format": fmt,
             "image": image_payload,
             "rows": len(result.data),

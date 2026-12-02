@@ -78,6 +78,8 @@ def render_figure(
         if document.name:
             figure.suptitle(document.name)
         figure._mlwiz_rc = render.rc_params(style, rows, columns)
+    from mlwiz.analysis import interaction
+    interaction.finish(figure, document, [(index, panel, view) for index, view, panel in drawn])
     return FigureResult(figure, pd.concat(datasets, ignore_index=True), warnings)
 
 

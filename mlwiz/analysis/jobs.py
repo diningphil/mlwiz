@@ -79,7 +79,7 @@ class RenderJobs:
                 ):
                     result = job.get("result")
                     if not examples and result and result["kind"] == "plot":
-                        self.workspace.save_preview(items[0], result["image"])
+                        self.workspace.save_preview(items[0], result.get("preview") or result["image"])
                     return {"job": copy.deepcopy(job)}
             # Bound retained results; active jobs are never evicted.
             for key in list(self._jobs):
@@ -118,7 +118,7 @@ class RenderJobs:
                 )
             try:
                 result = self.execute(
-                    {"document": document, "examples": job["examples"], "format": "png"}
+                    {"document": document, "examples": job["examples"], "format": "svg" if job["mode"] == "editor" else "png"}
                 )
                 if not result["rows"]:
                     raise ValueError(
