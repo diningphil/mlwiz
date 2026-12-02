@@ -155,6 +155,9 @@ def _where_problems(where: dict, context: dict[str, Any]) -> list[str]:
 def _source_problems(sources: list[extract.Source], scope: Optional[str]) -> tuple[list[str], list[extract.Source]]:
     problems, usable = [], []
     for source in sources:
+        if hasattr(source, "frame"):
+            usable.append(source)
+            continue
         if not (source.path / MODEL_ASSESSMENT).is_dir():
             problems.append(f"Experiment '{source.label}' was not found: {source.path} has no {MODEL_ASSESSMENT} folder.")
             continue

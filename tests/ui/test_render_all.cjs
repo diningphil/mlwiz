@@ -26,18 +26,18 @@ class Element {
 const assets = path.resolve(__dirname, "../../mlwiz/ui/web_assets");
 function harness(fetch) {
   const ids = ["cp-render-all", "cp-render-missing", "cp-cancel-render-all", "cp-bulk-status",
-    "cp-bulk-progress", "cp-bulk-progress-wrap", "cp-bulk-errors", "cp-saved-list", "cp-saved-count", "cp-status", "cp-preview", "cp-warnings", "cp-notice"];
+    "cp-bulk-progress", "cp-bulk-progress-wrap", "cp-bulk-errors", "cp-saved-list", "cp-saved-count", "cp-status", "cp-preview", "cp-warnings", "cp-notice", "cp-context-info"];
   const html = fs.readFileSync(path.join(assets, "index.html"), "utf8");
   for (const id of ids) assert.ok(html.includes('id="' + id + '"'), "Missing control " + id);
   const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
   const context = {
-    window: {}, fetch, Date, JSON, Set, Map, setTimeout: (fn) => setImmediate(fn),
+    window: {}, fetch, Date, JSON, Set, Map, URLSearchParams, setTimeout: (fn) => setImmediate(fn),
     document: { getElementById: (id) => elements[id], createElement: (tag) => new Element(tag) },
   };
   vm.createContext(context);
   const source = fs.readFileSync(path.join(assets, "custom_plots.js"), "utf8");
   vm.runInContext(source.replace("activate: initialize,",
-    "activate: initialize, renderAllSaved, cancelRenderAll, reconnectBulkRender, renderPreview,"), context);
+    "activate: initialize, renderAllSaved, cancelRenderAll, reconnectBulkRender, renderPreview, currentSpec, refreshContext,"), context);
   return { app: context.window.MLWizCustomPlots, elements };
 }
 const response = (body, ok = true) => ({ ok, status: ok ? 200 : 400, text: async () => JSON.stringify(body) });
@@ -163,4 +163,36 @@ test("Render missing previews requests only missing plots and shares progress/ca
  assert.equal(request.missing_only,true);
  assert.match(e["cp-bulk-status"].textContent,/Finished: 1 of 1/);
  assert.equal(e["cp-render-missing"].disabled,true);
+});
+
+test("Stored artifact references survive serialization and render without experiments", async () => {
+ let submitted;
+ const {app} = harness(async (url, options) => {
+   if (url.endsWith("/start")) {
+     submitted = JSON.parse(options.body);
+     return response({job:{...job("finished"),result:plot}});
+   }
+   return response({});
+ });
+ app.state.registry={routines:[{name:"scatter",kind:"plot",params:[]}]};
+ app.state.spec={routine:"scatter",sources:[],params:{},style:{},
+   input:{kind:"artifact",name:"pruning",x:"fraction",where:{method:["soft"]}}};
+ const serialized = app.currentSpec();
+ assert.equal(serialized.input.name,"pruning");
+ assert.deepEqual(serialized.input.where.method,["soft"]);
+ await app.renderPreview();
+ assert.equal(submitted.spec.input.x,"fraction");
+ assert.equal(submitted.spec.sources.length,0);
+});
+test("Stored input context loads without source experiment paths", async () => {
+ let requested;
+ const {app} = harness(async (url, options) => {
+   requested={url,body:JSON.parse(options.body)};
+   return response({sources:[],quantities:["accuracy"]});
+ });
+ app.state.spec={sources:[],params:{},input:{kind:"artifact",name:"pruning"}};
+ await app.refreshContext();
+ assert.equal(requested.url,"/api/analysis/input-context");
+ assert.equal(requested.body.input.name,"pruning");
+ assert.equal(app.state.context.quantities[0],"accuracy");
 });

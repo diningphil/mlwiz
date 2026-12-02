@@ -122,6 +122,7 @@
       sources: state.spec.sources.filter((source) => source.path),
       params: definition ? compactParams(definition, state.spec.params) : {},
       style: { ...state.spec.style },
+      ...(state.spec.input ? { input: clone(state.spec.input) } : {}),
     };
   }
 
@@ -145,6 +146,7 @@
       routine: spec.routine,
       name: spec.name || "",
       sources: normalizeSources(spec.sources),
+      input: clone(spec.input),
       params: { ...defaultsFor(definition), ...clone(spec.params || {}) },
       style: { ...state.registry.style_defaults, ...(spec.style || {}) },
     };
@@ -338,10 +340,10 @@
     if (!state.spec) return;
     const paths = state.spec.sources.map((source) => source.path).filter(Boolean);
     const scope = state.spec.params.scope || "final_runs";
-    const key = `${state.examplesMode}|${scope}|${paths.join(",")}`;
+    const key = JSON.stringify([state.examplesMode, scope, state.spec.sources, state.spec.input]);
     if (key === state.contextKey) return;
     state.contextKey = key;
-    if (!paths.length) {
+    if (!paths.length && !state.spec.input) {
       state.context = emptyContext;
       renderContextInfo();
       return;
@@ -350,7 +352,9 @@
     paths.forEach((path) => query.append("source", path));
     if (state.examplesMode) query.set("examples", "1");
     try {
-      const payload = await api(`/api/analysis/context?${query}`);
+      const payload = state.spec.input
+        ? await post("/api/analysis/input-context", { input: state.spec.input, sources: state.spec.sources, scope, examples: state.examplesMode })
+        : await api(`/api/analysis/context?${query}`);
       if (key === state.contextKey) state.context = payload;
     } catch (error) {
       state.context = emptyContext;
@@ -425,6 +429,7 @@
       routine: name,
       name: template?.name || "",
       sources,
+      input: clone(template ? template.input : state.spec?.input),
       params,
       style: { ...(state.spec?.style || state.registry.style_defaults), ...(template?.style || {}) },
     };
@@ -448,7 +453,7 @@
       return;
     }
     const hasExperiments = state.experiments.length > 0;
-    if (!hasExperiments) {
+    if (!hasExperiments || item.spec.input) {
       loadSpec(item.spec, { examples: true });
     } else {
       if (state.examplesMode) {
@@ -703,8 +708,14 @@
       return;
     }
     state.examplesMode = false;
-    if (state.spec) state.spec.sources = currentExperimentSources();
-    switchRoutine(spec.routine, { template: spec });
+    if (state.spec) {
+      state.spec.sources = currentExperimentSources();
+      delete state.spec.input;
+    }
+    const nativeSpec = clone(spec);
+    delete nativeSpec.input;
+    switchRoutine(spec.routine, { template: nativeSpec });
+    if (spec.input) notice("Select your stored input in Data input. Synthetic input references were cleared.", "info");
     showSection("editor");
   }
 
@@ -720,6 +731,7 @@
     el("cp-name").value = state.spec.name;
     el("cp-example-banner").hidden = !state.examplesMode;
     renderHelp(definition);
+    renderInputs();
     renderSources();
     renderFields(definition);
     renderStyle();
@@ -741,6 +753,74 @@
     }
     const unmet = state.examplesMode ? [] : state.context?.requirements?.[definition.name] || [];
     el("cp-unmet").replaceChildren(...unmet.map((reason) => make("li", "", reason)));
+  }
+
+  async function renderInputs() {
+    const target = el("cp-input-controls");
+    if (!target) return;
+    const activeSpec = state.spec;
+    const examples = state.examplesMode;
+    try {
+      const result = await api("/api/analysis/inputs" + (examples ? "?examples=1" : ""));
+      if (state.spec !== activeSpec || examples !== state.examplesMode) return;
+      target.replaceChildren();
+      const label = make("label");
+      label.append(make("span", "", "Input"));
+      const select = document.createElement("select");
+      select.append(new Option("Experiment results", ""));
+      const entries = [];
+      for (const item of result.inputs || []) {
+        if (!entries.some((other) => same(other.input, item.input))) entries.push(item);
+      }
+      const match = entries.findIndex((item) => item.input.kind === activeSpec.input?.kind
+        && item.input.name === activeSpec.input?.name
+        && same(item.input.params || {}, activeSpec.input?.params || {}));
+      entries.forEach((item, index) => select.append(new Option(item.input.kind + ": " + item.input.name, String(index))));
+      if (activeSpec.input && match < 0) select.append(new Option(activeSpec.input.name + " (unavailable)", "missing"));
+      select.value = activeSpec.input ? (match < 0 ? "missing" : String(match)) : "";
+      select.addEventListener("change", () => {
+        if (select.value === "missing") return;
+        activeSpec.input = select.value === "" ? undefined : clone(entries[Number(select.value)].input);
+        if (activeSpec.input?.kind === "artifact") activeSpec.sources = [];
+        else if (!activeSpec.sources.length) {
+          const selectedInput = entries[Number(select.value)];
+          const experiments = experimentList();
+          const sourceName = (selectedInput?.source || "").split("/").pop();
+          const experiment = experiments.find((item) => item.path.split("/").pop() === sourceName) || experiments[0];
+          activeSpec.sources = examples
+            ? (experiment ? [{ path: experiment.path, label: experiment.label }] : [])
+            : currentExperimentSources();
+          if (selectedInput?.input.kind === "evaluation" && experiment) {
+            activeSpec.sources = [{ path: experiment.path, label: experiment.label }];
+          }
+        }
+        state.contextKey = "";
+        renderInputs();
+        renderSources();
+        changed("data", { context: true });
+      });
+      label.append(select);
+      target.append(label);
+      const entry = entries[match];
+      if (entry && Object.keys(entry.schema.coordinates || {}).length) {
+        const coordinate = make("label");
+        coordinate.append(make("span", "", "Sweep coordinate"));
+        const x = document.createElement("select");
+        for (const [name, meta] of Object.entries(entry.schema.coordinates)) x.append(new Option(meta.label || name, name));
+        x.value = activeSpec.input.x || Object.keys(entry.schema.coordinates)[0];
+        x.addEventListener("change", () => {
+          activeSpec.input.x = x.value;
+          changed("data", { context: true });
+        });
+        coordinate.append(x);
+        target.append(coordinate);
+      }
+      if (entry) target.append(make("p", "cp-help", entry.schema.kind === "summary"
+        ? "Stored means and uncertainty are preserved. Choose rows that identify each summary."
+        : "Stored observations use the ordinary plotting routines. No evaluator is executed."));
+    } catch (error) {
+      if (state.spec === activeSpec) notice(error);
+    }
   }
 
   function renderSources() {
@@ -1228,7 +1308,7 @@
     const token = ++state.renderToken;
     const spec = currentSpec();
     const status = el("cp-status");
-    if (!spec.sources.length) {
+    if (!spec.sources.length && !spec.input) {
       status.textContent = "Add an experiment to render.";
       return;
     }

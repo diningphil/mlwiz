@@ -26,6 +26,7 @@ import pandas as pd
 
 from mlwiz.analysis import registry
 from mlwiz.analysis import spec as spec_module
+from mlwiz.analysis import extract
 from mlwiz.analysis.extract import Source
 from mlwiz.analysis.workspace import Workspace
 
@@ -107,6 +108,20 @@ class Context:
     root: Optional[Path] = None
     workspace: Optional[Workspace] = None
     warnings: list[str] = field(default_factory=list)
+    input_schema: dict[str, Any] = field(default_factory=dict)
+    input_x: str = ""
+    input_revision: str = ""
+
+    @property
+    def observation_keys(self) -> list[str]:
+        dimensions = list(self.input_schema.get("coordinates", {})) + list(self.input_schema.get("groups", {}))
+        return list(dict.fromkeys(extract.RUN_KEYS + dimensions))
+
+    def quantity_label(self, quantity: str) -> str:
+        meta = self.input_schema.get("quantities", {}).get(quantity, {})
+        label = meta.get("label", readable(quantity))
+        return f"{label} ({meta['unit']})" if meta.get("unit") else label
+
 
     def warn(self, message: str) -> None:
         if message not in self.warnings:
@@ -342,7 +357,7 @@ class TableResult:
 
 
 def _data(parsed: spec_module.Spec, ctx: Context, cache: Optional[DataCache]) -> pd.DataFrame:
-    key = spec_module.data_key(parsed)
+    key = spec_module.data_key(parsed) + ctx.input_revision
     frame = cache.get(key) if cache is not None else None
     if frame is None:
         frame = parsed.definition.data(ctx, parsed.params)
@@ -354,13 +369,22 @@ def _data(parsed: spec_module.Spec, ctx: Context, cache: Optional[DataCache]) ->
 
 
 def _context(parsed: spec_module.Spec, root: Optional[Path], workspace: Optional[Workspace]) -> Context:
-    return Context(sources=parsed.sources, style=parsed.style, root=root, workspace=workspace)
+    ctx = Context(sources=parsed.sources, style=parsed.style, root=root, workspace=workspace)
+    if parsed.input:
+        from mlwiz.analysis import inputs
+        if parsed.routine not in inputs.SUPPORTED:
+            raise RenderError(f"{parsed.routine} does not yet support stored inputs.")
+        ctx.sources, ctx.input_schema, ctx.input_x, ctx.input_revision = inputs.resolve(parsed.input, parsed.sources, workspace)
+    return ctx
 
 
 def _diagnosis(parsed: spec_module.Spec, ctx: Context, context_for) -> list[str]:
     from mlwiz.analysis import diagnose
 
     try:
+        if ctx.input_schema:
+            from mlwiz.analysis.inputs import context
+            context_for = lambda sources, scope: context(sources, scope)
         return diagnose.explain(parsed.definition, parsed.params, ctx.sources, context_for)
     except Exception:  # noqa: BLE001 - a diagnosis must never hide the real error
         _LOG.debug("Diagnosis failed", exc_info=True)
@@ -540,7 +564,7 @@ def table_text(table: pd.DataFrame, fmt: str = "markdown", caption: str = "", la
     return "\n".join(lines) + "\n"
 
 
-def python_script(payload: dict[str, Any], root: Optional[Path] = None, plugins: Sequence[str] = (), fmt: str = "pdf") -> str:
+def python_script(payload: dict[str, Any], root: Optional[Path] = None, plugins: Sequence[str] = (), fmt: str = "pdf", workspace: Optional[Path] = None) -> str:
     """Return a short script that re-renders a spec through the registered routine.
 
     The script calls :mod:`mlwiz.analysis`, so it always uses the same
@@ -550,16 +574,17 @@ def python_script(payload: dict[str, Any], root: Optional[Path] = None, plugins:
     stem = workspace_slug(payload.get("name") or payload.get("routine", "figure"))
     plugin_line = f"registry.load_plugins({list(plugins)!r})\n" if plugins else ""
     root_text = repr(str(root)) if root is not None else "'.'"
+    workspace_line = f"WORKSPACE = Workspace(ROOT, Path({str(workspace)!r}))\n" if workspace is not None else "WORKSPACE = None\n"
     if payload.get("kind") == registry.TABLE:
         output = (
-            "result = render.render_table(SPEC, root=ROOT)\n"
+            "result = render.render_table(SPEC, root=ROOT, workspace=WORKSPACE)\n"
             f"Path('{stem}.tex').write_text(render.table_text(result.table, 'latex'))\n"
             f"result.data.to_csv('{stem}_data.csv', index=False)\n"
             "print(render.table_text(result.table, 'markdown'))\n"
         )
     else:
         output = (
-            "result = render.render_plot(SPEC, root=ROOT)\n"
+            "result = render.render_plot(SPEC, root=ROOT, workspace=WORKSPACE)\n"
             f"Path('{stem}.{fmt}').write_bytes(render.figure_bytes(result.figure, '{fmt}'))\n"
             f"result.data.to_csv('{stem}_data.csv', index=False)\n"
         )
@@ -569,9 +594,11 @@ def python_script(payload: dict[str, Any], root: Optional[Path] = None, plugins:
         "see `mlwiz-plot list` for every routine and its parameters.\n"
         '"""\n\n'
         "import json\nfrom pathlib import Path\n\n"
-        "from mlwiz.analysis import registry, render\n\n"
+        "from mlwiz.analysis import registry, render\n"
+        "from mlwiz.analysis.workspace import Workspace\n\n"
         f"{plugin_line}"
         f"ROOT = Path({root_text})\n"
+        f"{workspace_line}"
         f'SPEC = json.loads(r"""{spec_text}""")\n\n'
         f"{output}"
     )
