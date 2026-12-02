@@ -337,7 +337,11 @@ def _collect(canvas, owner, overrides, axes=True):
                     if id(artist) in bar_names:
                         series, index = bar_names[id(artist)]
                         key = f"{base}/bar/{_slug(series)}/{index}"
-                    label = f"{series} · bar {index + 1}" if not series.startswith("_") else str(index + 1)
+                        label = (
+                            f"{series} · bar {index + 1}"
+                            if not series.startswith("_")
+                            else str(index + 1)
+                        )
                         kind = "bar"
                     description = {
                         "points": "Point series (all points)",
