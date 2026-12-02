@@ -181,7 +181,16 @@ contains code:
 Sources are experiment folders relative to the results root; paths outside the
 root are rejected, as are unknown routines, unknown parameters and values
 outside a parameter's choices. Styles use `tueplots <https://github.com/pnkraemer/tueplots>`_
-bundles and colour-blind-safe Paul Tol palettes.
+bundles, the default Okabe–Ito colour-blind-accessible palette, and the optional
+Paul Tol palettes. The selected palette also controls Matplotlib's automatic axes
+colour cycle, so project routines using ordinary ``ax.plot`` or ``ax.scatter``
+inherit the same colours. Line styles and the built-in routines' markers provide
+additional distinctions beyond colour; continuous images default to Cividis.
+An explicit palette in a saved spec is retained. Re-render existing previews to
+apply renderer changes.
+
+The Okabe–Ito colours follow Color Universal Design
+(https://jfly.uni-koeln.de/color/), with yellow placed last for white figures.
 
 Workspaces
 ----------

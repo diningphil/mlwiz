@@ -30,9 +30,10 @@ from mlwiz.analysis import registry
 from mlwiz.analysis.extract import Source
 
 SPEC_VERSION = 1
+DEFAULT_PALETTE = "okabe_ito"
 STYLE_DEFAULTS = {
     "bundle": "neurips2024",
-    "palette": "paultol_muted",
+    "palette": DEFAULT_PALETTE,
     "width": "half",
     "height": 1.0,
     "latex": False,
@@ -55,6 +56,7 @@ BUNDLES = (
     "plain",
 )
 PALETTES = (
+    "okabe_ito",
     "paultol_muted",
     "paultol_bright",
     "paultol_high_contrast",

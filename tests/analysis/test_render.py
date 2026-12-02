@@ -95,3 +95,50 @@ def test_missing_evaluation_explains_cli_command(example_root, workspace_home):
     key = render.evaluation_key("demo", {"split": "test"}, source)
     workspace.write_evaluation("demo", key, pd.DataFrame({"value": [1.0]}), {"evaluator": "demo"})
     assert ctx.evaluation("demo", {"split": "test"}, source)["value"].tolist() == [1.0]
+
+
+def test_colorblind_default_applies_to_automatic_lines_scatter_and_images():
+    import numpy as np
+    import matplotlib
+    from matplotlib.colors import to_hex
+    from mlwiz.analysis import spec
+
+    original_cycle = matplotlib.rcParams["axes.prop_cycle"]
+    assert spec.STYLE_DEFAULTS["palette"] == "okabe_ito"
+    colors = render.palette_colors("okabe_ito")
+    figure, ax = render.new_figure(render.Context([]))
+    first, = ax.plot([0, 1], [0, 1])
+    second, = ax.plot([0, 1], [1, 0])
+    assert [first.get_color(), second.get_color()] == colors[:2]
+    assert first.get_linestyle() != second.get_linestyle()
+    points = ax.scatter([0], [1])
+    assert to_hex(points.get_facecolors()[0]).upper() == colors[0].upper()
+    # Registered routines draw inside the renderer's rc context.
+    with matplotlib.rc_context(figure._mlwiz_rc):
+        assert ax.imshow(np.array([[0, 1], [1, 0]])).get_cmap().name == "cividis"
+    assert render.figure_bytes(figure, "png").startswith(b"\x89PNG")
+    assert matplotlib.rcParams["axes.prop_cycle"] == original_cycle
+
+
+@pytest.mark.parametrize("palette", ["okabe_ito", "paultol_muted", "paultol_bright", "paultol_high_contrast"])
+def test_selected_palette_matches_helpers_and_automatic_axes(palette):
+    ctx = render.Context([], style={"palette": palette, "bundle": "plain"})
+    colors = render.palette_colors(palette)
+    figure, ax = render.new_figure(ctx)
+    assert ax.plot([0, 1])[0].get_color() == colors[0]
+    styles = render.series_styles(len(colors) + 1, ctx.style)
+    assert [style["color"] for style in styles[:len(colors)]] == colors
+    first = (styles[0]["marker"], styles[0]["linestyle"])
+    repeated = (styles[len(colors)]["marker"], styles[len(colors)]["linestyle"])
+    assert first != repeated
+
+
+def test_okabe_ito_does_not_depend_on_tueplots(monkeypatch):
+    import builtins
+    original_import = builtins.__import__
+    def without_tueplots(name, *args, **kwargs):
+        if name.startswith("tueplots"):
+            raise ImportError("tueplots not installed")
+        return original_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", without_tueplots)
+    assert render.palette_colors("okabe_ito")[:3] == ["#0072B2", "#E69F00", "#009E73"]

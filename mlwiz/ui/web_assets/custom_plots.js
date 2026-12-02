@@ -1126,7 +1126,11 @@
       let control;
       if (field.choices) {
         control = document.createElement("select");
-        for (const choice of field.choices) addOption(control, choice);
+        for (const choice of field.choices) {
+          const label = field.name === "palette" && choice === "okabe_ito"
+            ? "Okabe–Ito (colorblind default)" : choice;
+          addOption(control, choice, label);
+        }
         control.value = style[field.name];
         control.addEventListener("change", () => {
           style[field.name] = control.value;
