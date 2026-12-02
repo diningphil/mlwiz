@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.8.2]
+
+## Added
+
+- editable figure grids built from standard plots, with independent panel controls,
+  shared labels, legends and axis limits, and collapsible plot cards
+- click-to-style SVG previews for every plot type: object-specific dialogs,
+  persistent styles, undo/reset, and consistent PNG, SVG and PDF exports
+- saved plot previews, searchable plot/table groups, and server-owned render jobs
+  with progress, cancellation and rendering of missing previews
+- shared artifact and cached evaluator inputs with declared coordinates,
+  sampling units, provenance and uncertainty conventions
+- reusable line, point and bar marks, stacked/horizontal bars, individual
+  observations, mean overlays, annotations and per-series appearance controls
+
+## Changed
+
+- analysis documents now use native data, view and figure definitions in YAML or
+  JSON, replacing the former execution-spec format; older recipes and plugins
+  need updating to the new model
+- matplotlib and tueplots are installed by default; the plots extra remains an
+  empty compatibility alias
+- rendered figures default to the colour-blind-accessible Okabe–Ito palette,
+  with line/marker distinctions and Cividis for continuous colour maps
+
+## Fixed
+
+- preview matching normalizes equivalent defaults and retains completed previews
+- renders survive browser navigation and reloads, and late results cannot replace
+  another plot's preview
+- stored summaries preserve supplied means, counts and uncertainty without
+  inventing observations; sweep coordinates remain paired and nuisance
+  replicates are averaged within their declared independent unit
+- interactive SVGs are sanitized and clicked-object styles accept only validated
+  presentation properties
+
 ## [1.8.1]
 
 ## Changed
