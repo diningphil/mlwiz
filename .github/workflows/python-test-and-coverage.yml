@@ -53,6 +53,14 @@ jobs:
           --show-source
           --statistics
 
+      - name: Set up Node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Test dashboard frontend
+        run: node --test tests/ui/*.cjs
+
   tests:
     name: Tests (Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
@@ -81,7 +89,7 @@ jobs:
           cache-dependency-glob: pyproject.toml
 
       - name: Install dependencies
-        run: uv pip install --system -e . pytest
+        run: uv pip install --system -e ".[plots]" pytest
 
       - name: Install badge tooling
         if: ${{ inputs.generate_badges && matrix.python-version == '3.11' }}

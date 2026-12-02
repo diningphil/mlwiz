@@ -506,7 +506,7 @@ Select row groupings that identify each stored summary, or filter the input.
 Choosing spread ``none`` hides stored uncertainty without converting it.
 
 Import, select and reproduce
----------------------------
+----------------------------
 
 ``examples/ANALYSIS_INPUTS`` provides a complete CSV/schema/spec template.
 Import with::
@@ -514,36 +514,23 @@ Import with::
     mlwiz-plot import-input FILE.csv --name NAME --schema SCHEMA.json --root RESULTS --workspace WORKSPACE
 
 The original file path and checksum are retained as provenance; imported data
-live outside the read-only result tree. A spec adds this top-level field
-alongside its ordinary routine and params::
+live outside the read-only result tree. Select stored measurements in a native
+view's data selection::
 
-    "input": {
-      "kind": "artifact",
-      "name": "demo.compression",
-      "x": "fraction",
-      "where": {"method": ["soft"]}
-    }
+    plot: trajectory
+    data:
+      artifact: compression
+      coordinate: fraction
+      where: {method: soft}
+    options:
+      quantities: [result:test_accuracy]
 
-An artifact with empty ``sources`` uses all its stored source labels.
-Selected experiments restrict it by source labels or experiment folder names.
-For evaluator outputs use ``kind: evaluation``, the evaluator's ``name`` and
-full ``params`` including defaults; select the experiment ``sources`` whose
-outputs were cached. Input filters accept run keys, declared dimensions and
-quantity. A missing input produces an error without computation.
+For cached evaluator output use evaluation instead of artifact, and supply its
+parameters and experiment selection in data. Opening a view never runs an
+evaluator. The dashboard's Data selector lists available stored measurements.
 
-Evaluators opt in by passing ``output_schema=SCHEMA`` to ``register_evaluator``.
-Their existing DataFrame return value is validated before being stored.
-Alternatively pass ``--schema SCHEMA.json`` to ``mlwiz-plot evaluate``.
-Existing evaluators without schemas retain their plugin-specific output behavior.
-Emit one selected source's rows per invocation, preserving run and fold
-identifiers from ``run.keys()``.
-
-The dashboard Data input selector lists artifacts and schema-backed evaluator
-outputs. Its coordinate selector chooses a trajectory's sweep axis. Saved items,
-editor persistence and downloaded JSON preserve the input reference; downloaded
-Python scripts retain the workspace location. CLI render, table and script
-commands accept ``--workspace``. Move workspace data with specs when sharing a
-reproduction; a document contains a reference, not the data itself.
+CLI render and script commands accept --workspace. Share workspace data with
+the document: a document contains references, not the measurement rows.
 
 Reimporting invalidates the in-memory data cache through its content hash.
 Saved image previews represent the last explicit render.
