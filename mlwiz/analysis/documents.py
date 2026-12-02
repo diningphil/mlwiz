@@ -1,197 +1,410 @@
-"""Human-readable analysis documents, accepted as YAML or JSON.
+"""Native analysis documents: data selections, plot/table views and composed figures.
 
-A view names a plot or table and its data. A figure arranges views. Parameters
-remain those of the registered definition, avoiding a second plotting language.
+The same model is validated, saved, edited and rendered. There is no execution
+spec format and no conversion between authoring and rendering dictionaries.
 """
+
 from __future__ import annotations
-
-from pathlib import Path
 import copy
+import hashlib
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
 import yaml
+from mlwiz.analysis import registry
+from mlwiz.analysis.extract import Source
 
-from mlwiz.analysis import render, spec
-from mlwiz.analysis.figures import render_figure
+DEFAULT_PALETTE = "okabe_ito"
+STYLE_DEFAULTS = {
+    "bundle": "neurips2024",
+    "palette": DEFAULT_PALETTE,
+    "width": "half",
+    "height": 1.0,
+    "latex": False,
+    "grid": True,
+}
+BUNDLES = (
+    "neurips2024",
+    "icml2024",
+    "iclr2024",
+    "aistats2025",
+    "cvpr2024",
+    "eccv2024",
+    "aaai2024",
+    "uai2023",
+    "tmlr2023",
+    "jmlr2001",
+    "probnum2025",
+    "colm2026",
+    "tue_ai_thesis",
+    "plain",
+)
+PALETTES = (
+    "okabe_ito",
+    "paultol_muted",
+    "paultol_bright",
+    "paultol_high_contrast",
+    "paultol_vibrant",
+    "paultol_medium_contrast",
+    "tue_plot",
+    "pn",
+)
+
+
+def _validate_style(style: Any) -> dict[str, Any]:
+    if style is None:
+        style = {}
+    if not isinstance(style, dict):
+        raise ValueError("'style' must be an object.")
+    unknown = sorted(set(style) - set(STYLE_DEFAULTS))
+    if unknown:
+        raise ValueError(f"Unknown style option(s): {', '.join(unknown)}.")
+    merged = {**STYLE_DEFAULTS, **style}
+    if merged["bundle"] not in BUNDLES:
+        raise ValueError(f"Unknown style bundle '{merged['bundle']}'.")
+    if merged["palette"] not in PALETTES:
+        raise ValueError(f"Unknown palette '{merged['palette']}'.")
+    if merged["width"] not in ("half", "full"):
+        raise ValueError("style.width must be 'half' or 'full'.")
+    try:
+        merged["height"] = float(merged["height"])
+    except (TypeError, ValueError) as error:
+        raise ValueError("style.height must be a number.") from error
+    if not 0.2 <= merged["height"] <= 5:
+        raise ValueError("style.height must be between 0.2 and 5.")
+    for key in ("latex", "grid"):
+        if not isinstance(merged[key], bool):
+            raise ValueError(f"style.{key} must be true or false.")
+    return merged
+
+
+def resolve_source_path(path: str, root: Optional[Path]) -> Path:
+    """Resolve a source path, refusing anything outside ``root`` when given."""
+    candidate = Path(path).expanduser()
+    if root is None:
+        return candidate.resolve()
+    root = Path(root).resolve()
+    resolved = (
+        (root / candidate).resolve()
+        if not candidate.is_absolute()
+        else candidate.resolve()
+    )
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"Source '{path}' is outside the results root.")
+    return resolved
 
 
 def loads(text: str) -> dict:
     try:
-        document = yaml.safe_load(text)
+        value = yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise ValueError(f"Invalid analysis YAML: {error}") from error
-    if not isinstance(document, dict):
+    if not isinstance(value, dict):
         raise ValueError("An analysis document must be a mapping.")
-    return document
+    return value
 
 
-def view_spec(view: dict, defaults: dict | None = None) -> dict:
-    """Compile a view to the existing execution spec; never change input data."""
-    if not isinstance(view, dict):
-        raise ValueError("A view must be a mapping.")
+@dataclass
+class Data:
+    """A selection of experiment results or stored measurements."""
+
+    experiments: list[Source] = field(default_factory=list)
+    reference: dict = field(default_factory=dict)
+    raw: dict = field(default_factory=dict)
+
+    @classmethod
+    def parse(cls, value, root=None):
+        value = {} if value is None else value
+        if not isinstance(value, dict):
+            raise ValueError("View data must be a mapping.")
+        unknown = set(value) - {
+            "experiments",
+            "artifact",
+            "evaluation",
+            "parameters",
+            "coordinate",
+            "where",
+        }
+        if unknown:
+            raise ValueError(f"Unknown data fields: {sorted(unknown)}")
+        if "artifact" in value and "evaluation" in value:
+            raise ValueError("Choose either an artifact or evaluator output.")
+        sources = value.get("experiments", [])
+        if not isinstance(sources, list):
+            raise ValueError("data.experiments must be a list.")
+        experiments = []
+        for item in sources:
+            item = {"path": item} if isinstance(item, str) else item
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                raise ValueError("Each experiment needs a path string.")
+            path = resolve_source_path(item["path"], root)
+            label = item.get("label") or path.name
+            if not isinstance(label, str):
+                raise ValueError("Experiment labels must be text.")
+            experiments.append(Source(label, path))
+        storage = next(
+            (key for key in ("artifact", "evaluation") if key in value), None
+        )
+        reference = {}
+        if storage:
+            from mlwiz.analysis.inputs import descriptor
+
+            reference = descriptor(
+                {
+                    "kind": storage,
+                    "name": value[storage],
+                    **{
+                        target: value[source]
+                        for source, target in (
+                            ("parameters", "params"),
+                            ("coordinate", "x"),
+                            ("where", "where"),
+                        )
+                        if source in value
+                    },
+                }
+            )
+        elif set(value) & {"parameters", "coordinate", "where"}:
+            raise ValueError(
+                "parameters, coordinate and where in data require stored measurements."
+            )
+        return cls(experiments, reference, copy.deepcopy(value))
+
+
+@dataclass
+class View:
+    """A registered plot or table applied to a data selection."""
+
+    definition: registry.Routine
+    data: Data
+    options: Any
+    style: dict
+    name: str = ""
+    description: str = ""
+    raw: dict = field(default_factory=dict)
+
+    @property
+    def kind(self):
+        return self.definition.kind
+
+
+@dataclass
+class Figure:
+    """A layout of views with shared data and style defaults."""
+
+    views: list[View]
+    style: dict
+    columns: int
+    size: list | None
+    name: str = ""
+    description: str = ""
+    raw: dict = field(default_factory=dict)
+
+    @property
+    def kind(self):
+        return "plot"
+
+
+def _text(payload, key):
+    value = payload.get(key, "")
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be text.")
+    return value
+
+
+def parse(payload, root=None, *, defaults=None) -> View | Figure:
+    if isinstance(payload, (View, Figure)):
+        return payload
+    if not isinstance(payload, dict):
+        raise ValueError("An analysis document must be a mapping.")
     shared = defaults or {}
-    allowed = {"name", "description", "data", "plot", "table", "options", "style"}
-    unknown = set(view) - allowed
+    common = {"name", "description", "data", "style"}
+    is_figure = "views" in payload
+    allowed = common | (
+        {"views", "columns", "size"} if is_figure else {"plot", "table", "options"}
+    )
+    unknown = set(payload) - allowed
     if unknown:
-        raise ValueError(f"Unknown view fields: {sorted(unknown)}")
-    choices = [key for key in ("plot", "table") if key in view]
-    if len(choices) != 1 or not isinstance(view[choices[0]], str):
+        raise ValueError(f"Unknown document fields: {sorted(unknown)}")
+    name, description = _text(payload, "name"), _text(payload, "description")
+    own_style = payload.get("style") or {}
+    if not isinstance(own_style, dict):
+        raise ValueError("style must be a mapping.")
+    inherited_style = {**shared.get("style", {}), **own_style}
+    style = _validate_style(inherited_style)
+    if is_figure:
+        children = payload["views"]
+        if not isinstance(children, list) or not children:
+            raise ValueError("A figure needs a nonempty list of views.")
+        columns = payload.get("columns", 2)
+        if type(columns) is not int or columns < 1:
+            raise ValueError("Figure columns must be a positive integer.")
+        size = payload.get("size")
+        if size is not None and (
+            not isinstance(size, list)
+            or len(size) != 2
+            or any(
+                isinstance(v, bool)
+                or not isinstance(v, (int, float))
+                or not 0 < v <= 100
+                for v in size
+            )
+        ):
+            raise ValueError(
+                "Figure size must be [width, height] in inches, each in (0, 100]."
+            )
+        views = [parse(child, root, defaults=payload) for child in children]
+        if any(not isinstance(view, View) or view.kind != "plot" for view in views):
+            raise ValueError("Figure panels currently require plots.")
+        return Figure(
+            views, style, columns, size, name, description, copy.deepcopy(payload)
+        )
+    selectors = [key for key in ("plot", "table") if key in payload]
+    if len(selectors) != 1 or not isinstance(payload[selectors[0]], str):
         raise ValueError("A view must name exactly one plot or table.")
-    kind = choices[0]
-    data = copy.deepcopy(view.get("data", shared.get("data", {})))
-    if not isinstance(data, dict):
-        raise ValueError("View data must be a mapping.")
-    unknown = set(data) - {"experiments", "artifact", "evaluation", "parameters", "coordinate", "where"}
-    if unknown:
-        raise ValueError(f"Unknown data fields: {sorted(unknown)}")
-    if "artifact" in data and "evaluation" in data:
-        raise ValueError("Choose either an artifact or evaluator output.")
-    payload = {"kind": kind, "routine": view[kind], "name": view.get("name", ""),
-               "notes": view.get("description", ""), "sources": data.get("experiments", []),
-               "params": copy.deepcopy(view.get("options", {})),
-               "style": {**shared.get("style", {}), **view.get("style", {})}}
-    stored = next((key for key in ("artifact", "evaluation") if key in data), None)
-    if stored:
-        reference = {"kind": stored, "name": data[stored]}
-        for external, internal in (("parameters", "params"), ("coordinate", "x"), ("where", "where")):
-            if external in data:
-                reference[internal] = data[external]
-        payload["input"] = reference
-    elif set(data) & {"parameters", "coordinate", "where"}:
-        raise ValueError("parameters, coordinate and where in data require a stored input; use view options for experiment selection.")
-    return payload
+    try:
+        definition = registry.get(payload[selectors[0]], selectors[0])
+    except KeyError as error:
+        raise ValueError(error.args[0]) from error
+    data = Data.parse(payload.get("data", shared.get("data", {})), root)
+    options = registry.parse_params(definition.params, payload.get("options"))
+    return View(
+        definition, data, options, style, name, description, copy.deepcopy(payload)
+    )
 
 
-def render_document(document: dict, root: Path | None = None, workspace=None, cache=None):
-    """Render one view or a figure of views through registered MLWiz routines."""
-    validate(document, root)
-    if "views" not in document:
-        return render.render(view_spec(document), root, workspace, cache)
-    allowed = {"name", "description", "data", "style", "columns", "size", "views"}
-    unknown = set(document) - allowed
-    if unknown:
-        raise ValueError(f"Unknown figure fields: {sorted(unknown)}")
-    if not isinstance(document["views"], list) or not document["views"]:
-        raise ValueError("A figure needs a nonempty list of views.")
-    figure = {key: copy.deepcopy(document[key]) for key in ("name", "description", "style", "columns", "size") if key in document}
-    figure["views"] = [view_spec(view, document) for view in document["views"]]
-    return render_figure(figure, root, workspace, cache)
+def validate(payload, root=None):
+    parse(payload, root)
 
 
-def is_document(payload: dict) -> bool:
-    return any(key in payload for key in ("plot", "table", "views"))
+def views(document, root=None):
+    document = parse(document, root)
+    return document.views if isinstance(document, Figure) else [document]
 
 
-def kind(document: dict) -> str:
+def kind(document):
+    if isinstance(document, (View, Figure)):
+        return document.kind
     return "table" if "table" in document else "plot"
 
 
-def validate(document: dict, root: Path | None = None) -> None:
-    """Validate all views without reading experiment data or drawing."""
-    if "views" not in document:
-        spec.parse(view_spec(document), root)
-        return
-    allowed = {"name", "description", "data", "style", "columns", "size", "views"}
-    unknown = set(document) - allowed
-    if unknown:
-        raise ValueError(f"Unknown figure fields: {sorted(unknown)}")
-    views = document["views"]
-    if not isinstance(views, list) or not views:
-        raise ValueError("A figure needs a nonempty list of views.")
-    for view in views:
-        parsed = spec.parse(view_spec(view, document), root)
-        if parsed.kind != "plot":
-            raise ValueError("Figure panels currently require plots.")
-    columns = document.get("columns", 2)
-    if type(columns) is not int or columns < 1:
-        raise ValueError("Figure columns must be a positive integer.")
+def data_key(view: View):
+    values, _ = registry.split_stages(
+        view.definition.params, registry.params_to_dict(view.options)
+    )
+    return hashlib.sha256(
+        _canonical(
+            {
+                "definition": view.definition.name,
+                "data": _data_identity(view.data),
+                "options": values,
+            }
+        ).encode()
+    ).hexdigest()
 
 
-def from_spec(payload: dict) -> dict:
-    """Expose one execution spec as a compact, editable view."""
-    data = {}
-    if payload.get("sources"):
-        data["experiments"] = copy.deepcopy(payload["sources"])
-    reference = payload.get("input")
-    if reference:
-        data[reference["kind"]] = reference["name"]
-        for internal, external in (("params", "parameters"), ("x", "coordinate"), ("where", "where")):
-            if reference.get(internal):
-                data[external] = copy.deepcopy(reference[internal])
-    output = {payload.get("kind", "plot"): payload["routine"]}
-    for old, new in (("name", "name"), ("notes", "description"), ("params", "options"), ("style", "style")):
-        if payload.get(old):
-            output[new] = copy.deepcopy(payload[old])
-    if data:
-        output["data"] = data
+def _data_identity(data):
+    return {
+        "experiments": [
+            [source.label, str(source.path)] for source in data.experiments
+        ],
+        "measurements": data.reference,
+    }
+
+
+def identity(document, root=None):
+    document = parse(document, root)
+    if isinstance(document, Figure):
+        return {
+            "views": [identity(view) for view in document.views],
+            "style": document.style,
+            "columns": document.columns,
+            "size": document.size,
+        }
+    return {
+        "definition": document.definition.name,
+        "kind": document.kind,
+        "data": _data_identity(document.data),
+        "options": registry.params_to_dict(document.options),
+        "style": document.style,
+    }
+
+
+def fingerprint(document, root=None):
+    return hashlib.sha256(_canonical(identity(document, root)).encode()).hexdigest()
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def relative_paths(document, root):
+    output = copy.deepcopy(document)
+    root = Path(root).resolve()
+    for view in [output, *output.get("views", [])]:
+        data = view.get("data", {})
+        for index, item in enumerate(data.get("experiments", [])):
+            if isinstance(item, str):
+                item = data["experiments"][index] = {
+                    "path": item,
+                    "label": Path(item).name or item,
+                }
+            if isinstance(item, dict) and isinstance(item.get("path"), str):
+                path = Path(item["path"])
+                if path.is_absolute() and path.resolve().is_relative_to(root):
+                    item["path"] = path.resolve().relative_to(root).as_posix() or "."
     return output
 
 
-def python_script(document: dict, root: Path, workspace: Path, plugins=(), fmt="pdf") -> str:
+def input_revision(document, root, workspace):
+    from mlwiz.analysis import render
+
+    revisions = [
+        render._context(view, root, workspace).input_revision
+        for view in views(document, root)
+        if view.data.reference
+    ]
+    return hashlib.sha256("|".join(revisions).encode()).hexdigest() if revisions else ""
+
+
+def python_script(
+    document: dict,
+    root: Path | None = None,
+    workspace: Path | None = None,
+    plugins=(),
+    fmt="pdf",
+) -> str:
     """Export a document and the same rendering call used by the dashboard."""
+    from mlwiz.analysis import render
     import json
-    name = render.workspace_slug(document.get("name") or document.get("plot") or document.get("table") or "figure")
+
+    root = Path(root or ".")
+    workspace = (
+        Path(workspace) if workspace is not None else root.parent / ".mlwiz-workspace"
+    )
+    name = render.workspace_slug(
+        document.get("name")
+        or document.get("plot")
+        or document.get("table")
+        or "figure"
+    )
     serialized = repr(json.dumps(document, ensure_ascii=False))
-    output = (f"Path({name + '.tex'!r}).write_text(render.table_text(result.table, 'latex'))"
-              if kind(document) == "table" else
-              f"Path({name + '.' + fmt!r}).write_bytes(render.figure_bytes(result.figure, {fmt!r}))")
+    output = (
+        f"Path({name + '.tex'!r}).write_text(render.table_text(result.table, 'latex'))"
+        if kind(document) == "table"
+        else f"Path({name + '.' + fmt!r}).write_bytes(render.figure_bytes(result.figure, {fmt!r}))"
+    )
     return f"""from pathlib import Path
 import json
 from mlwiz.analysis import registry, render
-from mlwiz.analysis.documents import render_document
 from mlwiz.analysis.workspace import Workspace
 
 registry.load_plugins({list(plugins)!r})
 document = json.loads({serialized})
 root = Path({str(root)!r})
 workspace = Workspace(root, Path({str(workspace)!r}))
-result = render_document(document, root=root, workspace=workspace)
+result = render.render(document, root=root, workspace=workspace)
 {output}
-result.data.to_csv({name + '_data.csv'!r}, index=False)
+result.data.to_csv({name + "_data.csv"!r}, index=False)
 """
-
-
-def execution_specs(document: dict) -> list[dict]:
-    """The executable views of either an authoring document or an internal spec."""
-    if not is_document(document):
-        return [document]
-    if "views" in document:
-        return [view_spec(view, document) for view in document["views"]]
-    return [view_spec(document)]
-
-
-def validate_payload(payload: dict, root=None) -> None:
-    if is_document(payload):
-        validate(payload, root)
-    else:
-        spec.parse(payload, root)
-
-
-def render_payload(payload: dict, root=None, workspace=None, cache=None, context_for=None):
-    if is_document(payload):
-        return render_document(payload, root, workspace, cache)
-    return render.render(payload, root, workspace, cache, context_for)
-
-
-def payload_kind(payload: dict) -> str:
-    return kind(payload) if is_document(payload) else payload.get("kind", "plot")
-
-
-def relative_payload(payload: dict, root: Path) -> dict:
-    if not is_document(payload):
-        return spec.relative_sources(payload, root)
-    output = copy.deepcopy(payload)
-    for view in [output, *output.get("views", [])]:
-        data = view.get("data", {})
-        if "experiments" in data:
-            data["experiments"] = spec.relative_sources({"sources": data["experiments"]}, root)["sources"]
-    return output
-
-
-def input_revision(payload: dict, root, workspace) -> str:
-    """Track every stored input in a figure when reconnecting a render job."""
-    import hashlib
-    revisions = []
-    for view in execution_specs(payload):
-        parsed = spec.parse(view, root)
-        if parsed.input:
-            revisions.append(render._context(parsed, root, workspace).input_revision)
-    return hashlib.sha256("|".join(revisions).encode()).hexdigest() if revisions else ""

@@ -19,8 +19,10 @@
     examples: [],
     saved: [],
     section: "examples",
-    spec: null,
-    figure: null,
+    document: null,
+    get view() { return this.document?.views ? this.document.views[this.viewIndex] : this.document; },
+    set view(value) { if (this.document?.views) this.document.views[this.viewIndex] = value; else this.document = value; },
+    get figure() { return this.document?.views ? this.document : null; },
     viewIndex: 0,
     touched: new Set(),
     preferred: new Map(),
@@ -114,71 +116,34 @@
     return output;
   }
 
-  function currentViewSpec() {
-    const definition = routine(state.spec.routine);
-    return {
-      version: 1,
-      kind: definition?.kind || "plot",
-      routine: state.spec.routine,
-      name: state.spec.name || "",
-      notes: state.spec.notes || "",
-      sources: state.spec.sources.filter((source) => source.path),
-      params: definition ? compactParams(definition, state.spec.params) : {},
-      style: Object.fromEntries(Object.entries(state.spec.style).filter(([key, value]) => !same(value, state.figure?.style?.[key] ?? state.registry.style_defaults?.[key]))),
-      ...(state.spec.input ? { input: clone(state.spec.input) } : {}),
-    };
-  }
+  const model = window.MLWizAnalysisDocuments;
+  const viewName = model.name;
+  const viewKind = model.kind;
+  const hasStored = model.stored;
+  function currentView() { return model.compact(state.view, state.registry, state.figure || {}); }
+  function currentDocument() { return model.compact(state.document, state.registry); }
 
-  function currentSpec() {
-    const view = currentViewSpec();
-    if (!state.figure) return view;
-    state.figure.views[state.viewIndex] = window.MLWizAnalysisDocuments.fromSpec(view);
-    return clone(state.figure);
-  }
-
-  function normalizeSources(sources) {
-    return (sources || []).map((source) => (typeof source === "string" ? { path: source, label: "" } : { path: source.path, label: source.label || "" }));
-  }
-
-  /** Open a spec as it is: every parameter it sets counts as chosen by the user. */
-  function loadSpec(spec, { examples = false, savedId = null, touched = null, viewIndex = 0 } = {}) {
-    state.figure = spec.views ? clone(spec) : null;
+  function openDocument(document, { examples = false, savedId = null, touched = null, viewIndex = 0 } = {}) {
+    try { state.document = model.hydrate(document, state.registry); }
+    catch (error) { notice(error); return; }
     state.viewIndex = viewIndex;
-    if (state.figure) spec = window.MLWizAnalysisDocuments.toSpec(state.figure.views[viewIndex], state.figure);
-    else if (spec.plot || spec.table) spec = window.MLWizAnalysisDocuments.toSpec(spec);
-    const definition = routine(spec.routine);
-    if (!definition) {
-      notice(`Routine '${spec.routine}' is not registered in this dashboard (missing plugin?).`);
-      return;
-    }
     clearTimeout(state.renderTimer);
     state.renderToken += 1;
     el("cp-preview").replaceChildren();
     state.examplesMode = examples;
     state.savedId = savedId;
-    state.spec = {
-      routine: spec.routine,
-      name: spec.name || "",
-      notes: spec.notes || "",
-      sources: normalizeSources(spec.sources),
-      input: clone(spec.input),
-      params: { ...defaultsFor(definition), ...clone(spec.params || {}) },
-      style: { ...state.registry.style_defaults, ...(spec.style || {}) },
-    };
-    state.touched = new Set(touched || Object.keys(spec.params || {}));
+    const selected = document.views ? document.views[viewIndex] : document;
+    state.touched = new Set(touched || Object.keys(selected.options || {}));
     state.preferred = new Map();
     persist();
     renderForm();
-    refreshContext().then(() => {
-      reconcile();
-      scheduleRender(0);
-    });
+    refreshContext().then(() => { reconcile(); scheduleRender(0); });
   }
 
   function persist() {
-    if (!state.spec) return;
+    if (!state.view) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ spec: currentSpec(), examples: state.examplesMode, savedId: state.savedId, touched: [...state.touched] }));
+      localStorage.setItem(storageKey, JSON.stringify({ document: currentDocument(), examples: state.examplesMode, savedId: state.savedId, touched: [...state.touched] }));
     } catch (_error) {
       // Storage may be disabled; the editor still works for this session.
     }
@@ -187,29 +152,20 @@
   function restore() {
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey) || "null");
-      if (stored?.spec && (stored.spec.views || stored.spec.plot || stored.spec.table || routine(stored.spec.routine))) {
-        loadSpec(stored.spec, { examples: stored.examples, savedId: stored.savedId, touched: stored.touched });
+      if (stored?.document && (stored.document.views || stored.document.plot || stored.document.table || routine(viewName(stored.document)))) {
+        openDocument(stored.document, { examples: stored.examples, savedId: stored.savedId, touched: stored.touched });
         return true;
       }
     } catch (_error) {
-      // Fall back to a fresh spec below.
+      // Fall back to a new document below.
     }
     return false;
   }
 
-  function freshSpec() {
-    state.figure = null;
-    const sources = currentExperimentSources();
-    const first = state.registry.routines.find((item) => item.name === "trajectory") || state.registry.routines.find((item) => item.kind !== "evaluator");
-    state.examplesMode = false;
-    state.spec = { routine: first.name, name: "", sources, params: defaultsFor(first), style: { ...state.registry.style_defaults } };
-    state.touched = new Set();
-    state.preferred = new Map();
-    renderForm();
-    refreshContext().then(() => {
-      reconcile();
-      scheduleRender(0);
-    });
+  function newDocument() {
+    const first = state.registry.routines.find((item) => item.name === "trajectory") ||
+      state.registry.routines.find((item) => item.kind !== "evaluator");
+    openDocument({[first.kind]: first.name, data: {experiments: currentExperimentSources()}});
     openPicker();
   }
 
@@ -291,24 +247,24 @@
    * the experiments do not contain. Returns the user-visible changes.
    */
   function reconcile({ quiet = false } = {}) {
-    const definition = routine(state.spec?.routine);
+    const definition = routine(viewName(state.view));
     if (!definition || !contextReady()) return [];
     const changes = [];
     let restored = false;
     for (const field of definition.params) {
       const preferred = state.preferred.get(field.name);
       if (preferred !== undefined && valueValid(field, preferred)) {
-        state.spec.params[field.name] = clone(preferred);
+        state.view.options[field.name] = clone(preferred);
         state.touched.add(field.name);
         state.preferred.delete(field.name);
         restored = true;
         continue;
       }
-      const current = state.spec.params[field.name];
+      const current = state.view.options[field.name];
       if (!state.touched.has(field.name)) {
         const derived = derivedValue(field);
         if (derived !== undefined && valueValid(field, derived) && !same(derived, current)) {
-          state.spec.params[field.name] = derived;
+          state.view.options[field.name] = derived;
           continue;
         }
       }
@@ -325,7 +281,7 @@
         }
       }
       if (!same(replacement, current)) {
-        state.spec.params[field.name] = replacement;
+        state.view.options[field.name] = replacement;
         if (state.touched.has(field.name)) {
           changes.push(`${field.label}: ${display(current)} → ${display(replacement)}`);
           // Restored automatically if later experiments contain it again.
@@ -342,7 +298,7 @@
     persist();
     renderFields(definition);
     renderHelp(definition);
-    updateSpecPreview();
+    updateDocumentPreview();
     return changes;
   }
 
@@ -353,13 +309,13 @@
   }
 
   async function refreshContext() {
-    if (!state.spec) return;
-    const paths = state.spec.sources.map((source) => source.path).filter(Boolean);
-    const scope = state.spec.params.scope || "final_runs";
-    const key = JSON.stringify([state.examplesMode, scope, state.spec.sources, state.spec.input]);
+    if (!state.view) return;
+    const paths = state.view.data.experiments.map((source) => source.path).filter(Boolean);
+    const scope = state.view.options.scope || "final_runs";
+    const key = JSON.stringify([state.examplesMode, scope, state.view.data.experiments, state.view.data]);
     if (key === state.contextKey) return;
     state.contextKey = key;
-    if (!paths.length && !state.spec.input) {
+    if (!paths.length && !hasStored(state.view.data)) {
       state.context = emptyContext;
       renderContextInfo();
       return;
@@ -368,8 +324,8 @@
     paths.forEach((path) => query.append("source", path));
     if (state.examplesMode) query.set("examples", "1");
     try {
-      const payload = state.spec.input
-        ? await post("/api/analysis/input-context", { input: state.spec.input, sources: state.spec.sources, scope, examples: state.examplesMode })
+      const payload = hasStored(state.view.data)
+        ? await post("/api/analysis/input-context", { data: state.view.data, scope, examples: state.examplesMode })
         : await api(`/api/analysis/context?${query}`);
       if (key === state.contextKey) state.context = payload;
     } catch (error) {
@@ -420,36 +376,35 @@
     if (state.figure && next.kind !== "plot") { notice("Choose a plot for this figure panel. Open tables separately."); return; }
     clearTimeout(state.renderTimer);
     state.renderToken += 1;
-    const previous = routine(state.spec?.routine);
+    const previous = routine(viewName(state.view));
     const params = defaultsFor(next);
     const touched = new Set();
     const kept = [];
     if (template) {
-      for (const [key, value] of Object.entries(template.params || {})) {
+      for (const [key, value] of Object.entries(template.options || {})) {
         if (key in params && !["x_values", "series"].includes(key)) {
           params[key] = clone(value);
           touched.add(key);
         }
       }
-    } else if (previous && state.spec) {
+    } else if (previous && state.view) {
       for (const field of next.params) {
         const old = previous.params.find((item) => item.name === field.name);
         if (!old || !state.touched.has(field.name) || old.type !== field.type) continue;
         if (old.section === "axes" && field.name !== "legend") continue;
-        params[field.name] = clone(state.spec.params[field.name]);
+        params[field.name] = clone(state.view.options[field.name]);
         touched.add(field.name);
         kept.push(field.label);
       }
     }
-    const sources = state.spec?.input || state.spec?.sources?.some((source) => source.path) ? state.spec.sources : currentExperimentSources();
-    state.spec = {
-      routine: name,
+    const data = clone(template?.data || state.view?.data || {experiments: currentExperimentSources()});
+    state.view = {
+      [next.kind]: name,
       name: template?.name || "",
-      notes: template?.notes || state.spec?.notes || "",
-      sources,
-      input: clone(template ? template.input : state.spec?.input),
-      params,
-      style: { ...(state.spec?.style || state.registry.style_defaults), ...(template?.style || {}) },
+      description: template?.description || state.view?.description || "",
+      data,
+      options: params,
+      style: { ...(state.view?.style || state.registry.style_defaults), ...(template?.style || {}) },
     };
     state.touched = touched;
     state.preferred = new Map();
@@ -466,19 +421,19 @@
   function applyTemplate(item) {
     closePicker();
     if (item.saved) {
-      loadSpec(item.spec, { savedId: item.id });
+      openDocument(item.document, { savedId: item.id });
       showSection("editor");
       return;
     }
     const hasExperiments = state.experiments.length > 0;
-    if (!hasExperiments || item.spec.input || item.spec.views) {
-      loadSpec(item.spec, { examples: true });
+    if (!hasExperiments || hasStored(item.document.data) || item.document.views) {
+      openDocument(item.document, { examples: true });
     } else {
       if (state.examplesMode) {
         state.examplesMode = false;
-        state.spec = state.spec ? { ...state.spec, sources: currentExperimentSources() } : null;
+        state.view = state.view ? { ...state.view, sources: currentExperimentSources() } : null;
       }
-      switchRoutine(item.routine, { template: item.spec });
+      switchRoutine(item.routine, { template: item.document });
     }
     showSection("editor");
   }
@@ -500,8 +455,8 @@
       loadSaved();
       reconnectBulkRender();
     }
-    if (section === "editor" && !state.spec) {
-      if (!restore()) freshSpec();
+    if (section === "editor" && !state.view) {
+      if (!restore()) newDocument();
     }
   }
 
@@ -523,7 +478,7 @@
         category: definition.category,
         tier: definition.tier,
         name: definition.title,
-        spec: { kind: definition.kind, routine: definition.name, params: {} },
+        document: { [definition.kind]: definition.name },
         bare: true,
         definition,
       });
@@ -628,7 +583,7 @@
     preview.innerHTML = '<span class="cp-spinner"></span>';
     el("cp-example-dialog").showModal();
     try {
-      const result = await post("/api/analysis/render", { spec: example.spec, examples: true, format: "svg" });
+      const result = await post("/api/analysis/render", { document: example.document, examples: true, format: "svg" });
       showResult(result, preview);
     } catch (error) {
       preview.textContent = errorText(error);
@@ -664,12 +619,12 @@
         id: record.id,
         saved: true,
         preview: record.preview,
-        routine: record.spec.routine || record.spec.plot || record.spec.table || "figure",
-        kind: record.spec.kind || (record.spec.table ? "table" : "plot"),
-        title: record.spec.views ? "Combined figure" : (routine(record.spec.routine || record.spec.plot || record.spec.table)?.title || "Saved view"),
-        name: record.spec.name || record.id,
-        description: (record.spec.sources || []).map((source) => source.label || source.path).join(", "),
-        spec: record.spec,
+        routine: viewName(record.document) || record.document.plot || record.document.table || "figure",
+        kind: viewKind(record.document) || (record.document.table ? "table" : "plot"),
+        title: record.document.views ? "Combined figure" : (routine(viewName(record.document) || record.document.plot || record.document.table)?.title || "Saved view"),
+        name: record.document.name || record.id,
+        description: (record.document.data?.experiments || []).map((source) => source.label || source.path).join(", "),
+        document: record.document,
       })).filter(matches);
       const grid = make("div", "cp-gallery");
       for (const item of items) grid.append(card(item, { onClick: applyTemplate }));
@@ -678,15 +633,15 @@
     }
     note.textContent = state.pickerTier === "special"
       ? "Routines from project plugins and command-line evaluators. They may need artifacts beyond the standard MLWiz results."
-      : state.examplesMode || !state.spec?.sources?.length
+      : state.examplesMode || !state.view?.data.experiments?.length
         ? "Templates are shown on synthetic data."
-        : `Faded templates need something the selected experiments (${state.spec.sources.map((s) => s.label || s.path).join(", ")}) do not contain.`;
+        : `Faded templates need something the selected experiments (${state.view.data.experiments.map((s) => s.label || s.path).join(", ")}) do not contain.`;
     const items = templateItems().filter((item) => item.tier === state.pickerTier && matches(item));
     for (const [category, group] of groupedByCategory(items)) {
       body.append(make("h3", "cp-category", category));
       const grid = make("div", "cp-gallery");
       for (const item of group) {
-        grid.append(card(item, { onClick: applyTemplate, unmet: requirements[item.routine] || [], current: item.routine === state.spec?.routine }));
+        grid.append(card(item, { onClick: applyTemplate, unmet: requirements[item.routine] || [], current: item.routine === viewName(state.view) }));
       }
       body.append(grid);
     }
@@ -720,30 +675,26 @@
     return [{ path, label }];
   }
 
-  function useOnCurrent(spec) {
+  function useOnCurrent(document) {
     if (!state.experiments.length) {
       notice("No experiment found under the dashboard root.");
       return;
     }
-    if (spec.views) {
-      const document = clone(spec);
+    if (document.views) {
+      const document = clone(document);
       const experiments = currentExperimentSources();
       document.data = { experiments };
       for (const view of document.views) view.data = { experiments };
-      loadSpec(document);
+      openDocument(document);
       showSection("editor");
       notice("Every panel now uses the current experiment. Check quantities and grouping before saving.", "info");
       return;
     }
     state.examplesMode = false;
-    if (state.spec) {
-      state.spec.sources = currentExperimentSources();
-      delete state.spec.input;
-    }
-    const nativeSpec = clone(spec);
-    delete nativeSpec.input;
-    switchRoutine(spec.routine, { template: nativeSpec });
-    if (spec.input) notice("Select your stored input in Data input. Synthetic input references were cleared.", "info");
+    const nativeView = clone(document);
+    nativeView.data = {experiments: currentExperimentSources()};
+    switchRoutine(viewName(nativeView), {template: nativeView});
+    if (hasStored(document.data)) notice("Select your stored measurements in Data.", "info");
     showSection("editor");
   }
 
@@ -752,13 +703,13 @@
   // ------------------------------------------------------------------ //
 
   function renderForm() {
-    const definition = routine(state.spec.routine);
+    const definition = routine(viewName(state.view));
     renderFigureControls();
     el("cp-routine-title").textContent = definition.title;
     el("cp-routine-meta").textContent = [definition.kind, definition.category, definition.tier === "special" ? `special · ${definition.origin}` : ""].filter(Boolean).join(" · ");
     el("cp-routine-description").textContent = definition.description;
-    el("cp-name").value = state.spec.name;
-    if (el("cp-description")) el("cp-description").value = state.spec.notes || "";
+    el("cp-name").value = state.view.name;
+    if (el("cp-description")) el("cp-description").value = state.view.description || "";
     el("cp-example-banner").hidden = !state.examplesMode;
     renderHelp(definition);
     renderInputs();
@@ -766,14 +717,14 @@
     renderFields(definition);
     renderStyle();
     renderDownloads(definition.kind);
-    updateSpecPreview();
+    updateDocumentPreview();
   }
 
   function renderFigureControls() {
     const container = el("cp-figure-controls");
     if (!container) return;
     container.replaceChildren();
-    const reopen = (document, index) => loadSpec(document, {
+    const reopen = (document, index) => openDocument(document, {
       examples: state.examplesMode, savedId: state.savedId, viewIndex: index,
     });
     if (state.figure) {
@@ -787,7 +738,7 @@
       state.figure.views.forEach((view, index) => choose.append(new Option(
         "Panel " + (index + 1) + ": " + (view.name || view.plot), String(index))));
       choose.value = String(state.viewIndex);
-      choose.addEventListener("change", () => reopen(currentSpec(), Number(choose.value)));
+      choose.addEventListener("change", () => reopen(currentDocument(), Number(choose.value)));
       const columns = document.createElement("input");
       columns.type = "number"; columns.min = 1; columns.max = state.figure.views.length;
       columns.value = state.figure.columns || 2;
@@ -800,7 +751,7 @@
       const remove = make("button", "", "Remove panel");
       remove.type = "button"; remove.disabled = state.figure.views.length < 2;
       remove.addEventListener("click", () => {
-        const document = currentSpec();
+        const document = currentDocument();
         document.views.splice(state.viewIndex, 1);
         reopen(document, Math.min(state.viewIndex, document.views.length - 1));
       });
@@ -809,14 +760,14 @@
     }
     const add = make("button", "", state.figure ? "Duplicate panel" : "Add a second panel");
     add.type = "button";
-    add.disabled = routine(state.spec.routine)?.kind !== "plot";
+    add.disabled = routine(viewName(state.view))?.kind !== "plot";
     add.addEventListener("click", () => {
-      const current = currentSpec();
+      const current = currentDocument();
       const document = state.figure ? current : {
         name: current.name || "Combined figure", columns: 2,
-        views: [window.MLWizAnalysisDocuments.fromSpec(current)],
+        views: [current],
       };
-      document.views.push(window.MLWizAnalysisDocuments.fromSpec(currentViewSpec()));
+      document.views.push(currentView());
       reopen(document, document.views.length - 1);
     });
     container.append(add);
@@ -840,77 +791,57 @@
 
   async function renderInputs() {
     const target = el("cp-input-controls");
-    if (!target) return;
-    const activeSpec = state.spec;
-    const examples = state.examplesMode;
+    const active = state.view, examples = state.examplesMode;
     try {
       const result = await api("/api/analysis/inputs" + (examples ? "?examples=1" : ""));
-      if (state.spec !== activeSpec || examples !== state.examplesMode) return;
+      if (state.view !== active || examples !== state.examplesMode) return;
       target.replaceChildren();
       const label = make("label");
-      label.append(make("span", "", "Input"));
+      label.append(make("span", "", "Data"));
       const select = document.createElement("select");
       select.append(new Option("Experiment results", ""));
-      const entries = [];
-      for (const item of result.inputs || []) {
-        if (!entries.some((other) => same(other.input, item.input))) entries.push(item);
-      }
-      const match = entries.findIndex((item) => item.input.kind === activeSpec.input?.kind
-        && item.input.name === activeSpec.input?.name
-        && same(item.input.params || {}, activeSpec.input?.params || {}));
-      entries.forEach((item, index) => select.append(new Option(item.input.kind + ": " + item.input.name, String(index))));
-      if (activeSpec.input && match < 0) select.append(new Option(activeSpec.input.name + " (unavailable)", "missing"));
-      select.value = activeSpec.input ? (match < 0 ? "missing" : String(match)) : "";
+      const entries = (result.inputs || []).filter((item,index,all) =>
+        all.findIndex((other) => same(other.data,item.data)) === index);
+      const selected = entries.findIndex((item) =>
+        item.data.artifact === active.data.artifact && item.data.evaluation === active.data.evaluation &&
+        same(item.data.parameters || {},active.data.parameters || {}));
+      entries.forEach((item,index) => select.append(new Option(
+        item.data.artifact ? "Artifact: " + item.data.artifact : "Evaluator output: " + item.data.evaluation, String(index))));
+      if (hasStored(active.data) && selected < 0) select.append(new Option("Stored data unavailable","missing"));
+      select.value = hasStored(active.data) ? (selected < 0 ? "missing" : String(selected)) : "";
       select.addEventListener("change", () => {
         if (select.value === "missing") return;
-        activeSpec.input = select.value === "" ? undefined : clone(entries[Number(select.value)].input);
-        if (activeSpec.input?.kind === "artifact") activeSpec.sources = [];
-        else if (!activeSpec.sources.length) {
-          const selectedInput = entries[Number(select.value)];
-          const experiments = experimentList();
-          const sourceName = (selectedInput?.source || "").split("/").pop();
-          const experiment = experiments.find((item) => item.path.split("/").pop() === sourceName) || experiments[0];
-          activeSpec.sources = examples
-            ? (experiment ? [{ path: experiment.path, label: experiment.label }] : [])
-            : currentExperimentSources();
-          if (selectedInput?.input.kind === "evaluation" && experiment) {
-            activeSpec.sources = [{ path: experiment.path, label: experiment.label }];
-          }
+        const entry = entries[Number(select.value)];
+        active.data = select.value === "" ? {experiments: currentExperimentSources()} : clone(entry.data);
+        active.data.experiments ||= [];
+        if (active.data.evaluation) {
+          const experiment = experimentList().find((item) => item.path.split("/").pop() === entry.source?.split("/").pop());
+          active.data.experiments = experiment ? [{path:experiment.path,label:experiment.label}] : currentExperimentSources();
         }
         state.contextKey = "";
-        renderInputs();
-        renderSources();
-        changed("data", { context: true });
+        renderInputs(); renderSources(); changed("data",{context:true});
       });
-      label.append(select);
-      target.append(label);
-      const entry = entries[match];
+      label.append(select); target.append(label);
+      const entry = entries[selected];
       if (entry && Object.keys(entry.schema.coordinates || {}).length) {
         const coordinate = make("label");
-        coordinate.append(make("span", "", "Sweep coordinate"));
-        const x = document.createElement("select");
-        for (const [name, meta] of Object.entries(entry.schema.coordinates)) x.append(new Option(meta.label || name, name));
-        x.value = activeSpec.input.x || Object.keys(entry.schema.coordinates)[0];
-        x.addEventListener("change", () => {
-          activeSpec.input.x = x.value;
-          changed("data", { context: true });
-        });
-        coordinate.append(x);
-        target.append(coordinate);
+        coordinate.append(make("span","","Sweep coordinate"));
+        const control = document.createElement("select");
+        for (const [name,meta] of Object.entries(entry.schema.coordinates)) control.append(new Option(meta.label || name,name));
+        control.value = active.data.coordinate || Object.keys(entry.schema.coordinates)[0];
+        control.addEventListener("change",() => {active.data.coordinate=control.value; changed("data",{context:true});});
+        coordinate.append(control); target.append(coordinate);
       }
-      if (entry) target.append(make("p", "cp-help", entry.schema.kind === "summary"
-        ? "Stored means and uncertainty are preserved. Choose rows that identify each summary."
-        : "Stored observations use the ordinary plotting routines. No evaluator is executed."));
-    } catch (error) {
-      if (state.spec === activeSpec) notice(error);
-    }
+      if (entry) target.append(make("p","cp-help",entry.schema.kind === "summary" ?
+        "Stored means and uncertainty are preserved." : "Stored observations use standard views. Opening a view never runs an evaluator."));
+    } catch (error) { if (state.view === active) notice(error); }
   }
 
   function renderSources() {
     const container = el("cp-sources");
     container.replaceChildren();
     const experiments = experimentList();
-    state.spec.sources.forEach((source, index) => {
+    state.view.data.experiments.forEach((source, index) => {
       const row = make("div", "cp-source-row");
       const select = document.createElement("select");
       for (const experiment of experiments) select.append(new Option(experiment.path, experiment.path));
@@ -933,13 +864,13 @@
       label.addEventListener("change", () => {
         source.label = label.value;
         changed("data");
-        renderFields(routine(state.spec.routine));
+        renderFields(routine(viewName(state.view)));
       });
       const remove = make("button", "cp-icon", "×");
       remove.type = "button";
       remove.title = "Remove experiment";
       remove.addEventListener("click", () => {
-        state.spec.sources.splice(index, 1);
+        state.view.data.experiments.splice(index, 1);
         renderSources();
         changed("data", { context: true });
       });
@@ -949,7 +880,7 @@
   }
 
   function sourceLabels() {
-    return state.spec.sources.map((source) => source.label || (source.path || "").split("/").pop());
+    return state.view.data.experiments.map((source) => source.label || (source.path || "").split("/").pop());
   }
 
   function renderFields(definition) {
@@ -959,7 +890,7 @@
     for (const entry of definition.layout || []) {
       const fields = definition.params.filter((field) => (field.section || "data") === entry.section);
       if (!fields.length) continue;
-      const customized = fields.some((field) => !same(state.spec.params[field.name], field.default));
+      const customized = fields.some((field) => !same(state.view.options[field.name], field.default));
       const group = entry.collapsed ? make("details", "cp-group") : make("fieldset", "cp-group");
       group.dataset.section = entry.section;
       if (entry.collapsed) {
@@ -989,7 +920,7 @@
   }
 
   function setParam(field, value) {
-    state.spec.params[field.name] = value;
+    state.view.options[field.name] = value;
     state.touched.add(field.name);
     state.preferred.delete(field.name);
     changed(field.stage, { context: field.name === "scope" });
@@ -1042,7 +973,7 @@
       let next = select.value;
       if (next === "__custom__") {
         next = window.prompt("Quantity id or wildcard pattern (e.g. width:width_*):", value || "") ?? value;
-        renderFields(routine(state.spec.routine));
+        renderFields(routine(viewName(state.view)));
       }
       if (field.type === "int") next = Number(next);
       setParam(field, next);
@@ -1051,7 +982,7 @@
   }
 
   function fieldControl(field) {
-    const value = state.spec.params[field.name];
+    const value = state.view.options[field.name];
     if (field.type === "bool") {
       const input = document.createElement("input");
       input.type = "checkbox";
@@ -1192,7 +1123,7 @@
       remove.addEventListener("click", () => {
         values.splice(index, 1);
         write();
-        renderFields(routine(state.spec.routine));
+        renderFields(routine(viewName(state.view)));
       });
       row.append(sense, select, remove);
       wrapper.append(row);
@@ -1205,7 +1136,7 @@
       const direction = /loss|error|param|time|elapsed|width|depth|flops/.test(lowered) ? "min" : "max";
       values.push(`${direction}:${add.value}`);
       write();
-      renderFields(routine(state.spec.routine));
+      renderFields(routine(viewName(state.view)));
     });
     wrapper.append(add);
     return wrapper;
@@ -1231,7 +1162,7 @@
         const next = { ...mapping };
         delete next[name];
         write(next);
-        renderFields(routine(state.spec.routine));
+        renderFields(routine(viewName(state.view)));
       });
       row.append(select, remove);
       wrapper.append(row);
@@ -1243,7 +1174,7 @@
       const item = hyperparameters.find((h) => h.name === add.value);
       if (!item) return;
       write({ ...mapping, [item.name]: item.values[0] });
-      renderFields(routine(state.spec.routine));
+      renderFields(routine(viewName(state.view)));
     });
     wrapper.append(add);
     return wrapper;
@@ -1276,7 +1207,7 @@
   function renderStyle() {
     const container = el("cp-fields-style");
     container.replaceChildren();
-    const style = state.spec.style;
+    const style = state.view.style;
     const fields = [
       { name: "bundle", label: "venue", choices: state.registry.bundles },
       { name: "palette", label: "palette", choices: state.registry.palettes },
@@ -1339,15 +1270,15 @@
     }
   }
 
-  function updateSpecPreview() {
-    el("cp-spec-json").textContent = JSON.stringify(window.MLWizAnalysisDocuments.fromSpec(currentSpec()), null, 2);
+  function updateDocumentPreview() {
+    el("cp-spec-json").textContent = JSON.stringify(currentDocument(), null, 2);
   }
 
   function changed(stage, { context = false } = {}) {
     state.renderToken += 1;
     el("cp-preview").classList.remove("cp-busy");
     persist();
-    updateSpecPreview();
+    updateDocumentPreview();
     if (context) {
       refreshContext().then(() => {
         reconcile();
@@ -1387,11 +1318,11 @@
   }
 
   async function renderPreview(force = false) {
-    if (!state.spec) return;
+    if (!state.view) return;
     const token = ++state.renderToken;
-    const spec = currentSpec();
+    const document = currentDocument();
     const status = el("cp-status");
-    if (!spec.views && !spec.sources?.length && !spec.input) {
+    if (!document.views && !document.data.experiments?.length && !hasStored(document.data)) {
       status.textContent = "Add an experiment to render.";
       return;
     }
@@ -1399,7 +1330,7 @@
     el("cp-preview").classList.add("cp-busy");
     try {
       let { job } = await post("/api/analysis/jobs/start", {
-        mode: "editor", spec, examples: state.examplesMode, reuse: !force,
+        mode: "editor", document: document, examples: state.examplesMode, reuse: !force,
       });
       while (jobRunning(job)) {
         if (token !== state.renderToken) return;
@@ -1427,7 +1358,7 @@
       const response = await fetch("/api/analysis/download", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ spec: currentSpec(), examples: state.examplesMode, format }),
+        body: JSON.stringify({ document: currentDocument(), examples: state.examplesMode, format }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
@@ -1447,99 +1378,16 @@
   }
 
   // ------------------------------------------------------------------ //
-  // Saved specs
+  // Saved items
   // ------------------------------------------------------------------ //
 
-  async function cancelRenderAll() {
-    if (!state.bulkRender) return;
-    el("cp-cancel-render-all").disabled = true;
-    try {
-      await post("/api/analysis/jobs/cancel", { id: state.bulkRender.id });
-      el("cp-bulk-status").textContent = "Cancelling… waiting for the current render to finish.";
-    } catch (error) {
-      el("cp-cancel-render-all").disabled = false;
-      notice(error);
-    }
-  }
-
-  async function watchBulkRender(job) {
-    state.bulkRender = job;
-    const cancel = el("cp-cancel-render-all");
-    const progress = el("cp-bulk-progress");
-    updateBulkButtons();
-    el("cp-bulk-progress-wrap").hidden = false;
-    try {
-      for (;;) {
-        state.bulkRender = job;
-        progress.max = Math.max(job.total, 1);
-        progress.value = job.completed;
-        cancel.hidden = !jobRunning(job);
-        cancel.disabled = job.status === "cancelling";
-        const errors = el("cp-bulk-errors");
-        errors.hidden = !job.errors.length;
-        errors.replaceChildren(...job.errors.map((e) => make("li", "", `${e.name}: ${e.message}`)));
-        el("cp-bulk-status").textContent = job.status === "cancelling"
-          ? "Cancelling… waiting for the current render to finish."
-          : jobRunning(job)
-            ? `Rendering ${Math.min(job.completed + 1, job.total)} of ${job.total}: ${job.current}`
-            : `${job.status === "cancelled" ? "Cancelled" : "Finished"}: ${job.completed} of ${job.total} processed · ${job.succeeded} rendered · ${job.errors.length} failed`;
-        if (job.last_preview) {
-          const preview = job.last_preview;
-          for (const record of state.saved) {
-            if (same(record.spec, preview.spec)) record.preview = preview;
-          }
-          renderSaved();
-        }
-        if (!jobRunning(job)) break;
-        await waitForRender();
-        ({ job } = await api(`/api/analysis/jobs?id=${encodeURIComponent(job.id)}`));
-      }
-      await loadSaved();
-    } catch (error) {
-      el("cp-bulk-status").textContent = `Render progress disconnected: ${errorText(error)}. Reopen Saved to reconnect.`;
-    } finally {
-      state.bulkRender = null;
-      cancel.hidden = true;
-      updateBulkButtons();
-    }
-  }
-
-  function updateBulkButtons() {
-    el("cp-render-all").disabled = !!state.bulkRender || !state.saved.length;
-    el("cp-render-missing").disabled = !!state.bulkRender || !state.saved.some(
-      (record) => (record.spec.kind || "plot") === "plot" && !record.preview
-    );
-  }
-
-  async function renderAllSaved(missingOnly = false) {
-    if (state.bulkRender) return;
-    state.bulkRender = { id: null };
-    updateBulkButtons();
-    el("cp-bulk-status").textContent = "Starting saved renders…";
-    try {
-      const { job } = await post("/api/analysis/jobs/start", { mode: "bulk", missing_only: missingOnly });
-      await watchBulkRender(job);
-    } catch (error) {
-      state.bulkRender = null;
-      updateBulkButtons();
-      el("cp-bulk-status").textContent = `Render all failed: ${errorText(error)}`;
-    }
-  }
-
-  async function reconnectBulkRender() {
-    if (state.bulkRender) return;
-    try {
-      const { job } = await api("/api/analysis/jobs?mode=bulk");
-      if (job && !state.bulkRender) await watchBulkRender(job);
-    } catch (error) {
-      notice(error);
-    }
-  }
+  const {cancelRenderAll, watchBulkRender, updateBulkButtons, renderAllSaved, reconnectBulkRender} =
+    window.MLWizAnalysisJobs.create({state, el, post, api, make, same, notice, errorText, renderSaved, loadSaved});
 
   async function loadSaved() {
     try {
-      const payload = await api("/api/analysis/specs");
-      state.saved = payload.specs;
+      const payload = await api("/api/analysis/items");
+      state.saved = payload.items;
       el("cp-saved-count").textContent = String(state.saved.length);
       renderSaved();
     } catch (error) {
@@ -1561,36 +1409,36 @@
       if (record.preview) {
         const image = document.createElement("img");
         image.src = record.preview.image;
-        image.alt = `Preview of ${record.spec.name || record.id}`;
+        image.alt = `Preview of ${record.document.name || record.id}`;
         image.loading = "lazy";
         preview.title = `Last rendered ${new Date(record.preview.rendered * 1000).toLocaleString()}`;
         preview.append(image);
       } else {
-        preview.append(make("span", "", (record.spec.kind === "table" || record.spec.table) ? "Table" : "Not rendered yet"));
+        preview.append(make("span", "", (viewKind(record.document) === "table" || record.document.table) ? "Table" : "Not rendered yet"));
       }
       const info = document.createElement("div");
-      const sources = (record.spec.sources || []).map((source) => source.label || source.path).join(", ");
+      const sources = (record.document.data?.experiments || []).map((source) => source.label || source.path).join(", ");
       info.append(
-        make("strong", "", record.spec.name || record.id),
-        make("small", "", `${record.spec.views ? "Figure" : record.spec.kind || (record.spec.table ? "table" : "plot")} · ${record.spec.routine || record.spec.plot || record.spec.table || (record.spec.views.length + " panels")} · ${sources} · updated ${new Date(record.updated * 1000).toLocaleString()}`),
+        make("strong", "", record.document.name || record.id),
+        make("small", "", `${record.document.views ? "Figure" : viewKind(record.document) || (record.document.table ? "table" : "plot")} · ${viewName(record.document) || record.document.plot || record.document.table || (record.document.views.length + " panels")} · ${sources} · updated ${new Date(record.updated * 1000).toLocaleString()}`),
       );
       const open = make("button", "", "Open");
       open.type = "button";
       open.addEventListener("click", () => {
-        loadSpec(record.spec, { savedId: record.id });
+        openDocument(record.document, { savedId: record.id });
         showSection("editor");
       });
       const duplicate = make("button", "", "Duplicate");
       duplicate.type = "button";
       duplicate.addEventListener("click", () => {
-        loadSpec({ ...record.spec, name: `${record.spec.name || record.id} (copy)` });
+        openDocument({ ...record.document, name: `${record.document.name || record.id} (copy)` });
         showSection("editor");
       });
       const remove = make("button", "cp-danger", "Delete");
       remove.type = "button";
       remove.addEventListener("click", async () => {
-        if (!confirm(`Delete '${record.spec.name || record.id}' from the workspace?`)) return;
-        await post("/api/analysis/specs/delete", { id: record.id });
+        if (!confirm(`Delete '${record.document.name || record.id}' from the workspace?`)) return;
+        await post("/api/analysis/items/delete", { id: record.id });
         if (state.savedId === record.id) state.savedId = null;
         loadSaved();
       });
@@ -1605,7 +1453,7 @@
       return;
     }
     try {
-      const record = await post("/api/analysis/specs", { spec: currentSpec(), id: asNew ? null : state.savedId });
+      const record = await post("/api/analysis/items", { document: currentDocument(), id: asNew ? null : state.savedId });
       state.savedId = record.id;
       persist();
       el("cp-status").textContent = `Saved as ${record.id}`;
@@ -1632,17 +1480,17 @@
     }
     el("cp-picker-search").addEventListener("input", renderPicker);
     el("cp-name").addEventListener("change", () => {
-      state.spec.name = el("cp-name").value;
+      state.view.name = el("cp-name").value;
       changed("draw");
     });
     el("cp-description").addEventListener("change", () => {
-      state.spec.notes = el("cp-description").value;
+      state.view.description = el("cp-description").value;
       changed("draw");
     });
     el("cp-add-source").addEventListener("click", () => {
-      const used = new Set(state.spec.sources.map((source) => source.path));
+      const used = new Set(state.view.data.experiments.map((source) => source.path));
       const next = experimentList().find((experiment) => !used.has(experiment.path)) || experimentList()[0];
-      state.spec.sources.push({ path: next?.path || "", label: next?.label || "" });
+      state.view.data.experiments.push({ path: next?.path || "", label: next?.label || "" });
       renderSources();
       changed("data", { context: true });
     });
@@ -1652,16 +1500,16 @@
     el("cp-cancel-render-all").addEventListener("click", cancelRenderAll);
     el("cp-save").addEventListener("click", () => save(false));
     el("cp-save-new").addEventListener("click", () => save(true));
-    el("cp-copy-spec").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(window.MLWizAnalysisDocuments.fromSpec(currentSpec()), null, 2)));
-    el("cp-use-current").addEventListener("click", () => useOnCurrent(currentSpec()));
+    el("cp-copy-spec").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(currentDocument(), null, 2)));
+    el("cp-use-current").addEventListener("click", () => useOnCurrent(currentDocument()));
     el("cp-example-open").addEventListener("click", () => {
       el("cp-example-dialog").close();
-      loadSpec(state.pendingExample.spec, { examples: true });
+      openDocument(state.pendingExample.document, { examples: true });
       showSection("editor");
     });
     el("cp-example-current").addEventListener("click", () => {
       el("cp-example-dialog").close();
-      useOnCurrent(state.pendingExample.spec);
+      useOnCurrent(state.pendingExample.document);
     });
     el("cp-form").addEventListener("submit", (event) => event.preventDefault());
   }
@@ -1679,16 +1527,16 @@
         api("/api/analysis/experiments"),
         api("/api/analysis/examples"),
         api("/api/analysis/experiments?examples=1"),
-        api("/api/analysis/specs"),
+        api("/api/analysis/items"),
       ]);
       state.registry = registry;
       state.experiments = experiments.experiments;
       state.examples = examples.examples;
       state.exampleExperiments = exampleExperiments.experiments.map((item) => {
-        const source = state.examples.flatMap((example) => example.spec.sources || []).find((s) => s.path === item.path);
+        const source = state.examples.flatMap((example) => example.document.data?.experiments || []).find((s) => s.path === item.path);
         return { ...item, label: source?.label || item.label };
       });
-      state.saved = saved.specs;
+      state.saved = saved.items;
       el("cp-saved-count").textContent = String(state.saved.length);
       el("cp-workspace").textContent = `Workspace · ${registry.workspace}`;
       if (!registry.plotting_available) {

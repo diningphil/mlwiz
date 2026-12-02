@@ -1,17 +1,15 @@
 {
-  "routine": "scatter",
-  "sources": [],
-  "input": {
-    "kind": "artifact",
-    "name": "demo.compression",
-    "x": "fraction"
-  },
-  "params": {
+  "plot": "scatter",
+  "options": {
     "x_quantity": "result:test_parameters",
     "y_quantity": "result:test_accuracy",
     "color_by": [
       "source",
       "method"
     ]
+  },
+  "data": {
+    "artifact": "demo.compression",
+    "coordinate": "fraction"
   }
 }

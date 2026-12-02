@@ -1,34 +1,48 @@
-/* Authoring documents are independent of editor widgets and render jobs. */
+/* Native document operations. Editor state, saved items and HTTP use this shape. */
 (() => {
-  const copy = (value) => JSON.parse(JSON.stringify(value));
-  function toSpec(view, shared = {}) {
-    const data = view.data || shared.data || {};
-    const kind = view.table ? "table" : "plot";
-    const spec = {kind, routine: view[kind], name: view.name || "", notes: view.description || "",
-      sources: copy(data.experiments || []), params: copy(view.options || {}),
-      style: {...(shared.style || {}), ...(view.style || {})}};
-    const stored = data.artifact ? "artifact" : data.evaluation ? "evaluation" : null;
-    if (stored) {
-      spec.input = {kind: stored, name: data[stored]};
-      for (const [from, to] of [["parameters", "params"], ["coordinate", "x"], ["where", "where"]])
-        if (data[from] !== undefined) spec.input[to] = copy(data[from]);
-    }
-    return spec;
+  const copy = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  const name = (view) => view?.plot || view?.table;
+  const kind = (view) => view?.table ? "table" : "plot";
+  const stored = (data) => Boolean(data?.artifact || data?.evaluation);
+  function hydrate(document, registry) {
+    const output = copy(document);
+    const expand = (view, shared = {}) => {
+      const definition = registry.routines.find((item) => item.name === name(view));
+      if (!definition) throw new Error("Unregistered view: " + name(view));
+      const defaults = Object.fromEntries(definition.params.map((field) => [field.name, copy(field.default)]));
+      view.name ||= "";
+      view.description ||= "";
+      view.data = copy(view.data || shared.data || {});
+      view.data.experiments = (view.data.experiments || []).map((item) =>
+        typeof item === "string" ? {path: item, label: ""} : {path: item.path, label: item.label || ""});
+      view.options = {...defaults, ...(view.options || {})};
+      view.style = {...registry.style_defaults, ...(shared.style || {}), ...(view.style || {})};
+    };
+    if (output.views) output.views.forEach((view) => expand(view, output));
+    else expand(output);
+    return output;
   }
-  function fromSpec(spec) {
-    if (spec.views || spec.plot || spec.table) return copy(spec);
-    const view = {[spec.kind || "plot"]: spec.routine};
-    for (const [from, to] of [["name", "name"], ["notes", "description"], ["params", "options"], ["style", "style"]])
-      if (spec[from] && (typeof spec[from] !== "object" || Object.keys(spec[from]).length)) view[to] = copy(spec[from]);
-    const data = {};
-    if (spec.sources?.length) data.experiments = copy(spec.sources);
-    if (spec.input) {
-      data[spec.input.kind] = spec.input.name;
-      for (const [from, to] of [["params", "parameters"], ["x", "coordinate"], ["where", "where"]])
-        if (spec.input[from] !== undefined) data[to] = copy(spec.input[from]);
-    }
-    if (Object.keys(data).length) view.data = data;
-    return view;
+  function compact(document, registry, inherited = {}) {
+    const output = copy(document);
+    const clean = (view, shared = {}) => {
+      const definition = registry.routines.find((item) => item.name === name(view));
+      const defaults = Object.fromEntries((definition?.params || []).map((field) => [field.name, field.default]));
+      const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+      view.options = Object.fromEntries(Object.entries(view.options || {}).filter(([key,value]) => !same(value,defaults[key])));
+      view.style = Object.fromEntries(Object.entries(view.style || {}).filter(([key,value]) =>
+        !same(value,shared.style?.[key] ?? registry.style_defaults?.[key])));
+      if (view.data?.experiments) view.data.experiments = view.data.experiments.filter((source) => source.path);
+      if (shared.data) {
+        const normalize = (data) => ({...copy(data),experiments:(data.experiments || []).map((item) =>
+          typeof item === "string" ? {path:item,label:""} : {path:item.path,label:item.label || ""})});
+        if (same(normalize(view.data || {}),normalize(shared.data))) delete view.data;
+      }
+      for (const key of ["options","style"]) if (!Object.keys(view[key]).length) delete view[key];
+      for (const key of ["name","description"]) if (!view[key]) delete view[key];
+    };
+    if (output.views) output.views.forEach((view) => clean(view,output));
+    else clean(output,inherited);
+    return output;
   }
-  window.MLWizAnalysisDocuments = {toSpec, fromSpec};
+  window.MLWizAnalysisDocuments = {copy, name, kind, stored, hydrate, compact};
 })();

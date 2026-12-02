@@ -29,9 +29,14 @@ def test_every_example_renders(routine, example_root):
 
 def test_axis_limits_are_applied(example_root):
     payload = {
-        "routine": "trajectory",
-        "sources": ["fixed_mlp"],
-        "params": {"quantities": ["scores:validation_main_score"], "ymin": 40, "ymax": 95, "xmax": 30},
+        "plot": "trajectory",
+        "data": {"experiments": ["fixed_mlp"]},
+        "options": {
+            "quantities": ["scores:validation_main_score"],
+            "ymin": 40,
+            "ymax": 95,
+            "xmax": 30,
+        },
     }
     result = render.render_plot(payload, root=example_root)
     ax = result.figure.axes[0]
@@ -40,20 +45,41 @@ def test_axis_limits_are_applied(example_root):
 
 
 def test_hyperparameter_filter_and_config_selection(example_root):
-    base = {"routine": "endpoint_distribution", "sources": ["fixed_mlp"], "params": {"scope": "model_selection", "quantity": "scores:validation_main_score"}}
+    base = {
+        "plot": "endpoint_distribution",
+        "data": {"experiments": ["fixed_mlp"]},
+        "options": {
+            "scope": "model_selection",
+            "quantity": "scores:validation_main_score",
+        },
+    }
     everything = render.render_plot(base, root=example_root).data
-    filtered = render.render_plot({**base, "params": {**base["params"], "where": {"hidden_units": 16}}}, root=example_root).data
-    chosen = render.render_plot({**base, "params": {**base["params"], "configs": [1, 2]}}, root=example_root).data
+    filtered = render.render_plot(
+        {**base, "options": {**base["options"], "where": {"hidden_units": 16}}},
+        root=example_root,
+    ).data
+    chosen = render.render_plot(
+        {**base, "options": {**base["options"], "configs": [1, 2]}}, root=example_root
+    ).data
     assert len(filtered) == len(everything) // 2
     assert set(chosen["config"]) == {1, 2}
 
 
 def test_summary_pivots_split_labels(example_root):
     payload = {
-        "kind": "table",
-        "routine": "summary",
-        "sources": [{"path": "fixed_mlp", "label": "Task / Fixed"}, {"path": "adaptive_mlp", "label": "Task / Adaptive"}],
-        "params": {"quantities": ["result:test_main_score"], "label_split": " / ", "spread_format": "()", "highlight": {"result:test_main_score": "max"}},
+        "table": "summary",
+        "data": {
+            "experiments": [
+                {"path": "fixed_mlp", "label": "Task / Fixed"},
+                {"path": "adaptive_mlp", "label": "Task / Adaptive"},
+            ]
+        },
+        "options": {
+            "quantities": ["result:test_main_score"],
+            "label_split": " / ",
+            "spread_format": "()",
+            "highlight": {"result:test_main_score": "max"},
+        },
     }
     table = render.render_table(payload, root=example_root).table
     assert list(table.columns) == ["", "Fixed", "Adaptive"]
@@ -70,8 +96,10 @@ def test_latex_table_escapes_and_bolds():
 
 
 def test_exported_script_re_renders(example_root, tmp_path, monkeypatch):
-    payload = {"routine": "scatter", "sources": ["fixed_mlp"]}
-    script = render.python_script(payload, root=example_root)
+    payload = {"plot": "scatter", "data": {"experiments": ["fixed_mlp"]}}
+    from mlwiz.analysis import documents
+
+    script = documents.python_script(payload, root=example_root)
     monkeypatch.chdir(tmp_path)
     exec(compile(script, "exported.py", "exec"), {"__name__": "__main__"})
     assert (tmp_path / "scatter.pdf").stat().st_size > 0
@@ -93,7 +121,9 @@ def test_missing_evaluation_explains_cli_command(example_root, workspace_home):
     with pytest.raises(LookupError, match="mlwiz-plot evaluate demo"):
         ctx.evaluation("demo", {"split": "test"}, source)
     key = render.evaluation_key("demo", {"split": "test"}, source)
-    workspace.write_evaluation("demo", key, pd.DataFrame({"value": [1.0]}), {"evaluator": "demo"})
+    workspace.write_evaluation(
+        "demo", key, pd.DataFrame({"value": [1.0]}), {"evaluator": "demo"}
+    )
     assert ctx.evaluation("demo", {"split": "test"}, source)["value"].tolist() == [1.0]
 
 
@@ -101,14 +131,14 @@ def test_colorblind_default_applies_to_automatic_lines_scatter_and_images():
     import numpy as np
     import matplotlib
     from matplotlib.colors import to_hex
-    from mlwiz.analysis import spec
+    from mlwiz.analysis import documents as spec
 
     original_cycle = matplotlib.rcParams["axes.prop_cycle"]
     assert spec.STYLE_DEFAULTS["palette"] == "okabe_ito"
     colors = render.palette_colors("okabe_ito")
     figure, ax = render.new_figure(render.Context([]))
-    first, = ax.plot([0, 1], [0, 1])
-    second, = ax.plot([0, 1], [1, 0])
+    (first,) = ax.plot([0, 1], [0, 1])
+    (second,) = ax.plot([0, 1], [1, 0])
     assert [first.get_color(), second.get_color()] == colors[:2]
     assert first.get_linestyle() != second.get_linestyle()
     points = ax.scatter([0], [1])
@@ -120,14 +150,16 @@ def test_colorblind_default_applies_to_automatic_lines_scatter_and_images():
     assert matplotlib.rcParams["axes.prop_cycle"] == original_cycle
 
 
-@pytest.mark.parametrize("palette", ["okabe_ito", "paultol_muted", "paultol_bright", "paultol_high_contrast"])
+@pytest.mark.parametrize(
+    "palette", ["okabe_ito", "paultol_muted", "paultol_bright", "paultol_high_contrast"]
+)
 def test_selected_palette_matches_helpers_and_automatic_axes(palette):
     ctx = render.Context([], style={"palette": palette, "bundle": "plain"})
     colors = render.palette_colors(palette)
     figure, ax = render.new_figure(ctx)
     assert ax.plot([0, 1])[0].get_color() == colors[0]
     styles = render.series_styles(len(colors) + 1, ctx.style)
-    assert [style["color"] for style in styles[:len(colors)]] == colors
+    assert [style["color"] for style in styles[: len(colors)]] == colors
     first = (styles[0]["marker"], styles[0]["linestyle"])
     repeated = (styles[len(colors)]["marker"], styles[len(colors)]["linestyle"])
     assert first != repeated
@@ -135,10 +167,13 @@ def test_selected_palette_matches_helpers_and_automatic_axes(palette):
 
 def test_okabe_ito_does_not_depend_on_tueplots(monkeypatch):
     import builtins
+
     original_import = builtins.__import__
+
     def without_tueplots(name, *args, **kwargs):
         if name.startswith("tueplots"):
             raise ImportError("tueplots not installed")
         return original_import(name, *args, **kwargs)
+
     monkeypatch.setattr(builtins, "__import__", without_tueplots)
     assert render.palette_colors("okabe_ito")[:3] == ["#0072B2", "#E69F00", "#009E73"]

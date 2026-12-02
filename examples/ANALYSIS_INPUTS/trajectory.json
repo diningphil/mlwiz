@@ -1,12 +1,6 @@
 {
-  "routine": "trajectory",
-  "sources": [],
-  "input": {
-    "kind": "artifact",
-    "name": "demo.compression",
-    "x": "fraction"
-  },
-  "params": {
+  "plot": "trajectory",
+  "options": {
     "quantities": [
       "result:test_accuracy"
     ],
@@ -17,5 +11,9 @@
     "unit": "step",
     "spread": "sample_std",
     "xlabel": "Retained width fraction"
+  },
+  "data": {
+    "artifact": "demo.compression",
+    "coordinate": "fraction"
   }
 }

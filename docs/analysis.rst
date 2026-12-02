@@ -19,13 +19,13 @@ Every routine ships an example that runs on a small synthetic result tree::
     mlwiz-plot examples /tmp/mlwiz_examples          # build the synthetic tree
     mlwiz-plot list -v                               # routines and parameters
     mlwiz-plot schema trajectory                     # parameters of one routine
-    mlwiz-plot render spec.json --root RESULTS -o figure.pdf --data figure.csv
-    mlwiz-table spec.json --root RESULTS --format latex --caption "Main results"
+    mlwiz-plot render view.yaml --root RESULTS -o figure.pdf --data figure.csv
+    mlwiz-table view.yaml --root RESULTS --format latex --caption "Main results"
 
 In the dashboard, open **Custom plots** and click **Choose plot**. The
 picker shows every template rendered on the synthetic experiments, grouped by
 category: **Standard** holds the MLWiz routines, **Special** holds plugin
-routines and checkpoint evaluators, **My plots** your saved specs. Cards whose
+routines and checkpoint evaluators, **My plots** your saved items. Cards whose
 requirements the selected experiments do not meet say why. Axis limits,
 scales, labels and the legend are re-rendered without re-reading results; data
 parameters (quantities, scope, grouping) re-extract and are cached.
@@ -160,23 +160,36 @@ Result files are only read. Pickled run results are loaded with a restricted
 unpickler that accepts containers, numbers and tensors and refuses anything
 else; checkpoints are loaded with ``torch.load(weights_only=True)``.
 
-Specs
------
+Analysis documents
+------------------
 
-A spec is a JSON document that names a routine and its parameters; it never
-contains code:
+A document describes a plot, a table, or a figure containing several plot views.
+The dashboard, saved items, renderer and CLI use this same structure. A data
+selection names experiment results, imported measurements or cached evaluator
+output. A view chooses a registered definition and its options. A figure adds
+layout and shared defaults.
 
-.. code-block:: json
+.. code-block:: yaml
 
-    {
-      "version": 1,
-      "kind": "plot",
-      "routine": "trajectory",
-      "name": "Width over training",
-      "sources": [{"path": "adaptive_mlp", "label": "Adaptive MLP"}],
-      "params": {"quantities": ["width:total_width"], "ymin": 0},
-      "style": {"bundle": "neurips2024", "palette": "paultol_muted", "width": "half"}
-    }
+    plot: trajectory
+    name: Width over training
+    description: Mean learned width and uncertainty across trained models.
+    data:
+      experiments:
+        - path: adaptive_mlp
+          label: Adaptive MLP
+    options:
+      quantities: [width:total_width]
+      ymin: 0
+    style:
+      bundle: neurips2024
+      width: half
+
+YAML and JSON are equivalent authoring choices; neither contains executable
+code. Parsing creates native Data, View and Figure objects. It does not
+translate to another configuration language. Routine options become the
+registered parameter dataclass, shared defaults are resolved once, and the same
+objects reach data preparation and drawing.
 
 Sources are experiment folders relative to the results root; paths outside the
 root are rejected, as are unknown routines, unknown parameters and values
@@ -186,7 +199,7 @@ Paul Tol palettes. The selected palette also controls Matplotlib's automatic axe
 colour cycle, so project routines using ordinary ``ax.plot`` or ``ax.scatter``
 inherit the same colours. Line styles and the built-in routines' markers provide
 additional distinctions beyond colour; continuous images default to Cividis.
-An explicit palette in a saved spec is retained. Re-render existing previews to
+An explicit palette in a saved document is retained. Re-render existing previews to
 apply renderer changes.
 
 The Okabe–Ito colours follow Color Universal Design
@@ -195,9 +208,9 @@ The Okabe–Ito colours follow Color Universal Design
 Workspaces
 ----------
 
-Saved specs, evaluator outputs and caches live in a workspace tied to the
+Saved items, evaluator outputs and caches live in a workspace tied to the
 results root, by default ``~/.cache/mlwiz/workspaces/<hash of the root>/``.
-Reopening the dashboard on the same folder shows the same saved specs. Override
+Reopening the dashboard on the same folder shows the same saved items. Override
 the location with ``--workspace`` or the ``MLWIZ_WORKSPACE_HOME`` environment
 variable. A workspace can never be placed inside the results root.
 
@@ -254,7 +267,7 @@ The harness avoids this by making every output go through one registry:
   which values are valid. The dashboard shows them to people; ``mlwiz-plot
   docs`` and ``mlwiz-plot schema`` show them to agents, which then do not need
   to guess metric names or reverse-engineer result folders.
-- **Results stay read-only.** Routines only read results; saved specs and
+- **Results stay read-only.** Routines only read results; saved items and
   evaluator outputs go to the workspace, so no session can corrupt an
   experiment.
 
@@ -275,7 +288,7 @@ Project routines live in a plugin module that is imported with
 ``--plugins``::
 
     mlwiz-dashboard --logdir RESULTS --plugins myproject.analysis
-    mlwiz-plot render spec.json --root RESULTS --plugins myproject.analysis
+    mlwiz-plot render view.yaml --root RESULTS --plugins myproject.analysis
 
 A routine is a parameter dataclass, a ``data`` function that returns a
 DataFrame (cached on the data-stage parameters) and a draw function:
@@ -307,9 +320,9 @@ To build one:
    that renders on the synthetic experiments (``mlwiz-plot examples``). Extend
    your test data if the synthetic experiments lack what the routine needs.
 7. Check it: ``mlwiz-plot docs --plugins myproject.analysis`` for the help
-   text, ``mlwiz-plot render`` on a spec, and a test like
+   text, ``mlwiz-plot render`` on a document, and a test like
    ``tests/analysis/test_render.py::test_documented_plugin_registers_and_renders``.
-8. Save the specs of reported figures next to the manuscript, together with
+8. Save the documents of reported figures next to the manuscript, together with
    the ``--data`` CSV.
 
 Guidelines:
@@ -356,7 +369,7 @@ line, where the user decides to execute it::
 It writes a CSV and its metadata to the workspace. Plot routines read the
 stored output with :meth:`mlwiz.analysis.render.Context.evaluation`; when it is
 missing, the dashboard shows the exact command to run. The dashboard therefore
-never imports model code or loads full pickles, so a spec received from a
+never imports model code or loads full pickles, so a document received from a
 browser cannot execute arbitrary code.
 
 Loading models and data
@@ -526,11 +539,11 @@ Emit one selected source's rows per invocation, preserving run and fold
 identifiers from ``run.keys()``.
 
 The dashboard Data input selector lists artifacts and schema-backed evaluator
-outputs. Its coordinate selector chooses a trajectory's sweep axis. Saved specs,
+outputs. Its coordinate selector chooses a trajectory's sweep axis. Saved items,
 editor persistence and downloaded JSON preserve the input reference; downloaded
 Python scripts retain the workspace location. CLI render, table and script
 commands accept ``--workspace``. Move workspace data with specs when sharing a
-reproduction; a spec contains a reference, not the data itself.
+reproduction; a document contains a reference, not the data itself.
 
 Reimporting invalidates the in-memory data cache through its content hash.
 Saved image previews represent the last explicit render.
@@ -595,12 +608,23 @@ includes figure_view, a one-based panel index, to identify each panel's rows.
 Figure composition currently accepts plot views; tables remain separate saved
 items. Plugins support composition by creating their canvas with new_figure(ctx).
 
-Refactoring status
-------------------
+Code structure
+--------------
 
-The readable document and vector composition path are implemented. The broader
-refactoring remains in progress: data providers still need an explicit access
-boundary, render jobs and editor behavior need smaller modules, overlapping
-standard definitions need consolidation into flexible views and presets, and
-the SOAP plugin must be migrated and checked numerically and visually against
-the paper. A successful example render does not establish SOAP paper parity.
+documents.py owns the native model, validation, shared defaults and document
+identity. render.py prepares data and draws a view; figures.py supplies panel
+canvases to those same view routines. inputs.py adapts stored measurement tables
+at the data boundary; filesystem extractors read only actual experiments.
+workspace.py stores named items and rendered previews.
+
+jobs.py owns server-side execution, reuse, cancellation and retention.
+analysis_api.py handles dashboard requests. In the browser,
+analysis_documents.js hydrates and compacts the same native structure,
+analysis_jobs.js watches saved render queues, and custom_plots.js binds
+the editor and picker. The active panel is a reference into the editor document,
+so panel changes do not require copying between two configuration models.
+
+This redesign deliberately removes the former version/kind/routine/sources/params
+execution-spec format. Saved items contain a document. Existing recipe files
+must use plot/table/data/options; there is no compatibility translation in the
+renderer or editor.
