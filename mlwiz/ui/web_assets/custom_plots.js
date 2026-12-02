@@ -18,6 +18,7 @@
     exampleExperiments: [],
     examples: [],
     saved: [],
+    savedGroups: { plot: true, table: true },
     section: "examples",
     document: null,
     get view() { return this.document?.views ? this.document.views[this.viewIndex] : this.document; },
@@ -1357,56 +1358,97 @@
     }
   }
 
+  function savedSearchText(document) {
+    const data = document.data || {};
+    const options = document.options || {};
+    return [
+      document.name, document.description, document.plot, document.table,
+      data.artifact, data.evaluation,
+      ...(data.experiments || []).map(source => typeof source === "string" ? source : [source.label, source.path].join(" ")),
+      options.x_quantity, options.y_quantity, ...(options.quantities || []),
+      ...(document.views || []).map(savedSearchText),
+    ].filter(Boolean).join(" ").toLocaleLowerCase();
+  }
+
   function renderSaved() {
     updateBulkButtons();
     const list = el("cp-saved-list");
+    const query = el("cp-saved-search").value.trim().toLocaleLowerCase();
+    const terms = query.split(/\s+/).filter(Boolean);
+    const matches = state.saved.filter(record => {
+      const text = record.id.toLocaleLowerCase() + " " + savedSearchText(record.document);
+      return terms.every(term => text.includes(term));
+    });
+    el("cp-saved-results").textContent = query
+      ? `${matches.length} of ${state.saved.length} saved items match`
+      : `${state.saved.length} saved item${state.saved.length === 1 ? "" : "s"}`;
     list.replaceChildren();
     if (!state.saved.length) {
       list.append(make("p", "cp-empty", "Nothing saved yet. Render something in the editor and press Save."));
       return;
     }
-    for (const record of state.saved) {
-      const row = make("div", "cp-saved-row");
-      const preview = make("div", "cp-saved-preview");
-      if (record.preview) {
-        const image = document.createElement("img");
-        image.src = record.preview.image;
-        image.alt = `Preview of ${record.document.name || record.id}`;
-        image.loading = "lazy";
-        preview.title = `Last rendered ${new Date(record.preview.rendered * 1000).toLocaleString()}`;
-        preview.append(image);
-      } else {
-        preview.append(make("span", "", (viewKind(record.document) === "table" || record.document.table) ? "Table" : "Not rendered yet"));
-      }
-      const info = document.createElement("div");
-      const sources = (record.document.data?.experiments || []).map((source) => source.label || source.path).join(", ");
-      info.append(
-        make("strong", "", record.document.name || record.id),
-        make("small", "", `${record.document.views ? "Figure" : viewKind(record.document) || (record.document.table ? "table" : "plot")} · ${viewName(record.document) || record.document.plot || record.document.table || (record.document.views.length + " panels")} · ${sources} · updated ${new Date(record.updated * 1000).toLocaleString()}`),
-      );
-      const open = make("button", "", "Open");
-      open.type = "button";
-      open.addEventListener("click", () => {
-        openDocument(record.document, { savedId: record.id });
-        showSection("editor");
+    const groupKind = record => record.document.views ? "plot" : viewKind(record.document);
+    for (const [kind, title] of [["plot", "Plots"], ["table", "Tables"]]) {
+      const total = state.saved.filter(record => groupKind(record) === kind).length;
+      if (!total) continue;
+      const records = matches.filter(record => groupKind(record) === kind);
+      const group = make("details", "cp-saved-group");
+      group.open = query ? records.length > 0 : state.savedGroups[kind];
+      group.addEventListener("toggle", () => {
+        // Ignore queued events from groups replaced during a preview refresh.
+        if (!query && Array.from(list.children).includes(group)) state.savedGroups[kind] = group.open;
       });
-      const duplicate = make("button", "", "Duplicate");
-      duplicate.type = "button";
-      duplicate.addEventListener("click", () => {
-        openDocument({ ...record.document, name: `${record.document.name || record.id} (copy)` });
-        showSection("editor");
-      });
-      const remove = make("button", "cp-danger", "Delete");
-      remove.type = "button";
-      remove.addEventListener("click", async () => {
-        if (!confirm(`Delete '${record.document.name || record.id}' from the workspace?`)) return;
-        await post("/api/analysis/items/delete", { id: record.id });
-        if (state.savedId === record.id) state.savedId = null;
-        loadSaved();
-      });
-      row.append(preview, info, open, duplicate, remove);
-      list.append(row);
+      group.append(make("summary", "", `${title} (${query ? records.length + " of " : ""}${total})`));
+      const rows = make("div", "cp-saved-group-items");
+      for (const record of records) rows.append(savedRow(record));
+      if (!records.length) rows.append(make("p", "cp-empty", "No matching " + title.toLowerCase() + "."));
+      group.append(rows);
+      list.append(group);
     }
+    if (!matches.length) list.append(make("p", "cp-empty", "No saved items match your search."));
+  }
+
+  function savedRow(record) {
+    const row = make("div", "cp-saved-row");
+    const preview = make("div", "cp-saved-preview");
+    if (record.preview) {
+      const image = document.createElement("img");
+      image.src = record.preview.image;
+      image.alt = `Preview of ${record.document.name || record.id}`;
+      image.loading = "lazy";
+      preview.title = `Last rendered ${new Date(record.preview.rendered * 1000).toLocaleString()}`;
+      preview.append(image);
+    } else {
+      preview.append(make("span", "", (viewKind(record.document) === "table" || record.document.table) ? "Table" : "Not rendered yet"));
+    }
+    const info = document.createElement("div");
+    const sources = (record.document.data?.experiments || []).map((source) => source.label || source.path || source).join(", ");
+    info.append(
+      make("strong", "", record.document.name || record.id),
+      make("small", "", `${record.document.views ? "Figure" : viewKind(record.document) || (record.document.table ? "table" : "plot")} · ${viewName(record.document) || record.document.plot || record.document.table || (record.document.views.length + " panels")} · ${sources} · updated ${new Date(record.updated * 1000).toLocaleString()}`),
+    );
+    const open = make("button", "", "Open");
+    open.type = "button";
+    open.addEventListener("click", () => {
+      openDocument(record.document, { savedId: record.id });
+      showSection("editor");
+    });
+    const duplicate = make("button", "", "Duplicate");
+    duplicate.type = "button";
+    duplicate.addEventListener("click", () => {
+      openDocument({ ...record.document, name: `${record.document.name || record.id} (copy)` });
+      showSection("editor");
+    });
+    const remove = make("button", "cp-danger", "Delete");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (!confirm(`Delete '${record.document.name || record.id}' from the workspace?`)) return;
+      await post("/api/analysis/items/delete", { id: record.id });
+      if (state.savedId === record.id) state.savedId = null;
+      loadSaved();
+    });
+    row.append(preview, info, open, duplicate, remove);
+    return row;
   }
 
   async function save(asNew) {
@@ -1441,6 +1483,7 @@
       });
     }
     el("cp-picker-search").addEventListener("input", renderPicker);
+    el("cp-saved-search").addEventListener("input", renderSaved);
     el("cp-name").addEventListener("change", () => {
       state.view.name = el("cp-name").value;
       changed("draw");

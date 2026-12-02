@@ -650,3 +650,9 @@ They retain config in sampling_unit, explicit n and uncertainty metadata, and
 an explicitly declared is_winner grouping if selected configurations should be
 marked or used as references. These views never expand means into artificial
 training runs or average configuration summaries again.
+
+Saved plots and tables are searchable by name, description, plot type and data reference,
+including the panels of combined figures. The Saved panel groups plots (including
+figures) before tables in collapsible sections. Search opens matching sections;
+clearing it restores their previous collapse choices. Render all and Render missing
+previews still operate on the complete saved collection.

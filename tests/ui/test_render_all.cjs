@@ -19,17 +19,18 @@ class Element {
   get textContent() { return this._text + this.children.map((c) => c.textContent || "").join(""); }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this._text = ""; this.children = nodes; }
-  addEventListener() {}
+  addEventListener(name, callback) { this.listeners ||= {}; this.listeners[name] = callback; }
   removeAttribute(name) { delete this[name]; }
 }
 
 const assets = path.resolve(__dirname, "../../mlwiz/ui/web_assets");
 function harness(fetch) {
-  const ids = ["cp-render-all", "cp-render-missing", "cp-cancel-render-all", "cp-bulk-status",
+  const ids = ["cp-saved-search", "cp-saved-results", "cp-render-all", "cp-render-missing", "cp-cancel-render-all", "cp-bulk-status",
     "cp-bulk-progress", "cp-bulk-progress-wrap", "cp-bulk-errors", "cp-saved-list", "cp-saved-count", "cp-status", "cp-preview", "cp-warnings", "cp-notice", "cp-context-info"];
   const html = fs.readFileSync(path.join(assets, "index.html"), "utf8");
   for (const id of ids) assert.ok(html.includes('id="' + id + '"'), "Missing control " + id);
   const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
+  elements["cp-saved-search"].value = "";
   const context = {
     window: {}, fetch, Date, JSON, Set, Map, URLSearchParams, setTimeout: (fn) => setImmediate(fn),
     document: { getElementById: (id) => elements[id], createElement: (tag) => new Element(tag) },
@@ -40,7 +41,7 @@ function harness(fetch) {
   vm.runInContext(fs.readFileSync(path.join(assets, "analysis_grid.js"), "utf8"), context);
   const source = fs.readFileSync(path.join(assets, "custom_plots.js"), "utf8");
   vm.runInContext(source.replace("activate: initialize,",
-    "activate: initialize, renderAllSaved, cancelRenderAll, reconnectBulkRender, renderPreview, currentDocument, refreshContext,"), context);
+    "activate: initialize, renderAllSaved, cancelRenderAll, reconnectBulkRender, renderPreview, currentDocument, refreshContext, renderSaved,"), context);
   return { app: context.window.MLWizCustomPlots, elements };
 }
 const response = (body, ok = true) => ({ ok, status: ok ? 200 : 400, text: async () => JSON.stringify(body) });
@@ -210,4 +211,49 @@ test("editing a panel preserves an explicit override of shared figure style", ()
  assert.equal(saved.style.palette,"paultol_muted");
  assert.equal(saved.views[1].plot,"scatter");
  assert.equal(saved.views[0].description,"Description");
+});
+
+
+test("saved items group plots and figures before tables, with search across names and nested views", () => {
+ const {app,elements:e}=harness(async()=>response({}));
+ app.state.saved=[
+  {id:"table",updated:1,document:{table:"summary",name:"Results",description:"Frozen validation means"}},
+  {id:"figure",updated:1,document:{name:"Paper Figure 32",views:[{plot:"pareto_frontier",name:"Covertype",data:{artifact:"soap.paper.selection"}}]}},
+  {id:"plot",updated:1,document:{plot:"trajectory",name:"Learning curve"}},
+ ];
+ app.renderSaved();
+ const groups=e["cp-saved-list"].children;
+ assert.equal(groups[0].children[0].textContent,"Plots (2)");
+ assert.equal(groups[1].children[0].textContent,"Tables (1)");
+ assert.equal(groups[0].children[1].children.length,2);
+ e["cp-saved-search"].value="COVERTYPE pareto";
+ app.renderSaved();
+ assert.equal(e["cp-saved-list"].children[0].children[1].children.length,1);
+ assert.match(e["cp-saved-results"].textContent,/1 of 3/);
+ e["cp-saved-search"].value="frozen means";
+ app.renderSaved();
+ assert.equal(e["cp-saved-list"].children[1].open,true);
+ assert.match(e["cp-saved-list"].children[1].children[0].textContent,/Tables \(1 of 1\)/);
+ e["cp-saved-search"].value="no such item";
+ app.renderSaved();
+ assert.match(e["cp-saved-results"].textContent,/0 of 3/);
+ assert.equal(app.state.saved.length,3,"search must not change the saved queue");
+});
+
+test("saved group collapse survives refresh and searching temporarily reveals matches", () => {
+ const {app,elements:e}=harness(async()=>response({}));
+ app.state.saved=records(2);
+ app.renderSaved();
+ const old=e["cp-saved-list"].children[0];
+ old.open=false;old.listeners.toggle();
+ app.renderSaved();
+ assert.equal(e["cp-saved-list"].children[0].open,false);
+ old.open=true;old.listeners.toggle();
+ assert.equal(app.state.savedGroups.plot,false,"detached toggle events must not change state");
+ e["cp-saved-search"].value="Plot 1";
+ app.renderSaved();
+ assert.equal(e["cp-saved-list"].children[0].open,true);
+ e["cp-saved-search"].value="";
+ app.renderSaved();
+ assert.equal(e["cp-saved-list"].children[0].open,false);
 });

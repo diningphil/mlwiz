@@ -869,3 +869,11 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
 .cp-grid-card summary small { display: block; color: var(--muted); margin: 4px 0 0 18px; }
 .cp-grid-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 .cp-grid-presentation { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; margin-top: 8px; }
+
+.cp-saved-search { display: grid; gap: 6px; margin: 12px 0; }
+.cp-saved-search label { color: var(--ink); font-size: .625rem; font-weight: 700; }
+.cp-saved-search input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
+#cp-saved-results { color: var(--muted); font-size: .625rem; }
+.cp-saved-group { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.cp-saved-group > summary { padding: 12px; color: var(--ink); font-size: .6875rem; font-weight: 750; cursor: pointer; }
+.cp-saved-group-items { display: grid; gap: 8px; padding: 0 10px 10px; }
