@@ -1,0 +1,17 @@
+{
+  "routine": "scatter",
+  "sources": [],
+  "input": {
+    "kind": "artifact",
+    "name": "demo.compression",
+    "x": "fraction"
+  },
+  "params": {
+    "x_quantity": "result:test_parameters",
+    "y_quantity": "result:test_accuracy",
+    "color_by": [
+      "source",
+      "method"
+    ]
+  }
+}

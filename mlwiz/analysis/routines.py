@@ -15,7 +15,7 @@ Grouping names used by ``group_by`` style parameters: ``source``,
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 import numpy as np
@@ -78,6 +78,11 @@ def _needed_hp_columns(*groupings: Any) -> list[str]:
 def _attach_hyperparameters(frame: pd.DataFrame, ctx: Context, scope: str, columns: list[str]) -> pd.DataFrame:
     """Join only the requested ``hp.*`` columns (and ``is_winner``) onto run-keyed rows."""
     if frame.empty:
+        return frame
+    if ctx.input_schema:
+        for column in columns:
+            if column.startswith("hp.") and column not in frame and column[3:] in frame:
+                frame[column] = frame[column[3:]]
         return frame
     runs = extract.collect(extract.runs_table, ctx.sources, scope=scope)
     wanted = list(dict.fromkeys(columns + ["is_winner"]))
@@ -156,6 +161,8 @@ def _restrict(frame: pd.DataFrame, ctx: Context, params, columns: list[str]) -> 
     """Attach ``columns`` (``hp.*``) and apply the winner and hyperparameter filters."""
     where = _where_columns(params)
     winner = params.scope == extract.MODEL_SELECTION and params.winner_only
+    if winner and ctx.input_schema:
+        raise ValueError("Stored inputs do not infer winning configurations; select config IDs or input filters explicitly.")
     if not (columns or where or winner):
         return frame
     frame = _attach_hyperparameters(frame, ctx, params.scope, list(dict.fromkeys(columns + where)))
@@ -193,7 +200,8 @@ def trajectory_data(ctx: Context, p: TrajectoryParams) -> pd.DataFrame:
     )
     hp = _needed_hp_columns(p.group_by, p.panel_by)
     frame = _restrict(frame, ctx, p, hp)
-    by = extract.RUN_KEYS + ["quantity"] + hp
+    by = list(dict.fromkeys(extract.RUN_KEYS + ["quantity"] + hp + list(ctx.input_schema.get("groups", {}))
+                             + [c for c in ctx.input_schema.get("coordinates", {}) if c != ctx.input_x]))
     return aggregate.smooth(frame, p.smoothing, by=by)
 
 
@@ -289,7 +297,13 @@ def trajectory(frame: pd.DataFrame, p: TrajectoryParams, ctx: Context):
                 ax.fill_between(summary["x"], summary["lower"], summary["upper"], color=style["color"], alpha=0.2, linewidth=0)
         auto_title = "" if panel is None else (readable(panel) if panel_column == "quantity" else _group_text(panel_column, panel))
         ylabel = readable(p.quantities[0]) if panel_column != "quantity" and len(p.quantities) == 1 else ""
-        apply_axes(ax, p, xlabel=p.unit, ylabel=ylabel, title=auto_title)
+        coordinate = ctx.input_schema.get("coordinates", {}).get(ctx.input_x, {})
+        xlabel = coordinate.get("label", ctx.input_x) if ctx.input_x else p.unit
+        if coordinate.get("unit"):
+            xlabel += f" ({coordinate['unit']})"
+        if ctx.input_schema and len(p.quantities) == 1:
+            ylabel = ctx.quantity_label(p.quantities[0])
+        apply_axes(ax, p, xlabel=xlabel, ylabel=ylabel, title=auto_title)
     outer_labels(axes, min(p.columns, len(axes)) or 1)
     finish_legend(figure, axes, p)
     return figure
@@ -360,7 +374,7 @@ def endpoint_distribution(frame: pd.DataFrame, p: EndpointParams, ctx: Context):
     if p.kind == "histogram":
         for values, label, style in zip(samples, labels, styles):
             ax.hist(values, bins=p.bins, alpha=0.55, color=style["color"], label=label, histtype="stepfilled", edgecolor=style["color"])
-        apply_axes(ax, p, xlabel=readable(p.quantity), ylabel="runs")
+        apply_axes(ax, p, xlabel=ctx.quantity_label(p.quantity), ylabel="runs")
         finish_legend(figure, [ax], p)
         return figure
     if p.kind == "box" and samples:
@@ -388,9 +402,9 @@ def endpoint_distribution(frame: pd.DataFrame, p: EndpointParams, ctx: Context):
     tick = ax.set_yticks if p.horizontal else ax.set_xticks
     tick(positions, labels)
     if p.horizontal:
-        apply_axes(ax, p, xlabel=readable(p.quantity))
+        apply_axes(ax, p, xlabel=ctx.quantity_label(p.quantity))
     else:
-        apply_axes(ax, p, ylabel=readable(p.quantity))
+        apply_axes(ax, p, ylabel=ctx.quantity_label(p.quantity))
     return figure
 
 
@@ -452,7 +466,7 @@ def hyperparameter_data(ctx: Context, p: HyperparameterParams) -> pd.DataFrame:
 def metric_vs_hyperparameter(frame: pd.DataFrame, p: HyperparameterParams, ctx: Context):
     figure, ax = new_figure(ctx)
     _hyperparameter_lines(ax, frame, p, ctx)
-    apply_axes(ax, p, xlabel=readable("hp:" + p.hyperparameter), ylabel=readable(p.quantity))
+    apply_axes(ax, p, xlabel=readable("hp:" + p.hyperparameter), ylabel=ctx.quantity_label(p.quantity))
     finish_legend(figure, [ax], p)
     return figure
 
@@ -551,7 +565,7 @@ class ScalingParams(HyperparameterParams):
 def data_scaling(frame: pd.DataFrame, p: ScalingParams, ctx: Context):
     figure, ax = new_figure(ctx)
     _hyperparameter_lines(ax, frame, p, ctx, multiplier=p.multiplier, fit=p.fit)
-    apply_axes(ax, p, xlabel=readable("hp:" + p.hyperparameter), ylabel=readable(p.quantity))
+    apply_axes(ax, p, xlabel=readable("hp:" + p.hyperparameter), ylabel=ctx.quantity_label(p.quantity))
     amounts = sorted(pd.to_numeric(frame.get("x", pd.Series(dtype=float)), errors="coerce").dropna().unique() * p.multiplier)
     if p.xscale == "log" and 1 < len(amounts) <= 10:
         from matplotlib.ticker import NullFormatter
@@ -586,8 +600,8 @@ def scatter_data(ctx: Context, p: ScatterParams) -> pd.DataFrame:
     if frame.empty:
         return frame
     wide = (
-        frame.drop_duplicates(extract.RUN_KEYS + ["quantity"])
-        .set_index(extract.RUN_KEYS + ["quantity"])["value"]
+        frame.drop_duplicates(ctx.observation_keys + ["quantity"])
+        .set_index(ctx.observation_keys + ["quantity"])["value"]
         .unstack("quantity")
         .reset_index()
     )
@@ -603,7 +617,8 @@ def scatter_data(ctx: Context, p: ScatterParams) -> pd.DataFrame:
     wide = _restrict(wide, ctx, p, _needed_hp_columns(p.color_by))
     wide = wide.dropna(subset=["x", "y"])
     if p.level == "config":
-        keys = ["source", "outer_fold", "config"] + [c for c in aggregate.group_label_columns(p.color_by) if c not in ("source", "outer_fold", "config", "run")]
+        keys = ["source", "outer_fold", "config"] + list(ctx.input_schema.get("coordinates", {})) + list(ctx.input_schema.get("groups", {})) + [c for c in aggregate.group_label_columns(p.color_by) if c not in ("source", "outer_fold", "config", "run")]
+        keys = list(dict.fromkeys(keys))
         grouped = wide.groupby(keys, dropna=False)
         wide = grouped.agg(x=("x", "mean"), y=("y", "mean"), x_std=("x", lambda s: s.std(ddof=0)), y_std=("y", lambda s: s.std(ddof=0)), n=("y", "size")).reset_index()
     return wide
@@ -653,7 +668,7 @@ def scatter(frame: pd.DataFrame, p: ScatterParams, ctx: Context):
             _draw_front(ax, subset, p.pareto, style["color"])
     if p.pareto != "none" and not p.pareto_per_group and not frame.empty:
         _draw_front(ax, frame, p.pareto, "black", label="Pareto front")
-    apply_axes(ax, p, xlabel=readable(p.x_quantity), ylabel=readable(p.y_quantity))
+    apply_axes(ax, p, xlabel=ctx.quantity_label(p.x_quantity), ylabel=ctx.quantity_label(p.y_quantity))
     finish_legend(figure, [ax], p)
     return figure
 
@@ -1018,7 +1033,7 @@ def compare_experiments(frame: pd.DataFrame, p: CompareParams, ctx: Context):
             if p.show_runs and not stored:
                 ax.scatter(np.full(len(subset), position) + np.linspace(-0.15, 0.15, len(subset)), subset["value"], s=8, color="black", zorder=3)
         ax.set_xticks(range(1, len(labels) + 1), labels)
-        apply_axes(ax, p, ylabel=readable(p.quantity))
+        apply_axes(ax, p, ylabel=ctx.quantity_label(p.quantity))
         return figure
     data = frame.dropna(subset=["x"])
     series_names = list(dict.fromkeys(data["series"]))
@@ -1032,7 +1047,7 @@ def compare_experiments(frame: pd.DataFrame, p: CompareParams, ctx: Context):
         ax.errorbar(summary["x"], summary["mean"], yerr=summary["spread"], color=style["color"], marker=style["marker"], linestyle=style["linestyle"], capsize=2, label=name or None)
         if p.show_runs and not stored:
             ax.scatter(subset["x"], subset["value"], s=6, color=style["color"], alpha=0.35, linewidth=0)
-    apply_axes(ax, p, ylabel=readable(p.quantity))
+    apply_axes(ax, p, ylabel=ctx.quantity_label(p.quantity))
     finish_legend(figure, [ax], p)
     return figure
 
@@ -1113,7 +1128,7 @@ def heatmap(frame: pd.DataFrame, p: HeatmapParams, ctx: Context):
             if np.isfinite(value):
                 light = (value - low) / (high - low or 1) < 0.5
                 ax.text(column, row, f"{value:.{p.decimals}f}", ha="center", va="center", fontsize="small", color="white" if light else "black")
-    figure.colorbar(image, ax=ax, label=readable(p.quantity))
+    figure.colorbar(image, ax=ax, label=ctx.quantity_label(p.quantity))
     apply_axes(ax, p, xlabel=p.x_hyperparameter.rsplit(".", 1)[-1], ylabel=p.y_hyperparameter.rsplit(".", 1)[-1])
     return figure
 
@@ -1163,6 +1178,18 @@ class SummaryParams:
 
 def summary_data(ctx: Context, p: SummaryParams) -> pd.DataFrame:
     sources = ctx.require_sources()
+    if ctx.input_schema.get("kind") == "summary":
+        frame = pd.concat([source.frame for source in sources], ignore_index=True)
+        frame = frame[frame.scope.eq(p.scope) & frame.quantity.isin(p.quantities)].copy()
+        rows = aggregate.group_label_columns(p.rows_by)
+        if frame.duplicated(rows + ["quantity"]).any():
+            raise ValueError("Choose rows_by that identify each stored summary; summaries cannot be averaged again.")
+        if p.spread != "none" and not frame.spread_type.eq(p.spread).all():
+            raise ValueError("Requested spread differs from the stored summary's spread_type.")
+        frame["value"] = frame["mean"]
+        frame["stored_spread"] = frame["spread_value"] if p.spread != "none" else np.nan
+        return frame
+
     rows_by = aggregate.group_label_columns(p.rows_by)
     frames = []
     run_quantities = [q for q in p.quantities if not q.startswith("assessment:")]
@@ -1240,6 +1267,9 @@ def _pivot_summary(records: list[dict], means: dict, p: SummaryParams) -> pd.Dat
     ],
 )
 def summary(frame: pd.DataFrame, p: SummaryParams, ctx: Context):
+    if ctx.input_schema:
+        labels = {q: ctx.quantity_label(q) for q in p.quantities}
+        p = replace(p, column_labels={**labels, **p.column_labels})
     rows_by = aggregate.group_label_columns(p.rows_by)
     groups = _sorted_groups(frame, rows_by, _source_order(ctx)) if not frame.empty else []
     records, means = [], {}

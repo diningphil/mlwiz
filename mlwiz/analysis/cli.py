@@ -88,7 +88,7 @@ def _script(args) -> int:
     payload = _read_spec(args.spec)
     spec_module.parse(payload, root)
     plugins = [m for m in args.plugins.split(",") if m.strip()]
-    print(render.python_script(payload, root=root, plugins=plugins, fmt=args.format))
+    print(render.python_script(payload, root=root, plugins=plugins, fmt=args.format, workspace=_workspace(args, root).folder))
     return 0
 
 
@@ -101,11 +101,29 @@ def _evaluate(args) -> int:
     workspace = _workspace(args, root)
     ctx = render.Context(sources=[source], root=root, workspace=workspace)
     frame = routine.render(ctx, params)
+    output_schema = getattr(routine, "output_schema", None)
+    if args.schema:
+        output_schema = json.loads(Path(args.schema).read_text())
+    if output_schema is not None:
+        from mlwiz.analysis.inputs import validate
+        frame, output_schema = validate(frame, output_schema)
     values = registry.params_to_dict(params)
     key = render.evaluation_key(routine.name, values, source)
     written = workspace.write_evaluation(
-        routine.name, key, frame, {"evaluator": routine.name, "origin": routine.origin, "params": values, "source": str(source.path), "rows": len(frame)}
+        routine.name, key, frame, {"evaluator": routine.name, "origin": routine.origin, "params": values, "source": str(source.path), "rows": len(frame), **({"schema": output_schema} if output_schema else {})}
     )
+    print(written)
+    return 0
+
+
+def _import_input(args) -> int:
+    import hashlib
+    from mlwiz.analysis.inputs import import_frame, read_csv
+    root = Path(args.root).expanduser().resolve()
+    path = Path(args.csv)
+    schema = json.loads(Path(args.schema).read_text())
+    written = import_frame(_workspace(args, root), args.name, read_csv(path, schema), schema,
+                           {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
     print(written)
     return 0
 
@@ -151,6 +169,7 @@ def plot_main(argv: Optional[list[str]] = None) -> int:
     script = commands.add_parser("script", help="Print a Python script that re-renders a spec.")
     script.add_argument("spec")
     script.add_argument("--root", default=".")
+    script.add_argument("--workspace", help="Workspace holding the spec's stored inputs.")
     script.add_argument("--format", default="pdf", choices=["pdf", "png", "svg", "pgf"])
     _common(script)
     script.set_defaults(handler=_script)
@@ -162,8 +181,18 @@ def plot_main(argv: Optional[list[str]] = None) -> int:
     evaluate.add_argument("--label", default="", help="Source label (default: folder name).")
     evaluate.add_argument("--params", default="{}", help="Evaluator parameters as JSON.")
     evaluate.add_argument("--workspace", help="Workspace folder (default: per-root cache folder).")
+    evaluate.add_argument("--schema", help="Output schema JSON; overrides the evaluator's declaration.")
     _common(evaluate)
     evaluate.set_defaults(handler=_evaluate)
+
+    imported = commands.add_parser("import-input", help="Validate and import a CSV for existing plot/table routines.")
+    imported.add_argument("csv")
+    imported.add_argument("--name", required=True)
+    imported.add_argument("--schema", required=True)
+    imported.add_argument("--root", default=".")
+    imported.add_argument("--workspace")
+    _common(imported)
+    imported.set_defaults(handler=_import_input)
 
     example = commands.add_parser("examples", help="Write the synthetic example experiments.")
     example.add_argument("folder")

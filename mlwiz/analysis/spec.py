@@ -78,6 +78,7 @@ class Spec:
     style: dict[str, Any] = field(default_factory=dict)
     name: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+    input: dict[str, Any] = field(default_factory=dict)
 
     @property
     def definition(self) -> registry.Routine:
@@ -131,7 +132,7 @@ def parse(payload: dict[str, Any], root: Optional[Path] = None) -> Spec:
     """Validate a JSON spec and resolve its sources."""
     if not isinstance(payload, dict):
         raise ValueError("A spec must be a JSON object.")
-    allowed = {"version", "kind", "routine", "name", "sources", "params", "style", "notes"}
+    allowed = {"version", "kind", "routine", "name", "sources", "params", "style", "notes", "input"}
     unknown = sorted(set(payload) - allowed)
     if unknown:
         raise ValueError(f"Unknown spec field(s): {', '.join(unknown)}.")
@@ -167,9 +168,11 @@ def parse(payload: dict[str, Any], root: Optional[Path] = None) -> Spec:
     title = payload.get("name", "")
     if not isinstance(title, str):
         raise ValueError("'name' must be text.")
+    from mlwiz.analysis.inputs import descriptor
+    input_ref = descriptor(payload.get("input"))
     raw = copy.deepcopy(payload)
     raw.update({"version": SPEC_VERSION, "kind": kind, "style": style, "params": registry.params_to_dict(params)})
-    return Spec(kind, name, sources, params, style, title, raw)
+    return Spec(kind, name, sources, params, style, title, raw, input=input_ref)
 
 
 def data_key(spec: Spec) -> str:
@@ -179,6 +182,7 @@ def data_key(spec: Spec) -> str:
     material = {
         "routine": spec.routine,
         "kind": spec.kind,
+        "input": spec.input,
         "sources": [[s.label, str(s.path)] for s in spec.sources],
         "params": data_values,
     }

@@ -207,6 +207,7 @@ class Routine:
     help: dict[str, Any] = field(default_factory=dict)
     layout: list[dict[str, Any]] = field(default_factory=list)
     requires: dict[str, Any] = field(default_factory=dict)
+    output_schema: Optional[dict] = None
 
     @property
     def example(self) -> Optional[Callable[[], dict]]:
@@ -234,6 +235,7 @@ class Routine:
             "requires": self.requires,
             "params": schema(self.params),
             "has_example": self.templates is not None,
+            **({"output_schema": self.output_schema} if self.output_schema is not None else {}),
         }
 
 
@@ -428,6 +430,7 @@ def register_evaluator(
     description: str,
     category: str = "",
     help: Optional[dict] = None,
+    output_schema: Optional[dict] = None,
 ):
     """Register ``evaluate(ctx, params) -> DataFrame`` for checkpoint re-evaluation.
 
@@ -438,7 +441,9 @@ def register_evaluator(
     """
 
     def decorator(evaluate: Callable) -> Callable:
-        _register(_make(name, EVALUATOR, params, None, evaluate, title, description, None, None, category, SPECIAL, help, None, None))
+        routine = _make(name, EVALUATOR, params, None, evaluate, title, description, None, None, category, SPECIAL, help, None, None)
+        routine.output_schema = output_schema
+        _register(routine)
         return evaluate
 
     return decorator

@@ -310,3 +310,16 @@ def test_legacy_editor_preview_is_recovered_for_imported_recipe(server):
     assert preview["image"] == "data:image/png;base64,abc"
     assert preview["rendered"] == 123
     assert workspace._preview_path(recipe).is_file()
+
+def test_stored_input_http_catalog_context_and_examples(server):
+    base, _ = server
+    catalog = _get(f"{base}/api/analysis/inputs?examples=1")["inputs"]
+    assert len(catalog) == 3
+    assert _get(f"{base}/api/analysis/inputs")["inputs"] == []
+    examples = _get(f"{base}/api/analysis/examples")["examples"]
+    item = next(item for item in examples if item["id"] == "inputs:sweep")
+    context = _post(f"{base}/api/analysis/input-context", {**item["spec"], "examples": True})
+    assert "fraction" in context["input_schema"]["coordinates"]
+    result = _get(f"{base}/api/analysis/thumbnail?id=inputs:sweep")
+    assert result["rows"] == 64
+    assert result["image"].startswith("data:image/png;base64,")

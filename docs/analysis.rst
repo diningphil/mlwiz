@@ -426,3 +426,111 @@ of the stored output's key)::
 
 The synthetic experiments of ``mlwiz-plot examples`` contain checkpoints but
 no model class, so they only test reading checkpoint tensors.
+
+
+Stored inputs
+=============
+
+Existing routines can consume a versioned DataFrame contract from either an
+imported artifact or a cached evaluator result. Importing supplies data that
+already exist; evaluating explicitly computes new measurements, potentially
+loading checkpoints. Both write the workspace's CSV + JSON format. A dashboard
+render only reads it. It never runs an evaluator.
+
+Supported routines are ``trajectory``, ``scatter``, ``endpoint_distribution``,
+``metric_vs_hyperparameter``, ``data_scaling``, ``heatmap``, ``summary`` and ``model_size``.
+Grouping, aggregation, styles, axes and exports remain in the existing routines.
+Precomputed summaries are limited to ``summary`` and ``model_size`` tables.
+
+Observations
+------------
+
+A CSV row has ``source``, ``scope``, ``outer_fold``, ``run``, ``quantity`` and
+``value``, plus every declared coordinate, group and nuisance replicate column.
+For model-selection scope, supply ``config`` and ``inner_fold`` too.
+Final-run identifiers are positive integers; missing configuration and inner-fold
+identifiers are valid for final runs. Coordinates and groups must be nonmissing.
+Numeric values and numeric coordinates must be finite.
+
+The companion schema declares ``version: 1``, ``kind: observations``,
+``coordinates`` and ``groups`` (names mapped to metadata with ``type`` equal to
+``number`` or ``string``), and ``quantities`` (quantity IDs mapped to metadata).
+Metadata can include ``label``, ``unit``, ``split`` and ``direction``.
+Test quantities cannot appear in model-selection observations.
+
+Declare ``sampling_unit`` explicitly: the default is
+``["source", "outer_fold", "run"]``. It must retain source and outer fold.
+Declare nuisance measurements such as pruning seeds in ``replicates``.
+The importer rejects duplicate run/coordinate/group/replicate/quantity rows.
+Before using ordinary routines, the adapter averages nuisance replicates within
+each declared sampling unit and sweep setting. Thus ten pruning seeds for one
+trained model remain one independent observation. Nuisance replicates are
+averaged equally; other weighting or reductions must be made explicit in a
+producer and recorded in provenance.
+
+Every sweep dimension must be declared. Select the trajectory x coordinate in
+the input reference; other coordinates remain available for grouping/filtering.
+Scatter pairs quantities at identical run, coordinate and group keys.
+Use groupings or input filters to choose the intended cohort: pooling several
+settings changes what a reported mean and spread describe.
+Missing points are not interpolated.
+
+Precomputed summaries
+---------------------
+
+Use ``kind: summary`` and columns ``mean``, ``n``, ``spread_type`` and
+``spread_value`` instead of ``run`` and ``value``. Retain source, scope, outer
+fold, quantity and declared dimensions. ``spread_type`` is ``std`` (population
+SD), ``sample_std`` (sample SD), ``sem``, ``ci95`` (symmetric 95% interval
+half-width) or ``none``. ``spread_value`` is the nonnegative width around the
+mean and ``n`` is a positive integer. Sample SD requires at least two
+observations. State the sampling unit in the schema and calculation method in
+provenance, especially for SEM and confidence intervals.
+
+The summary routine preserves supplied values. It rejects rows that would
+require averaging summaries and rejects a different requested spread type.
+Select row groupings that identify each stored summary, or filter the input.
+Choosing spread ``none`` hides stored uncertainty without converting it.
+
+Import, select and reproduce
+---------------------------
+
+``examples/ANALYSIS_INPUTS`` provides a complete CSV/schema/spec template.
+Import with::
+
+    mlwiz-plot import-input FILE.csv --name NAME --schema SCHEMA.json --root RESULTS --workspace WORKSPACE
+
+The original file path and checksum are retained as provenance; imported data
+live outside the read-only result tree. A spec adds this top-level field
+alongside its ordinary routine and params::
+
+    "input": {
+      "kind": "artifact",
+      "name": "demo.compression",
+      "x": "fraction",
+      "where": {"method": ["soft"]}
+    }
+
+An artifact with empty ``sources`` uses all its stored source labels.
+Selected experiments restrict it by source labels or experiment folder names.
+For evaluator outputs use ``kind: evaluation``, the evaluator's ``name`` and
+full ``params`` including defaults; select the experiment ``sources`` whose
+outputs were cached. Input filters accept run keys, declared dimensions and
+quantity. A missing input produces an error without computation.
+
+Evaluators opt in by passing ``output_schema=SCHEMA`` to ``register_evaluator``.
+Their existing DataFrame return value is validated before being stored.
+Alternatively pass ``--schema SCHEMA.json`` to ``mlwiz-plot evaluate``.
+Existing evaluators without schemas retain their plugin-specific output behavior.
+Emit one selected source's rows per invocation, preserving run and fold
+identifiers from ``run.keys()``.
+
+The dashboard Data input selector lists artifacts and schema-backed evaluator
+outputs. Its coordinate selector chooses a trajectory's sweep axis. Saved specs,
+editor persistence and downloaded JSON preserve the input reference; downloaded
+Python scripts retain the workspace location. CLI render, table and script
+commands accept ``--workspace``. Move workspace data with specs when sharing a
+reproduction; a spec contains a reference, not the data itself.
+
+Reimporting invalidates the in-memory data cache through its content hash.
+Saved image previews represent the last explicit render.

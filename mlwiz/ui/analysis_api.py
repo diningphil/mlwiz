@@ -87,6 +87,31 @@ class AnalysisService:
     def _root_for(self, payload: dict[str, Any]) -> Path:
         return self._examples_root() if payload.get("examples") else self.root
 
+    def input_workspace(self, examples: bool = False) -> Workspace:
+        """Synthetic stored inputs live outside both real results and their workspace."""
+        if not examples:
+            return self.workspace
+        from mlwiz.analysis.input_examples import build
+        root = self._examples_root()
+        workspace = Workspace(root, root.with_name(root.name + "-inputs"))
+        with self._examples_lock:
+            build(root, workspace)
+        return workspace
+
+    def stored_inputs(self, examples: bool = False) -> dict[str, Any]:
+        from mlwiz.analysis.inputs import catalog
+        return {"inputs": catalog(self.input_workspace(examples))}
+
+    def input_context(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from mlwiz.analysis import inputs
+        root = self._root_for(payload)
+        reference = inputs.descriptor(payload.get("input"))
+        sources = [extract.Source(item.get("label") or Path(item["path"]).name,
+                                  spec_module.resolve_source_path(item["path"], root))
+                   for item in payload.get("sources", [])]
+        stored, _, _, _ = inputs.resolve(reference, sources, self.input_workspace(bool(payload.get("examples"))))
+        return inputs.context(stored, payload.get("scope", "final_runs"))
+
     # ------------------------------------------------------------------ #
     # Read-only metadata
     # ------------------------------------------------------------------ #
@@ -200,8 +225,12 @@ class AnalysisService:
         specs = [payload.get("spec")] if mode == "editor" else [r["spec"] for r in self.workspace.list_specs()]
         if mode == "bulk" and payload.get("missing_only"):
             specs = [spec for spec in specs if spec.get("kind", "plot") == "plot" and self.workspace.get_preview(spec) is None]
+        revision = ""
         if mode == "editor":
-            spec_module.parse(specs[0], self._root_for(payload))
+            parsed = spec_module.parse(specs[0], self._root_for(payload))
+            if parsed.input:
+                revision = render._context(parsed, self._root_for(payload),
+                                           self.input_workspace(bool(payload.get("examples")))).input_revision
         examples = bool(payload.get("examples"))
         with self._jobs_lock:
             for job in reversed(list(self._jobs.values())):
@@ -209,7 +238,7 @@ class AnalysisService:
                     continue
                 if mode == "bulk" and job["status"] in ("running", "cancelling"):
                     return {"job": copy.deepcopy(job)}
-                if mode == "editor" and payload.get("reuse", True) and job["specs"] == specs and job["examples"] == examples and job["status"] != "failed":
+                if mode == "editor" and payload.get("reuse", True) and job["specs"] == specs and job["examples"] == examples and job.get("input_revision", "") == revision and job["status"] != "failed":
                     result = job.get("result")
                     if not examples and result and result["kind"] == "plot":
                         self.workspace.save_preview(specs[0], result["image"])
@@ -220,7 +249,7 @@ class AnalysisService:
                     break
                 if self._jobs[key]["status"] not in ("running", "cancelling"):
                     del self._jobs[key]
-            job = dict(id=uuid.uuid4().hex, mode=mode, specs=specs, examples=examples,
+            job = dict(id=uuid.uuid4().hex, mode=mode, specs=specs, examples=examples, input_revision=revision,
                        status="running", completed=0, succeeded=0, total=len(specs),
                        current="", errors=[], result=None)
             self._jobs[job["id"]] = job
@@ -270,7 +299,7 @@ class AnalysisService:
             raise ValueError("Send {'spec': {...}}.")
         root = self._root_for(payload)
         parsed = spec_module.parse(spec_payload, root)
-        workspace = None if payload.get("examples") else self.workspace
+        workspace = self.input_workspace(True) if payload.get("examples") and parsed.input else (None if payload.get("examples") else self.workspace)
         if parsed.kind == registry.TABLE:
             result = render.render_table(parsed, root, workspace, self.cache, self._context_for)
             return {
@@ -327,9 +356,10 @@ class AnalysisService:
 
             return json.dumps(spec_module.relative_sources(parsed.raw, root), indent=2).encode(), _DOWNLOAD_TYPES[fmt], name
         if fmt == "script":
-            text = render.python_script(spec_module.relative_sources(parsed.raw, root), root=root, plugins=self.plugins)
+            workspace = self.input_workspace(bool(payload.get("examples")))
+            text = render.python_script(spec_module.relative_sources(parsed.raw, root), root=root, plugins=self.plugins, workspace=workspace.folder)
             return text.encode(), _DOWNLOAD_TYPES[fmt], name
-        workspace = None if payload.get("examples") else self.workspace
+        workspace = self.input_workspace(True) if payload.get("examples") and parsed.input else (None if payload.get("examples") else self.workspace)
         if parsed.kind == registry.TABLE:
             result = render.render_table(parsed, root, workspace, self.cache, self._context_for)
             if fmt == "csv" and payload.get("data", True):
@@ -368,6 +398,11 @@ class AnalysisService:
                         "spec": spec,
                     }
                 )
+        from mlwiz.analysis.input_examples import templates
+        for item in templates():
+            routine = registry.get(item["routine"])
+            output.append({**item, "kind": routine.kind, "title": routine.title,
+                           "category": routine.category, "tier": routine.tier, "origin": routine.origin})
         return output
 
     def thumbnail(self, template_id: str) -> dict[str, Any]:

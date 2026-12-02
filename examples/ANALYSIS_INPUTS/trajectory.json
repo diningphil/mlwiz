@@ -1,0 +1,21 @@
+{
+  "routine": "trajectory",
+  "sources": [],
+  "input": {
+    "kind": "artifact",
+    "name": "demo.compression",
+    "x": "fraction"
+  },
+  "params": {
+    "quantities": [
+      "result:test_accuracy"
+    ],
+    "group_by": [
+      "source",
+      "method"
+    ],
+    "unit": "step",
+    "spread": "sample_std",
+    "xlabel": "Retained width fraction"
+  }
+}

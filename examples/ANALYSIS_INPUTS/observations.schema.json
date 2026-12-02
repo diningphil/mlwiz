@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "kind": "observations",
+  "coordinates": {
+    "fraction": {
+      "type": "number",
+      "label": "Retained width",
+      "unit": "fraction"
+    }
+  },
+  "groups": {
+    "method": {
+      "type": "string",
+      "label": "Pruning method"
+    }
+  },
+  "quantities": {
+    "result:test_accuracy": {
+      "label": "Test accuracy",
+      "unit": "%",
+      "split": "test",
+      "direction": "max"
+    },
+    "result:test_parameters": {
+      "label": "Parameters",
+      "unit": "count",
+      "direction": "min"
+    }
+  },
+  "sampling_unit": [
+    "source",
+    "outer_fold",
+    "run"
+  ],
+  "replicates": [
+    "pruning_seed"
+  ]
+}

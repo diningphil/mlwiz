@@ -2274,6 +2274,7 @@ class DashboardServer(ThreadingHTTPServer):
 
 _ANALYSIS_POST_ROUTES = {
     "/api/analysis/render": "render",
+    "/api/analysis/input-context": "input_context",
     "/api/analysis/jobs/start": "start_render_job",
     "/api/analysis/jobs/cancel": "cancel_render_job",
     "/api/analysis/specs": "save_spec",
@@ -2299,6 +2300,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(service.registry_info())
             elif parsed.path == "/api/analysis/experiments":
                 self._send_json({"experiments": service.experiments(examples)})
+            elif parsed.path == "/api/analysis/inputs":
+                self._send_json(service.stored_inputs(examples))
             elif parsed.path == "/api/analysis/context":
                 paths = [p for p in query.get("source", []) if p]
                 scope = query.get("scope", ["final_runs"])[0]
