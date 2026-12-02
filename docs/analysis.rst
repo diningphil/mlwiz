@@ -656,3 +656,37 @@ including the panels of combined figures. The Saved panel groups plots (includin
 figures) before tables in collapsible sections. Search opens matching sections;
 clearing it restores their previous collapse choices. Render all and Render missing
 previews still operate on the complete saved collection.
+
+
+Reusable marks across plot types
+--------------------------------
+
+**Curves and profiles** (``trajectory``) and **Scatter and Pareto front**
+(``scatter``) share line, point and bar marks, marker size, line width, opacity,
+horizontal orientation and per-series appearance overrides. Curve views also
+support stacked bars, individual observation marks and uncertainty as a band,
+error bars or no interval. Axis tick labels and horizontal, vertical or identity
+reference lines are shared controls across the standard plots.
+
+For imported curves, choose a numeric coordinate and one or more quantities.
+A supplied summary retains its mean, count and uncertainty convention; MLWiz
+does not reconstruct runs or average unrelated summaries. ``spread: stored``
+uses an explicitly supplied interval, including a reported interval whose
+convention is not available. Such intervals cannot be relabelled as sample SD.
+Individual observations are needed for run marks and scatter mean overlays.
+
+``series_styles`` overrides existing series by their legend label, for example::
+
+   series_styles:
+     Soft pruning:
+       color: '#0072B2'
+       marker: o
+       line_width: 1.8
+     Standalone depth policy:
+       mark: points
+
+An optional value display floor affects drawing only, which is useful when a
+logarithmic axis contains zero or negative changes; exported values stay raw.
+The grid's **Use selected appearance for all plots** applies shared compatible
+mark settings as well as venue/palette style, without changing sampling units
+or uncertainty definitions.

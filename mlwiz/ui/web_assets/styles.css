@@ -877,3 +877,8 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
 .cp-saved-group { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .cp-saved-group > summary { padding: 12px; color: var(--ink); font-size: .6875rem; font-weight: 750; cursor: pointer; }
 .cp-saved-group-items { display: grid; gap: 8px; padding: 0 10px 10px; }
+
+.cp-series-editor { display: grid; gap: 8px; }
+.cp-series-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.cp-series-row > summary { cursor: pointer; font-weight: 700; }
+.cp-series-row > .cp-fields { margin-top: 8px; }

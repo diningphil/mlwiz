@@ -128,3 +128,12 @@ analysis.cli
    :members:
    :undoc-members:
    :show-inheritance:
+
+
+mlwiz.analysis.marks module
+--------------------------
+
+.. automodule:: mlwiz.analysis.marks
+   :members:
+   :undoc-members:
+   :show-inheritance:

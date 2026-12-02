@@ -111,7 +111,17 @@
       button("Collapse all",()=>{expanded.clear();render();}));
       actions.append(button("Use selected appearance for all plots",()=>{
         const style=model.copy(state.view.style);
-        for(const view of grid.views)view.style=model.copy(style);
+        const appearance=["mark","uncertainty","horizontal","stacked","marker_size","line_width","opacity","series_styles","value_floor"];
+        for(const view of grid.views) {
+          view.style=model.copy(style);
+          const definition=state.registry.routines.find(item=>item.name===model.name(view));
+          for(const field of definition?.params || []) {
+            const value=state.view.options?.[field.name];
+            if(!appearance.includes(field.name) || value===undefined)continue;
+            if(field.choices && !field.choices.includes(value))continue;
+            view.options ||= {};view.options[field.name]=model.copy(value);
+          }
+        }
         save();render();
       }));
       target.append(actions);

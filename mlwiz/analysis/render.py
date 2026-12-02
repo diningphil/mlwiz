@@ -393,6 +393,25 @@ def apply_axes(
     if panel_title:
         ax.set_title(panel_title)
 
+    for dimension in ("x", "y"):
+        ticks = getattr(params, dimension + "ticks", {})
+        if ticks:
+            getattr(ax, "set_" + dimension + "ticks")([float(key) for key in ticks], list(ticks.values()))
+    references = getattr(params, "reference_lines", {})
+    unknown = set(references) - {"horizontal", "vertical", "identity"}
+    if unknown:
+        raise ValueError(f"Unknown reference-line options: {sorted(unknown)}")
+    for key, draw in (("horizontal", ax.axhline), ("vertical", ax.axvline)):
+        for item in references.get(key, []):
+            if not isinstance(item, dict) or set(item) - {"value", "label"} or "value" not in item:
+                raise ValueError("Reference lines need {value, label} objects.")
+            draw(float(item["value"]), color="#777777", linewidth=.7, linestyle=":", label=item.get("label", "_reference"))
+    if references.get("identity"):
+        # Infinite y=x reference, clipped to current limits on linear or log axes.
+        low = max(min(ax.get_xlim()), min(ax.get_ylim()))
+        high = min(max(ax.get_xlim()), max(ax.get_ylim()))
+        ax.plot([low, high], [low, high], color="#777777", linewidth=.7, linestyle="--", label="_identity")
+
 
 def outer_labels(axes: Sequence, ncols: int) -> None:
     """In a panel grid, keep x labels on the bottom panel of each column and y labels on the first column."""

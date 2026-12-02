@@ -946,6 +946,15 @@
 
   function fieldControl(field) {
     const value = state.view.options[field.name];
+    if (field.widget === "series_styles") {
+      const grouping=state.view.options.group_by || state.view.options.color_by || [];
+      const labels=grouping.length===1 && grouping[0]==="source" ? state.context.sources || [] : [];
+      const wrapper=make("div","cp-field cp-wide");
+      wrapper.append(make("span","",field.label),window.MLWizAnalysisSeries.control({
+        value,labels,onChange:next=>setParam(field,next),make
+      }));
+      return wrapper;
+    }
     if (field.type === "bool") {
       const input = document.createElement("input");
       input.type = "checkbox";
