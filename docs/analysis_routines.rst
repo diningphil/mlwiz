@@ -47,6 +47,7 @@ How logged quantities evolve during training: the mean over runs with a band for
 - ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
+- ``point_labels`` (default ``{}``): Optional coordinate-to-text annotations, drawn next to each measured point or bar.
 - ``value_floor`` (default ``None``): Optional display floor for values, useful on logarithmic axes; exported data stays unchanged.
 - ``mark`` (default ``'line'``): Draw connected lines, separate points or bars. One of ``line``, ``points``, ``bar``.
 - ``uncertainty`` (default ``'band'``): How to display the chosen spread. One of ``band``, ``bars``, ``none``.
@@ -63,6 +64,7 @@ How logged quantities evolve during training: the mean over runs with a band for
 - ``smoothing`` (default ``1``): Centered moving-average window in epochs (1: none).
 - ``spread`` (default ``'std'``): Spread across independent observations; stored preserves a supplied summary exactly. One of ``std``, ``sample_std``, ``sem``, ``ci95``, ``minmax``, ``none``, ``stored``.
 - ``show_runs`` (default ``False``): Also draw every run as a thin line.
+- ``run_labels`` (default ``False``): Include individual observation identities in the legend.
 - ``run_mark`` (default ``'line'``): How individual observations are drawn when Show runs is enabled. One of ``line``, ``points``, ``bar``.
 - ``max_points`` (default ``500``): Downsample each curve to at most this many points.
 - ``columns`` (default ``3``): Maximum panels per row.
@@ -513,6 +515,7 @@ Two values of each run (or each configuration's mean) against each other.
 - ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
+- ``point_labels`` (default ``{}``): Optional coordinate-to-text annotations, drawn next to each measured point or bar.
 - ``value_floor`` (default ``None``): Optional display floor for values, useful on logarithmic axes; exported data stays unchanged.
 - ``mark`` (default ``'points'``): Draw points, a connected curve or bars. One of ``points``, ``line``, ``bar``.
 - ``uncertainty`` (default ``'bars'``): Display stored or configuration spread. One of ``bars``, ``band``, ``none``.

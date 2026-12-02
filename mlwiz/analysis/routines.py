@@ -226,7 +226,15 @@ def _restrict(
     for column, wanted in zip(where, params.where.values()):
         if column not in frame:
             return frame.iloc[0:0]
-        frame = frame[frame[column].map(lambda value: any(_same_value(value, candidate) for candidate in wanted) if isinstance(wanted, list) else _same_value(value, wanted))]
+        frame = frame[
+            frame[column].map(
+                lambda value: (
+                    any(_same_value(value, candidate) for candidate in wanted)
+                    if isinstance(wanted, list)
+                    else _same_value(value, wanted)
+                )
+            )
+        ]
     return frame
 
 
@@ -274,7 +282,21 @@ class TrajectoryParams(MarkParams, AxesParams, SelectionParams):
         section="appearance",
         label="show runs",
     )
-    run_mark: str = param("line", "How individual observations are drawn when Show runs is enabled.", choices=["line", "points", "bar"], stage="draw", section="appearance", label="individual observation marks")
+    run_labels: bool = param(
+        False,
+        "Include individual observation identities in the legend.",
+        stage="draw",
+        section="appearance",
+        label="individual observation labels",
+    )
+    run_mark: str = param(
+        "line",
+        "How individual observations are drawn when Show runs is enabled.",
+        choices=["line", "points", "bar"],
+        stage="draw",
+        section="appearance",
+        label="individual observation marks",
+    )
     max_points: int = param(
         500,
         "Downsample each curve to at most this many points.",
@@ -297,9 +319,14 @@ class TrajectoryParams(MarkParams, AxesParams, SelectionParams):
 def trajectory_data(ctx: Context, p: TrajectoryParams) -> pd.DataFrame:
     if ctx.input_schema.get("kind") == "summary":
         if p.smoothing != 1:
-            raise ValueError("Stored summaries cannot be smoothed without the original observations.")
+            raise ValueError(
+                "Stored summaries cannot be smoothed without the original observations."
+            )
         from mlwiz.analysis.inputs import summary_series
-        frame = summary_series(ctx.measurements, p.quantities, scope=p.scope, **_run_filter(p))
+
+        frame = summary_series(
+            ctx.measurements, p.quantities, scope=p.scope, **_run_filter(p)
+        )
         return _restrict(frame, ctx, p, _needed_hp_columns(p.group_by, p.panel_by))
     frame = ctx.read(
         extract.load_series,
@@ -419,20 +446,49 @@ def trajectory(frame: pd.DataFrame, p: TrajectoryParams, ctx: Context):
             style = palette[list(styles).index(key)]
             subset = _select(data, curves, key) if curves else data
             label = _label(dict(zip(curves, key)), curves)
+            if p.series_styles.get(label, {}).get("visible") is False:
+                continue
             supplied = ctx.input_schema.get("kind") == "summary"
             if p.show_runs:
                 if supplied:
-                    raise ValueError("Individual runs are unavailable in a supplied summary.")
+                    raise ValueError(
+                        "Individual runs are unavailable in a supplied summary."
+                    )
                 individual = []
                 runs = list(subset.groupby(extract.RUN_KEYS, dropna=False, sort=False))
                 run_styles = series_styles(len(runs), ctx.style)
                 for index, (_, run) in enumerate(runs):
-                    raw = run.assign(mean=run["value"], lower=run["value"], upper=run["value"])
-                    individual.append({"data":raw, "label":f"_run {index+1}", "style":run_styles[index]})
-                draw_series(ax, individual, replace(p, mark=p.run_mark, uncertainty="none", opacity=.35, line_width=.4))
+                    raw = run.assign(
+                        mean=run["value"], lower=run["value"], upper=run["value"]
+                    )
+                    run_id = run["run"].iloc[0]
+                    label_run = f"Run {run_id}" if p.run_labels else f"_run {index + 1}"
+                    if p.run_labels and pd.notna(run["config"].iloc[0]):
+                        label_run = (
+                            f"Configuration {run['config'].iloc[0]} · " + label_run
+                        )
+                    individual.append(
+                        {"data": raw, "label": label_run, "style": run_styles[index]}
+                    )
+                draw_series(
+                    ax,
+                    individual,
+                    replace(
+                        p,
+                        mark=p.run_mark,
+                        uncertainty="none",
+                        opacity=0.35,
+                        line_width=0.4,
+                    ),
+                )
             if supplied:
                 from mlwiz.analysis.inputs import stored_series_summary
-                summary = stored_series_summary(subset, p.spread, coordinates=list(ctx.input_schema.get("coordinates", {})))
+
+                summary = stored_series_summary(
+                    subset,
+                    p.spread,
+                    coordinates=list(ctx.input_schema.get("coordinates", {})),
+                )
             else:
                 summary = aggregate.summarize_series(subset, by=[], spread=p.spread)
             if not summary.empty:
@@ -984,9 +1040,27 @@ def data_scaling(frame: pd.DataFrame, p: ScalingParams, ctx: Context):
 
 @dataclass
 class ScatterParams(MarkParams, AxesParams, SelectionParams):
-    mark: str = param("points", "Draw points, a connected curve or bars.", choices=["points", "line", "bar"], stage="draw", section="appearance")
-    uncertainty: str = param("bars", "Display stored or configuration spread.", choices=["bars", "band", "none"], stage="draw", section="appearance")
-    mean_overlay: bool = param(False, "Overlay the mean and sample SD of each colour group on individual observations.", stage="draw", section="appearance", label="mean and sample SD")
+    mark: str = param(
+        "points",
+        "Draw points, a connected curve or bars.",
+        choices=["points", "line", "bar"],
+        stage="draw",
+        section="appearance",
+    )
+    uncertainty: str = param(
+        "bars",
+        "Display stored or configuration spread.",
+        choices=["bars", "band", "none"],
+        stage="draw",
+        section="appearance",
+    )
+    mean_overlay: bool = param(
+        False,
+        "Overlay the mean and sample SD of each colour group on individual observations.",
+        stage="draw",
+        section="appearance",
+        label="mean and sample SD",
+    )
     x_quantity: str = param(
         "derived:parameter_count",
         "Value on the x axis.",
@@ -1150,24 +1224,43 @@ def scatter(frame: pd.DataFrame, p: ScatterParams, ctx: Context):
         subset = _select(frame, colors, key) if colors else frame
         label = _label(dict(zip(colors, key)), colors)
         from mlwiz.analysis.marks import draw_points
-        if not draw_points(ax, subset, p, style, label, error_bars=p.level == "config" and p.error_bars):
+
+        if not draw_points(
+            ax, subset, p, style, label, error_bars=p.level == "config" and p.error_bars
+        ):
             continue
         if p.mean_overlay and not subset.empty:
             if ctx.input_schema.get("kind") == "summary":
-                raise ValueError("A mean overlay needs individual observations, not means of summaries.")
-            sx = aggregate.summarize(subset.rename(columns={"x": "value"}), [], spread="sample_std").iloc[0]
-            sy = aggregate.summarize(subset.rename(columns={"y": "value"}), [], spread="sample_std").iloc[0]
+                raise ValueError(
+                    "A mean overlay needs individual observations, not means of summaries."
+                )
+            sx = aggregate.summarize(
+                subset.rename(columns={"x": "value"}), [], spread="sample_std"
+            ).iloc[0]
+            sy = aggregate.summarize(
+                subset.rename(columns={"y": "value"}), [], spread="sample_std"
+            ).iloc[0]
             xmean, ymean = sx["mean"], sy["mean"]
-            if p.value_floor is not None: ymean=max(ymean,p.value_floor)
-            ax.errorbar([ymean if p.horizontal else xmean], [xmean if p.horizontal else ymean],
-                        xerr=[sy["spread"] if p.horizontal else sx["spread"]], yerr=[sx["spread"] if p.horizontal else sy["spread"]],
-                        color=style["color"], fmt="o", markersize=5, capsize=2, label="_mean")
+            if p.value_floor is not None:
+                ymean = max(ymean, p.value_floor)
+            ax.errorbar(
+                [ymean if p.horizontal else xmean],
+                [xmean if p.horizontal else ymean],
+                xerr=[sy["spread"] if p.horizontal else sx["spread"]],
+                yerr=[sx["spread"] if p.horizontal else sy["spread"]],
+                color=style["color"],
+                fmt="o",
+                markersize=5,
+                capsize=2,
+                label="_mean",
+            )
         if p.pareto != "none" and p.pareto_per_group:
             _draw_front(ax, subset, p.pareto, style["color"])
     if p.pareto != "none" and not p.pareto_per_group and not frame.empty:
         _draw_front(ax, frame, p.pareto, "black", label="Pareto front")
     xlabel, ylabel = ctx.quantity_label(p.x_quantity), ctx.quantity_label(p.y_quantity)
-    if p.horizontal: xlabel, ylabel = ylabel, xlabel
+    if p.horizontal:
+        xlabel, ylabel = ylabel, xlabel
     apply_axes(ax, p, xlabel=xlabel, ylabel=ylabel)
     finish_legend(figure, [ax], p)
     return figure

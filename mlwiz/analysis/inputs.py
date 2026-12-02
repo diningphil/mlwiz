@@ -182,8 +182,14 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
         )
     if frame[replicates].isna().any().any():
         raise ValueError("Replicate identifiers cannot be missing.")
-    if schema["kind"] == "summary" and frame.spread_type.eq("reported").any() and not schema.get("uncertainty_description"):
-        raise ValueError("Reported uncertainty needs an uncertainty_description in the input schema.")
+    if (
+        schema["kind"] == "summary"
+        and frame.spread_type.eq("reported").any()
+        and not schema.get("uncertainty_description")
+    ):
+        raise ValueError(
+            "Reported uncertainty needs an uncertainty_description in the input schema."
+        )
     schema["sampling_unit"] = unit
     if schema["kind"] == "observations":
         keys = list(
@@ -484,9 +490,7 @@ def context(sources: list[MeasurementTable], scope: str = "final_runs") -> dict:
         "has_model_selection": frame.scope.eq("model_selection").any().item(),
         "quantities": all_quantities,
         "quantity_info": info,
-        "histories": quantities
-        if schema["coordinates"]
-        else [],
+        "histories": quantities if schema["coordinates"] else [],
         "results": quantities,
         "assessment": [],
         "hyperparameters": hps,
@@ -634,7 +638,9 @@ def configuration_summaries(
     return output
 
 
-def summary_series(tables, quantities, scope="final_runs", outer_folds=None, configs=None):
+def summary_series(
+    tables, quantities, scope="final_runs", outer_folds=None, configs=None
+):
     """Read supplied curve summaries without inventing replicate observations."""
     frames = []
     for table in tables:
@@ -642,18 +648,32 @@ def summary_series(tables, quantities, scope="final_runs", outer_folds=None, con
             raise ValueError("Choose a coordinate for stored curve summaries.")
         frame = table.frame[table.frame.scope.eq(scope)].copy()
         for column, wanted in (("outer_fold", outer_folds), ("config", configs)):
-            if wanted is not None: frame = frame[frame[column].isin(wanted)]
-        frame = frame[frame.quantity.map(lambda value: any(fnmatch.fnmatch(value, pattern) for pattern in quantities))]
+            if wanted is not None:
+                frame = frame[frame[column].isin(wanted)]
+        frame = frame[
+            frame.quantity.map(
+                lambda value: any(
+                    fnmatch.fnmatch(value, pattern) for pattern in quantities
+                )
+            )
+        ]
         frame["x"] = frame[table.x]
         frames.append(frame)
     return pd.concat(frames, ignore_index=True)
+
 
 def stored_series_summary(frame, spread, coordinates=()):
     """Preserve each supplied mean/count and its explicit uncertainty convention."""
     keys = list(dict.fromkeys(["x"] + [name for name in coordinates if name in frame]))
     if frame.duplicated(keys).any():
-        raise ValueError("Choose curves by / filters that identify each stored summary; summaries cannot be averaged again.")
+        raise ValueError(
+            "Choose curves by / filters that identify each stored summary; summaries cannot be averaged again."
+        )
     if spread not in ("none", "stored") and not frame.spread_type.eq(spread).all():
-        raise ValueError("Requested spread differs from the stored summary's spread_type.")
+        raise ValueError(
+            "Requested spread differs from the stored summary's spread_type."
+        )
     width = frame.spread_value if spread != "none" else frame["mean"] * 0
-    return frame.assign(lower=frame["mean"]-width, upper=frame["mean"]+width, spread=width).sort_values("x")
+    return frame.assign(
+        lower=frame["mean"] - width, upper=frame["mean"] + width, spread=width
+    ).sort_values("x")

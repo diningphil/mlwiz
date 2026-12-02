@@ -208,9 +208,27 @@ class AxesParams:
         section="axes",
         label="y label",
     )
-    xticks: dict = param({}, "Tick positions mapped to labels; empty uses automatic ticks.", stage="draw", section="axes", label="x tick labels")
-    yticks: dict = param({}, "Tick positions mapped to labels; empty uses automatic ticks.", stage="draw", section="axes", label="y tick labels")
-    reference_lines: dict = param({}, "Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.", stage="draw", section="axes", label="reference lines")
+    xticks: dict = param(
+        {},
+        "Tick positions mapped to labels; empty uses automatic ticks.",
+        stage="draw",
+        section="axes",
+        label="x tick labels",
+    )
+    yticks: dict = param(
+        {},
+        "Tick positions mapped to labels; empty uses automatic ticks.",
+        stage="draw",
+        section="axes",
+        label="y tick labels",
+    )
+    reference_lines: dict = param(
+        {},
+        "Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.",
+        stage="draw",
+        section="axes",
+        label="reference lines",
+    )
     title: str = param("", "Panel title (empty: none).", stage="draw", section="axes")
     legend: str = param(
         "best",

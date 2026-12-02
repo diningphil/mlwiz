@@ -663,8 +663,8 @@ Reusable marks across plot types
 
 **Curves and profiles** (``trajectory``) and **Scatter and Pareto front**
 (``scatter``) share line, point and bar marks, marker size, line width, opacity,
-horizontal orientation and per-series appearance overrides. Curve views also
-support stacked bars, individual observation marks and uncertainty as a band,
+horizontal orientation, point annotations and per-series appearance overrides. Curve views also
+support stacked bars, individual observation marks and labels, and uncertainty as a band,
 error bars or no interval. Axis tick labels and horizontal, vertical or identity
 reference lines are shared controls across the standard plots.
 

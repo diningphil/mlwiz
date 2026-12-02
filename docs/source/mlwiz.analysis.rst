@@ -131,7 +131,7 @@ analysis.cli
 
 
 mlwiz.analysis.marks module
---------------------------
+---------------------------
 
 .. automodule:: mlwiz.analysis.marks
    :members:
