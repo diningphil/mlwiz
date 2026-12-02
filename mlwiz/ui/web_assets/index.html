@@ -8,6 +8,11 @@
     <link rel="stylesheet" href="/assets/styles.css" />
     <script src="/assets/curve_extrema.js" defer></script>
     <script src="/assets/plot_export.js" defer></script>
+    <script src="/assets/analysis_documents.js" defer></script>
+    <script src="/assets/analysis_jobs.js" defer></script>
+    <script src="/assets/analysis_grid.js" defer></script>
+    <script src="/assets/analysis_series.js" defer></script>
+    <script src="/assets/analysis_interaction.js" defer></script>
     <script src="/assets/custom_plots.js" defer></script>
     <script src="/assets/app.js" defer></script>
   </head>
@@ -407,9 +412,9 @@
         <section class="custom-plots-view" id="custom-plots-view" hidden>
           <div class="analysis-head">
             <div>
-              <p class="eyebrow">Plot and table harness</p>
-              <h2>Custom plots</h2>
-              <p>Build figures and tables from registered routines. The same routines run in <code>mlwiz-plot</code>, <code>mlwiz-table</code> and exported scripts, so every output is computed the same way.</p>
+              <p class="eyebrow">Explore and present results</p>
+              <h2>Plots and tables</h2>
+              <p>Choose data, create a plot or table, and combine plots into figures. The same routines run in <code>mlwiz-plot</code>, <code>mlwiz-table</code> and exported scripts, so every output is computed the same way.</p>
             </div>
             <div class="cp-head-meta">
               <span class="cp-workspace" id="cp-workspace" title="Saved plots and evaluator outputs live here; result folders are never modified"></span>
@@ -423,12 +428,13 @@
           <div class="notice" id="cp-notice" hidden></div>
 
           <section id="cp-examples" class="cp-examples">
-            <p class="cp-intro">Every registered routine ships templates rendered on a small synthetic result tree. Click a card to preview it, open it in the editor, or point it at the experiment selected in the sidebar.</p>
+            <p class="cp-intro">Examples show useful comparisons on synthetic data. Click a card to preview it, open it in the editor, or point it at the experiment selected in the sidebar.</p>
             <div id="cp-gallery"></div>
           </section>
 
           <section id="cp-editor" class="cp-editor" hidden>
             <form class="cp-form" id="cp-form" autocomplete="off">
+              <fieldset class="cp-group"><legend>Figure layout</legend><div id="cp-figure-controls"></div></fieldset>
               <div class="cp-banner" id="cp-example-banner" hidden>
                 <span>Editing an example on synthetic data.</span>
                 <button type="button" id="cp-use-current">Use on current experiment</button>
@@ -448,7 +454,8 @@
                   <div id="cp-help-body"></div>
                 </details>
                 <ul class="cp-unmet" id="cp-unmet"></ul>
-                <label><span>Name</span><input id="cp-name" type="text" placeholder="Figure name" /></label>
+                <label><span>Name</span><input id="cp-name" type="text" placeholder="View name" /></label>
+                <label><span>Description</span><textarea id="cp-description" placeholder="What does this comparison show?"></textarea></label>
               </fieldset>
               <fieldset class="cp-group">
                 <legend>Data input</legend>
@@ -468,6 +475,10 @@
                 <button type="button" class="cp-primary" id="cp-render">Render</button>
                 <label class="cp-auto"><input type="checkbox" id="cp-auto" checked /> Auto re-render</label>
                 <span class="cp-status" id="cp-status"></span>
+              </div>
+              <div class="cp-object-recovery">
+                <button type="button" class="cp-small" id="cp-undo-object-style">Undo last object style</button>
+                <button type="button" class="cp-small" id="cp-reset-object-styles">Reset clicked-object styles</button>
               </div>
               <div class="cp-preview" id="cp-preview"><p class="cp-empty">Choose a routine and experiments, then render.</p></div>
               <ul class="cp-warnings" id="cp-warnings"></ul>
@@ -498,6 +509,11 @@
               <p class="cp-bulk-hint">Cancel stops the remaining queue after the current render finishes.</p>
             </div>
             <ul id="cp-bulk-errors" class="cp-bulk-errors" hidden></ul>
+            <div class="cp-saved-search">
+              <label for="cp-saved-search">Search saved plots and tables</label>
+              <input type="search" id="cp-saved-search" placeholder="Search names, descriptions, plot types or data…" aria-controls="cp-saved-list" />
+              <span id="cp-saved-results" role="status" aria-live="polite"></span>
+            </div>
             <div class="cp-saved-list" id="cp-saved-list"></div>
           </section>
         </section>

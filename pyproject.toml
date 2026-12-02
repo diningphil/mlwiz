@@ -48,10 +48,13 @@ dependencies = [
     "torch>=2.5.0",
     "torch-geometric>=2.6.0",
     "gpustat",
+    "matplotlib>=3.7",
+    "tueplots>=0.2.6",
 ]
 
 [project.optional-dependencies]
-plots = ["matplotlib>=3.7", "tueplots>=0.2.6"]
+# Kept as an empty compatibility alias; plotting is always installed.
+plots = []
 
 
 [project.urls]

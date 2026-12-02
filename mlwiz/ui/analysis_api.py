@@ -1,7 +1,7 @@
 """Dashboard service behind the "Custom plots" tab and its Examples gallery.
 
-The browser only sends JSON specs naming registered routines; everything
-is validated by :mod:`mlwiz.analysis.spec` and rendered server-side with
+The browser only sends JSON items naming registered routines; everything
+is validated by :mod:`mlwiz.analysis.document` and rendered server-side with
 matplotlib, so the dashboard shows exactly the figure that
 ``mlwiz-plot render`` writes.
 """
@@ -9,16 +9,13 @@ matplotlib, so the dashboard shows exactly the figure that
 from __future__ import annotations
 
 import os
-import copy
-import uuid
 import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 from mlwiz.analysis import context as context_module
-from mlwiz.analysis import extract, registry, render
-from mlwiz.analysis import spec as spec_module
+from mlwiz.analysis import extract, registry, render, documents
 from mlwiz.analysis.workspace import Workspace
 
 _DOWNLOAD_TYPES = {
@@ -39,12 +36,16 @@ _EXTENSIONS = {"latex": "tex", "markdown": "md", "script": "py"}
 def default_examples_folder() -> Path:
     from mlwiz.analysis.examples import EXAMPLE_VERSION
 
-    base = Path(os.environ.get("MLWIZ_WORKSPACE_HOME", Path.home() / ".cache" / "mlwiz" / "workspaces"))
+    base = Path(
+        os.environ.get(
+            "MLWIZ_WORKSPACE_HOME", Path.home() / ".cache" / "mlwiz" / "workspaces"
+        )
+    )
     return base.parent / "examples" / f"v{EXAMPLE_VERSION}"
 
 
 class AnalysisService:
-    """Registry, rendering, saved specs and examples for one dashboard root."""
+    """Registry, rendering, saved items and examples for one dashboard root."""
 
     def __init__(
         self,
@@ -58,7 +59,9 @@ class AnalysisService:
         self.plugins = tuple(registry.load_plugins(list(plugins)))
         self._workspace_folder = workspace
         self._workspace: Optional[Workspace] = None
-        self.examples_folder = Path(examples_folder) if examples_folder else default_examples_folder()
+        self.examples_folder = (
+            Path(examples_folder) if examples_folder else default_examples_folder()
+        )
         self.splits_roots = tuple(Path(p).expanduser().resolve() for p in splits_roots)
         self.cache = render.DataCache()
         self._examples_lock = threading.Lock()
@@ -66,8 +69,14 @@ class AnalysisService:
         self._context_lock = threading.Lock()
         self._contexts: dict[tuple, dict[str, Any]] = {}
         self._thumbnails: dict[str, dict[str, Any]] = {}
-        self._jobs: dict[str, dict[str, Any]] = {}
-        self._jobs_lock = threading.Lock()
+        from mlwiz.analysis.jobs import RenderJobs
+
+        self.jobs = RenderJobs(
+            self.workspace,
+            lambda payload: self.render(payload),
+            self._root_for,
+            self.input_workspace,
+        )
 
     @property
     def workspace(self) -> Workspace:
@@ -92,6 +101,7 @@ class AnalysisService:
         if not examples:
             return self.workspace
         from mlwiz.analysis.input_examples import build
+
         root = self._examples_root()
         workspace = Workspace(root, root.with_name(root.name + "-inputs"))
         with self._examples_lock:
@@ -100,16 +110,19 @@ class AnalysisService:
 
     def stored_inputs(self, examples: bool = False) -> dict[str, Any]:
         from mlwiz.analysis.inputs import catalog
+
         return {"inputs": catalog(self.input_workspace(examples))}
 
     def input_context(self, payload: dict[str, Any]) -> dict[str, Any]:
         from mlwiz.analysis import inputs
+
         root = self._root_for(payload)
-        reference = inputs.descriptor(payload.get("input"))
-        sources = [extract.Source(item.get("label") or Path(item["path"]).name,
-                                  spec_module.resolve_source_path(item["path"], root))
-                   for item in payload.get("sources", [])]
-        stored, _, _, _ = inputs.resolve(reference, sources, self.input_workspace(bool(payload.get("examples"))))
+        selection = documents.Data.parse(payload.get("data"), root)
+        stored, _, _, _ = inputs.resolve(
+            selection.reference,
+            selection.experiments,
+            self.input_workspace(bool(payload.get("examples"))),
+        )
         return inputs.context(stored, payload.get("scope", "final_runs"))
 
     # ------------------------------------------------------------------ #
@@ -125,9 +138,9 @@ class AnalysisService:
         return {
             "routines": [r.describe() for r in registry.routines()],
             "categories": list(registry.CATEGORIES),
-            "bundles": list(spec_module.BUNDLES),
-            "palettes": list(spec_module.PALETTES),
-            "style_defaults": dict(spec_module.STYLE_DEFAULTS),
+            "bundles": list(documents.BUNDLES),
+            "palettes": list(documents.PALETTES),
+            "style_defaults": dict(documents.STYLE_DEFAULTS),
             "plugins": list(self.plugins),
             "workspace": str(self.workspace.folder),
             "plotting_available": plotting,
@@ -151,21 +164,28 @@ class AnalysisService:
             output.append({"path": relative or ".", "label": path.name})
         return output
 
-    def source_context(self, paths: list[str], scope: str, examples: bool = False) -> dict[str, Any]:
+    def source_context(
+        self, paths: list[str], scope: str, examples: bool = False
+    ) -> dict[str, Any]:
         """What the chosen experiments contain, the derived defaults and unmet routine requirements.
 
         See :func:`mlwiz.analysis.context.experiment_context`.
         """
         root = self._examples_root() if examples else self.root
         sources = [
-            extract.Source(Path(path).name, spec_module.resolve_source_path(path, root))
+            extract.Source(Path(path).name, documents.resolve_source_path(path, root))
             for path in paths[:32]
         ]
         return self._context_for(sources, scope)
 
     def _context_for(self, sources: list[extract.Source], scope: str) -> dict[str, Any]:
         """Cached :func:`~mlwiz.analysis.context.experiment_context` (refreshed when runs change or after a minute)."""
-        key = (scope, tuple((source.label, str(source.path)) for source in sources), self._tree_stamp(sources), int(time.time() // 60))
+        key = (
+            scope,
+            tuple((source.label, str(source.path)) for source in sources),
+            self._tree_stamp(sources),
+            int(time.time() // 60),
+        )
         with self._context_lock:
             cached = self._contexts.get(key)
         if cached is not None:
@@ -173,7 +193,11 @@ class AnalysisService:
         payload = context_module.experiment_context(sources, scope, self.splits_roots)
         payload["requirements"] = context_module.requirements(payload)
         payload["data_splits"] = {
-            label: {**info, "file": self._display_path(info["file"]), "candidates": [self._display_path(c) for c in info["candidates"]]}
+            label: {
+                **info,
+                "file": self._display_path(info["file"]),
+                "candidates": [self._display_path(c) for c in info["candidates"]],
+            }
             for label, info in payload["data_splits"].items()
         }
         with self._context_lock:
@@ -207,101 +231,25 @@ class AnalysisService:
     # Rendering
     # ------------------------------------------------------------------ #
 
-    def render_job(self, job_id: str = "", mode: str = "bulk") -> dict[str, Any]:
-        """Read a render job without tying its lifetime to an HTTP request."""
-        with self._jobs_lock:
-            job = self._jobs.get(job_id) if job_id else next(
-                (j for j in reversed(list(self._jobs.values())) if j["mode"] == mode), None
-            )
-            if job_id and job is None:
-                raise ValueError("Render job is no longer available.")
-            return {"job": copy.deepcopy(job)}
+    def render_job(self, job_id="", mode="bulk"):
+        return self.jobs.read(job_id, mode)
 
-    def start_render_job(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Start or reconnect to a server-owned editor render or saved queue."""
-        mode = payload.get("mode", "editor")
-        if mode not in ("editor", "bulk"):
-            raise ValueError("Unknown render job mode.")
-        specs = [payload.get("spec")] if mode == "editor" else [r["spec"] for r in self.workspace.list_specs()]
-        if mode == "bulk" and payload.get("missing_only"):
-            specs = [spec for spec in specs if spec.get("kind", "plot") == "plot" and self.workspace.get_preview(spec) is None]
-        revision = ""
-        if mode == "editor":
-            parsed = spec_module.parse(specs[0], self._root_for(payload))
-            if parsed.input:
-                revision = render._context(parsed, self._root_for(payload),
-                                           self.input_workspace(bool(payload.get("examples")))).input_revision
-        examples = bool(payload.get("examples"))
-        with self._jobs_lock:
-            for job in reversed(list(self._jobs.values())):
-                if job["mode"] != mode:
-                    continue
-                if mode == "bulk" and job["status"] in ("running", "cancelling"):
-                    return {"job": copy.deepcopy(job)}
-                if mode == "editor" and payload.get("reuse", True) and job["specs"] == specs and job["examples"] == examples and job.get("input_revision", "") == revision and job["status"] != "failed":
-                    result = job.get("result")
-                    if not examples and result and result["kind"] == "plot":
-                        self.workspace.save_preview(specs[0], result["image"])
-                    return {"job": copy.deepcopy(job)}
-            # Bound retained results; active jobs are never evicted.
-            for key in list(self._jobs):
-                if len(self._jobs) < 32:
-                    break
-                if self._jobs[key]["status"] not in ("running", "cancelling"):
-                    del self._jobs[key]
-            job = dict(id=uuid.uuid4().hex, mode=mode, specs=specs, examples=examples, input_revision=revision,
-                       status="running", completed=0, succeeded=0, total=len(specs),
-                       current="", errors=[], result=None)
-            self._jobs[job["id"]] = job
-        threading.Thread(target=self._run_render_job, args=(job,), daemon=True).start()
-        return self.render_job(job["id"])
+    def start_render_job(self, payload):
+        return self.jobs.start(payload)
 
-    def _run_render_job(self, job: dict[str, Any]) -> None:
-        for spec in job["specs"]:
-            with self._jobs_lock:
-                if job["status"] == "cancelling":
-                    break
-                job["current"] = spec.get("name") or spec.get("routine", "Plot")
-            try:
-                result = self.render({"spec": spec, "examples": job["examples"], "format": "png"})
-                if not result["rows"]:
-                    raise ValueError("\n".join(result["warnings"]) or "No data to render.")
-                with self._jobs_lock:
-                    job["succeeded"] += 1
-                    if job["mode"] == "editor":
-                        job["result"] = result
-                    elif result["kind"] == "plot":
-                        job["last_preview"] = {"spec": spec, "image": result["image"], "rendered": time.time()}
-            except Exception as error:  # noqa: BLE001 - record failure and continue the saved queue
-                with self._jobs_lock:
-                    job["errors"].append({"name": job["current"], "message": str(error)})
-            finally:
-                with self._jobs_lock:
-                    job["completed"] += 1
-        with self._jobs_lock:
-            job["status"] = "cancelled" if job["status"] == "cancelling" else (
-                "failed" if job["mode"] == "editor" and job["errors"] else "finished"
-            )
-            job["current"] = ""
-
-    def cancel_render_job(self, payload: dict[str, Any]) -> dict[str, Any]:
-        with self._jobs_lock:
-            job = self._jobs.get(payload.get("id"))
-            if job is None:
-                raise ValueError("Unknown render job.")
-            if job["status"] == "running":
-                job["status"] = "cancelling"
-        return self.render_job(job["id"])
+    def cancel_render_job(self, payload):
+        return self.jobs.cancel(payload)
 
     def render(self, payload: dict[str, Any]) -> dict[str, Any]:
-        spec_payload = payload.get("spec")
-        if not isinstance(spec_payload, dict):
-            raise ValueError("Send {'spec': {...}}.")
+        document = payload.get("document")
+        if not isinstance(document, dict):
+            raise ValueError("Send {'document': {...}}.")
         root = self._root_for(payload)
-        parsed = spec_module.parse(spec_payload, root)
-        workspace = self.input_workspace(True) if payload.get("examples") and parsed.input else (None if payload.get("examples") else self.workspace)
-        if parsed.kind == registry.TABLE:
-            result = render.render_table(parsed, root, workspace, self.cache, self._context_for)
+        documents.validate(document, root)
+        workspace = self.input_workspace(bool(payload.get("examples")))
+        kind = documents.kind(document)
+        result = render.render(document, root, workspace, self.cache, self._context_for)
+        if kind == registry.TABLE:
             return {
                 "kind": "table",
                 "html": render.table_text(result.table, "html"),
@@ -309,9 +257,8 @@ class AnalysisService:
                 "latex": render.table_text(result.table, "latex"),
                 "rows": len(result.data),
                 "warnings": result.warnings,
-                "spec": spec_module.relative_sources(parsed.raw, root),
+                "document": documents.relative_paths(document, root),
             }
-        result = render.render_plot(parsed, root, workspace, self.cache, self._context_for)
         fmt = payload.get("format", "svg")
         if fmt not in ("svg", "png"):
             raise ValueError("Preview format must be svg or png.")
@@ -327,55 +274,88 @@ class AnalysisService:
 
             png = image if fmt == "png" else render.figure_bytes(result.figure, "png")
             workspace.save_preview(
-                spec_module.relative_sources(parsed.raw, root),
+                documents.relative_paths(document, root),
                 "data:image/png;base64," + base64.b64encode(png).decode(),
             )
+        from mlwiz.analysis import interaction
         return {
             "kind": "plot",
+            "objects": interaction.describe(result.figure),
+            "preview": "data:image/png;base64," + base64.b64encode(png).decode() if workspace is not None and not result.data.empty else None,
             "format": fmt,
             "image": image_payload,
             "rows": len(result.data),
             "warnings": result.warnings,
-            "spec": spec_module.relative_sources(parsed.raw, root),
+            "document": documents.relative_paths(document, root),
         }
 
     def download(self, payload: dict[str, Any]) -> tuple[bytes, str, str]:
         """Return ``(body, content type, file name)`` for a download format."""
-        spec_payload = payload.get("spec")
-        if not isinstance(spec_payload, dict):
-            raise ValueError("Send {'spec': {...}, 'format': ...}.")
+        document = payload.get("document")
+        if not isinstance(document, dict):
+            raise ValueError("Send {'document': {...}, 'format': ...}.")
         fmt = payload.get("format", "pdf")
         if fmt not in _DOWNLOAD_TYPES:
             raise ValueError(f"Unknown download format '{fmt}'.")
         root = self._root_for(payload)
-        parsed = spec_module.parse(spec_payload, root)
-        stem = render.workspace_slug(parsed.name or parsed.routine)
+        documents.validate(document, root)
+        kind = documents.kind(document)
+        stem = render.workspace_slug(
+            document.get("name")
+            or document.get("routine")
+            or document.get("plot")
+            or document.get("table")
+            or "figure"
+        )
         name = f"{stem}.{_EXTENSIONS.get(fmt, fmt)}"
         if fmt == "json":
             import json
 
-            return json.dumps(spec_module.relative_sources(parsed.raw, root), indent=2).encode(), _DOWNLOAD_TYPES[fmt], name
+            return (
+                json.dumps(documents.relative_paths(document, root), indent=2).encode(),
+                _DOWNLOAD_TYPES[fmt],
+                name,
+            )
         if fmt == "script":
             workspace = self.input_workspace(bool(payload.get("examples")))
-            text = render.python_script(spec_module.relative_sources(parsed.raw, root), root=root, plugins=self.plugins, workspace=workspace.folder)
+            exporter = documents.python_script
+            text = exporter(
+                documents.relative_paths(document, root),
+                root=root,
+                plugins=self.plugins,
+                workspace=workspace.folder,
+            )
             return text.encode(), _DOWNLOAD_TYPES[fmt], name
-        workspace = self.input_workspace(True) if payload.get("examples") and parsed.input else (None if payload.get("examples") else self.workspace)
-        if parsed.kind == registry.TABLE:
-            result = render.render_table(parsed, root, workspace, self.cache, self._context_for)
+        workspace = self.input_workspace(bool(payload.get("examples")))
+        result = render.render(document, root, workspace, self.cache, self._context_for)
+        if kind == registry.TABLE:
             if fmt == "csv" and payload.get("data", True):
-                return result.data.to_csv(index=False).encode(), _DOWNLOAD_TYPES[fmt], f"{stem}_data.csv"
+                return (
+                    result.data.to_csv(index=False).encode(),
+                    _DOWNLOAD_TYPES[fmt],
+                    f"{stem}_data.csv",
+                )
             if fmt not in ("csv", "latex", "markdown", "html"):
                 raise ValueError("Tables download as csv, latex, markdown or html.")
-            return render.table_text(result.table, fmt).encode(), _DOWNLOAD_TYPES[fmt], name
-        result = render.render_plot(parsed, root, workspace, self.cache, self._context_for)
+            return (
+                render.table_text(result.table, fmt).encode(),
+                _DOWNLOAD_TYPES[fmt],
+                name,
+            )
         if fmt == "csv":
-            return result.data.to_csv(index=False).encode(), _DOWNLOAD_TYPES[fmt], f"{stem}_data.csv"
+            return (
+                result.data.to_csv(index=False).encode(),
+                _DOWNLOAD_TYPES[fmt],
+                f"{stem}_data.csv",
+            )
         if fmt not in ("pdf", "png", "svg", "pgf"):
-            raise ValueError("Plots download as pdf, png, svg, pgf, csv, json or script.")
+            raise ValueError(
+                "Plots download as pdf, png, svg, pgf, csv, json or script."
+            )
         return render.figure_bytes(result.figure, fmt), _DOWNLOAD_TYPES[fmt], name
 
     # ------------------------------------------------------------------ #
-    # Examples and saved specs
+    # Examples and saved items
     # ------------------------------------------------------------------ #
 
     def examples(self) -> list[dict[str, Any]]:
@@ -383,7 +363,7 @@ class AnalysisService:
         self._examples_root()
         output = []
         for routine in registry.routines():
-            for index, spec in enumerate(routine.template_specs()):
+            for index, document in enumerate(routine.template_documents()):
                 output.append(
                     {
                         "id": f"{routine.name}:{index}",
@@ -394,15 +374,57 @@ class AnalysisService:
                         "category": routine.category,
                         "tier": routine.tier,
                         "origin": routine.origin,
-                        "name": spec.get("name", routine.title),
-                        "spec": spec,
+                        "name": document.get("name", routine.title),
+                        "document": document,
                     }
                 )
         from mlwiz.analysis.input_examples import templates
+
         for item in templates():
             routine = registry.get(item["routine"])
-            output.append({**item, "kind": routine.kind, "title": routine.title,
-                           "category": routine.category, "tier": routine.tier, "origin": routine.origin})
+            output.append(
+                {
+                    **item,
+                    "kind": routine.kind,
+                    "title": routine.title,
+                    "category": routine.category,
+                    "tier": routine.tier,
+                    "origin": routine.origin,
+                }
+            )
+        output.append(
+            {
+                "id": "figures:accuracy-capacity",
+                "routine": "trajectory",
+                "kind": "plot",
+                "title": "Combined figure",
+                "name": "Accuracy and capacity",
+                "description": "Two ordinary plot views in one figure. Edit each panel with the same controls used for a standalone plot.",
+                "category": "Comparisons",
+                "tier": "standard",
+                "origin": "mlwiz.analysis",
+                "document": {
+                    "name": "Accuracy and capacity",
+                    "description": "Synthetic example combining learning curves and an accuracy–size comparison.",
+                    "data": {"experiments": ["fixed_mlp", "adaptive_mlp"]},
+                    "columns": 2,
+                    "size": [9, 4],
+                    "views": [
+                        {
+                            "plot": "trajectory",
+                            "options": {"quantities": ["scores:validation_main_score"]},
+                        },
+                        {
+                            "plot": "scatter",
+                            "options": {
+                                "x_quantity": "derived:parameter_count",
+                                "y_quantity": "result:test_main_score",
+                            },
+                        },
+                    ],
+                },
+            }
+        )
         return output
 
     def thumbnail(self, template_id: str) -> dict[str, Any]:
@@ -410,33 +432,39 @@ class AnalysisService:
         cached = self._thumbnails.get(template_id)
         if cached is not None:
             return cached
-        match = next((item for item in self.examples() if item["id"] == template_id), None)
+        match = next(
+            (item for item in self.examples() if item["id"] == template_id), None
+        )
         if match is None:
             raise ValueError(f"Unknown template '{template_id}'.")
-        result = self.render({"spec": match["spec"], "examples": True, "format": "png"})
+        result = self.render(
+            {"document": match["document"], "examples": True, "format": "png"}
+        )
         self._thumbnails[template_id] = result
         return result
 
-    def list_specs(self) -> list[dict[str, Any]]:
-        records = self.workspace.list_specs()
+    def list_items(self) -> list[dict[str, Any]]:
+        records = self.workspace.list_items()
         for record in records:
-            record["preview"] = self.workspace.get_preview(record["spec"])
+            record["preview"] = self.workspace.get_preview(record["document"])
         return records
 
-    def save_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
-        spec_payload = payload.get("spec")
-        if not isinstance(spec_payload, dict):
-            raise ValueError("Send {'spec': {...}}.")
-        parsed = spec_module.parse(spec_payload, self.root)
-        spec_id = payload.get("id") or None
-        return self.workspace.save_spec(spec_module.relative_sources(parsed.raw, self.root), spec_id)
+    def save_item(self, payload: dict[str, Any]) -> dict[str, Any]:
+        document = payload.get("document")
+        if not isinstance(document, dict):
+            raise ValueError("Send {'document': {...}}.")
+        documents.validate(document, self.root)
+        item_id = payload.get("id") or None
+        return self.workspace.save_item(
+            documents.relative_paths(document, self.root), item_id
+        )
 
-    def delete_spec(self, payload: dict[str, Any]) -> dict[str, Any]:
-        spec_id = payload.get("id")
-        if not isinstance(spec_id, str):
+    def delete_item(self, payload: dict[str, Any]) -> dict[str, Any]:
+        item_id = payload.get("id")
+        if not isinstance(item_id, str):
             raise ValueError("Send {'id': ...}.")
-        self.workspace.delete_spec(spec_id)
-        return {"deleted": spec_id}
+        self.workspace.delete_item(item_id)
+        return {"deleted": item_id}
 
     def clear_cache(self) -> dict[str, Any]:
         from mlwiz.analysis import artifacts

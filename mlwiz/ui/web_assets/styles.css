@@ -859,3 +859,36 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
 #cp-bulk-progress { width: 100%; height: 14px; accent-color: var(--green); }
 .cp-bulk-hint { margin: 4px 0 12px; }
 .cp-bulk-errors { color: #b42318; font-size: .625rem; white-space: pre-wrap; }
+
+.cp-grid-layout { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: 10px; }
+.cp-grid-field { display: flex; flex-direction: column; gap: 4px; }
+.cp-grid-cards { display: grid; gap: 8px; margin: 12px 0; }
+.cp-grid-card { border: 1px solid var(--border,#ddd); border-radius: 6px; padding: 8px; }
+.cp-grid-card.active { border-color: var(--green,#008b6d); }
+.cp-grid-card summary { cursor: pointer; }
+.cp-grid-card summary small { display: block; color: var(--muted); margin: 4px 0 0 18px; }
+.cp-grid-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.cp-grid-presentation { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; margin-top: 8px; }
+
+.cp-saved-search { display: grid; gap: 6px; margin: 12px 0; }
+.cp-saved-search label { color: var(--ink); font-size: .625rem; font-weight: 700; }
+.cp-saved-search input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
+#cp-saved-results { color: var(--muted); font-size: .625rem; }
+.cp-saved-group { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.cp-saved-group > summary { padding: 12px; color: var(--ink); font-size: .6875rem; font-weight: 750; cursor: pointer; }
+.cp-saved-group-items { display: grid; gap: 8px; padding: 0 10px 10px; }
+
+.cp-series-editor { display: grid; gap: 8px; }
+.cp-series-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.cp-series-row > summary { cursor: pointer; font-weight: 700; }
+.cp-series-row > .cp-fields { margin-top: 8px; }
+
+.cp-clickable-figure { display: block; width: 100%; height: auto; }
+.cp-clickable-object { cursor: pointer; }
+.cp-clickable-object:hover { filter: drop-shadow(0 0 2px #0072b2); }
+.cp-object-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; color: var(--muted); font-size: .625rem; }
+.cp-object-toolbar select { max-width: 100%; flex: 1; min-width: 180px; }
+.cp-object-dialog { max-width: 650px; width: calc(100vw - 32px); }
+.cp-object-dialog form { display: grid; gap: 14px; padding: 20px; }
+.cp-object-dialog h2 { font-size: 1rem; margin: 0; }
+.cp-object-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

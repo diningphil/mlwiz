@@ -9,10 +9,34 @@ analysis.registry
    :undoc-members:
    :show-inheritance:
 
-analysis.spec
+analysis.documents
 -----------------------
 
-.. automodule:: mlwiz.analysis.spec
+.. automodule:: mlwiz.analysis.documents
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+analysis.figures
+----------------
+
+.. automodule:: mlwiz.analysis.figures
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+analysis.inputs
+---------------
+
+.. automodule:: mlwiz.analysis.inputs
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+analysis.jobs
+-------------
+
+.. automodule:: mlwiz.analysis.jobs
    :members:
    :undoc-members:
    :show-inheritance:
@@ -101,6 +125,24 @@ analysis.cli
 -----------------------
 
 .. automodule:: mlwiz.analysis.cli
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+
+mlwiz.analysis.marks module
+---------------------------
+
+.. automodule:: mlwiz.analysis.marks
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+
+mlwiz.analysis.interaction module
+---------------------------------
+
+.. automodule:: mlwiz.analysis.interaction
    :members:
    :undoc-members:
    :show-inheritance:

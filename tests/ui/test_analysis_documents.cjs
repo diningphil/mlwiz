@@ -1,0 +1,36 @@
+const {test}=require("node:test");
+const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
+const context={window:{}};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(path.resolve(__dirname,"../../mlwiz/ui/web_assets/analysis_documents.js"),"utf8"),context);
+const model=context.window.MLWizAnalysisDocuments;
+const registry={routines:[{name:"trajectory",params:[{name:"smoothing",default:1}]},{name:"scatter",params:[]}],
+ style_defaults:{palette:"okabe_ito"}};
+test("shared defaults compact away while panel overrides survive copying and reopening",()=>{
+ const original={data:{experiments:["run"]},style:{palette:"paultol_muted"},views:[
+  {plot:"trajectory"},{plot:"scatter",style:{palette:"okabe_ito"}}]};
+ const editable=model.hydrate(original,registry);
+ assert.equal(editable.views[0].style.palette,"paultol_muted");
+ assert.equal(editable.views[1].style.palette,"okabe_ito");
+ editable.views.push(model.copy(editable.views[1]));
+ const saved=model.compact(editable,registry);
+ assert.equal(saved.views[0].data,undefined);
+ assert.equal(saved.views[1].style.palette,"okabe_ito");
+ assert.equal(saved.views[2].style.palette,"okabe_ito");
+ assert.equal(original.views.length,2);
+ const reopened=model.hydrate(saved,registry);
+ assert.equal(reopened.views[2].style.palette,"okabe_ito");
+});
+test("a panel data override replaces inherited stored measurements completely",()=>{
+ const document={data:{artifact:"sweep",where:{method:"soft"}},views:[
+  {plot:"trajectory"},{plot:"scatter",data:{experiments:["other"]}}]};
+ const editable=model.hydrate(document,registry);
+ assert.equal(editable.views[1].data.artifact,undefined);
+ assert.equal(editable.views[1].data.where,undefined);
+ assert.equal(editable.views[0].data.artifact,"sweep");
+});
+test("an explicit option equal to its default has the same compact document",()=>{
+ const view=model.hydrate({plot:"trajectory",options:{smoothing:1}},registry);
+ assert.equal(model.compact(view,registry).options,undefined);
+});
+

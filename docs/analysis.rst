@@ -7,9 +7,9 @@ registry of named *routines*. The dashboard's **Custom plots** tab, the
 the same routines, so a number shown in the dashboard is computed exactly like
 the one in a paper table.
 
-Install the plotting extra first::
+Plotting is included in the default installation::
 
-    pip install 'mlwiz[plots]'
+    pip install mlwiz
 
 Quick start
 -----------
@@ -19,13 +19,13 @@ Every routine ships an example that runs on a small synthetic result tree::
     mlwiz-plot examples /tmp/mlwiz_examples          # build the synthetic tree
     mlwiz-plot list -v                               # routines and parameters
     mlwiz-plot schema trajectory                     # parameters of one routine
-    mlwiz-plot render spec.json --root RESULTS -o figure.pdf --data figure.csv
-    mlwiz-table spec.json --root RESULTS --format latex --caption "Main results"
+    mlwiz-plot render view.yaml --root RESULTS -o figure.pdf --data figure.csv
+    mlwiz-table view.yaml --root RESULTS --format latex --caption "Main results"
 
 In the dashboard, open **Custom plots** and click **Choose plot**. The
 picker shows every template rendered on the synthetic experiments, grouped by
 category: **Standard** holds the MLWiz routines, **Special** holds plugin
-routines and checkpoint evaluators, **My plots** your saved specs. Cards whose
+routines and checkpoint evaluators, **My plots** your saved items. Cards whose
 requirements the selected experiments do not meet say why. Axis limits,
 scales, labels and the legend are re-rendered without re-reading results; data
 parameters (quantities, scope, grouping) re-extract and are cached.
@@ -160,23 +160,36 @@ Result files are only read. Pickled run results are loaded with a restricted
 unpickler that accepts containers, numbers and tensors and refuses anything
 else; checkpoints are loaded with ``torch.load(weights_only=True)``.
 
-Specs
------
+Analysis documents
+------------------
 
-A spec is a JSON document that names a routine and its parameters; it never
-contains code:
+A document describes a plot, a table, or a figure containing several plot views.
+The dashboard, saved items, renderer and CLI use this same structure. A data
+selection names experiment results, imported measurements or cached evaluator
+output. A view chooses a registered definition and its options. A figure adds
+layout and shared defaults.
 
-.. code-block:: json
+.. code-block:: yaml
 
-    {
-      "version": 1,
-      "kind": "plot",
-      "routine": "trajectory",
-      "name": "Width over training",
-      "sources": [{"path": "adaptive_mlp", "label": "Adaptive MLP"}],
-      "params": {"quantities": ["width:total_width"], "ymin": 0},
-      "style": {"bundle": "neurips2024", "palette": "paultol_muted", "width": "half"}
-    }
+    plot: trajectory
+    name: Width over training
+    description: Mean learned width and uncertainty across trained models.
+    data:
+      experiments:
+        - path: adaptive_mlp
+          label: Adaptive MLP
+    options:
+      quantities: [width:total_width]
+      ymin: 0
+    style:
+      bundle: neurips2024
+      width: half
+
+YAML and JSON are equivalent authoring choices; neither contains executable
+code. Parsing creates native Data, View and Figure objects. It does not
+translate to another configuration language. Routine options become the
+registered parameter dataclass, shared defaults are resolved once, and the same
+objects reach data preparation and drawing.
 
 Sources are experiment folders relative to the results root; paths outside the
 root are rejected, as are unknown routines, unknown parameters and values
@@ -186,7 +199,7 @@ Paul Tol palettes. The selected palette also controls Matplotlib's automatic axe
 colour cycle, so project routines using ordinary ``ax.plot`` or ``ax.scatter``
 inherit the same colours. Line styles and the built-in routines' markers provide
 additional distinctions beyond colour; continuous images default to Cividis.
-An explicit palette in a saved spec is retained. Re-render existing previews to
+An explicit palette in a saved document is retained. Re-render existing previews to
 apply renderer changes.
 
 The Okabe–Ito colours follow Color Universal Design
@@ -195,9 +208,9 @@ The Okabe–Ito colours follow Color Universal Design
 Workspaces
 ----------
 
-Saved specs, evaluator outputs and caches live in a workspace tied to the
+Saved items, evaluator outputs and caches live in a workspace tied to the
 results root, by default ``~/.cache/mlwiz/workspaces/<hash of the root>/``.
-Reopening the dashboard on the same folder shows the same saved specs. Override
+Reopening the dashboard on the same folder shows the same saved items. Override
 the location with ``--workspace`` or the ``MLWIZ_WORKSPACE_HOME`` environment
 variable. A workspace can never be placed inside the results root.
 
@@ -254,7 +267,7 @@ The harness avoids this by making every output go through one registry:
   which values are valid. The dashboard shows them to people; ``mlwiz-plot
   docs`` and ``mlwiz-plot schema`` show them to agents, which then do not need
   to guess metric names or reverse-engineer result folders.
-- **Results stay read-only.** Routines only read results; saved specs and
+- **Results stay read-only.** Routines only read results; saved items and
   evaluator outputs go to the workspace, so no session can corrupt an
   experiment.
 
@@ -275,7 +288,7 @@ Project routines live in a plugin module that is imported with
 ``--plugins``::
 
     mlwiz-dashboard --logdir RESULTS --plugins myproject.analysis
-    mlwiz-plot render spec.json --root RESULTS --plugins myproject.analysis
+    mlwiz-plot render view.yaml --root RESULTS --plugins myproject.analysis
 
 A routine is a parameter dataclass, a ``data`` function that returns a
 DataFrame (cached on the data-stage parameters) and a draw function:
@@ -307,9 +320,9 @@ To build one:
    that renders on the synthetic experiments (``mlwiz-plot examples``). Extend
    your test data if the synthetic experiments lack what the routine needs.
 7. Check it: ``mlwiz-plot docs --plugins myproject.analysis`` for the help
-   text, ``mlwiz-plot render`` on a spec, and a test like
+   text, ``mlwiz-plot render`` on a document, and a test like
    ``tests/analysis/test_render.py::test_documented_plugin_registers_and_renders``.
-8. Save the specs of reported figures next to the manuscript, together with
+8. Save the documents of reported figures next to the manuscript, together with
    the ``--data`` CSV.
 
 Guidelines:
@@ -356,7 +369,7 @@ line, where the user decides to execute it::
 It writes a CSV and its metadata to the workspace. Plot routines read the
 stored output with :meth:`mlwiz.analysis.render.Context.evaluation`; when it is
 missing, the dashboard shows the exact command to run. The dashboard therefore
-never imports model code or loads full pickles, so a spec received from a
+never imports model code or loads full pickles, so a document received from a
 browser cannot execute arbitrary code.
 
 Loading models and data
@@ -493,7 +506,7 @@ Select row groupings that identify each stored summary, or filter the input.
 Choosing spread ``none`` hides stored uncertainty without converting it.
 
 Import, select and reproduce
----------------------------
+----------------------------
 
 ``examples/ANALYSIS_INPUTS`` provides a complete CSV/schema/spec template.
 Import with::
@@ -501,36 +514,209 @@ Import with::
     mlwiz-plot import-input FILE.csv --name NAME --schema SCHEMA.json --root RESULTS --workspace WORKSPACE
 
 The original file path and checksum are retained as provenance; imported data
-live outside the read-only result tree. A spec adds this top-level field
-alongside its ordinary routine and params::
+live outside the read-only result tree. Select stored measurements in a native
+view's data selection::
 
-    "input": {
-      "kind": "artifact",
-      "name": "demo.compression",
-      "x": "fraction",
-      "where": {"method": ["soft"]}
-    }
+    plot: trajectory
+    data:
+      artifact: compression
+      coordinate: fraction
+      where: {method: soft}
+    options:
+      quantities: [result:test_accuracy]
 
-An artifact with empty ``sources`` uses all its stored source labels.
-Selected experiments restrict it by source labels or experiment folder names.
-For evaluator outputs use ``kind: evaluation``, the evaluator's ``name`` and
-full ``params`` including defaults; select the experiment ``sources`` whose
-outputs were cached. Input filters accept run keys, declared dimensions and
-quantity. A missing input produces an error without computation.
+For cached evaluator output use evaluation instead of artifact, and supply its
+parameters and experiment selection in data. Opening a view never runs an
+evaluator. The dashboard's Data selector lists available stored measurements.
 
-Evaluators opt in by passing ``output_schema=SCHEMA`` to ``register_evaluator``.
-Their existing DataFrame return value is validated before being stored.
-Alternatively pass ``--schema SCHEMA.json`` to ``mlwiz-plot evaluate``.
-Existing evaluators without schemas retain their plugin-specific output behavior.
-Emit one selected source's rows per invocation, preserving run and fold
-identifiers from ``run.keys()``.
-
-The dashboard Data input selector lists artifacts and schema-backed evaluator
-outputs. Its coordinate selector chooses a trajectory's sweep axis. Saved specs,
-editor persistence and downloaded JSON preserve the input reference; downloaded
-Python scripts retain the workspace location. CLI render, table and script
-commands accept ``--workspace``. Move workspace data with specs when sharing a
-reproduction; a spec contains a reference, not the data itself.
+CLI render and script commands accept --workspace. Share workspace data with
+the document: a document contains references, not the measurement rows.
 
 Reimporting invalidates the in-memory data cache through its content hash.
 Saved image previews represent the last explicit render.
+
+Readable views and combined figures
+===================================
+
+An analysis document describes what you want to show. It can be YAML or JSON.
+A **view** selects data and a plot or table definition. A **figure** arranges
+plot views on one vector canvas. A **saved item** retains that document; its
+preview is the last rendered output. An **evaluator** produces measurements
+that views can read.
+
+Use one plot with grouping or panel controls when the comparison is uniform.
+Use a figure with several views when panels need different plot types or
+different selections. Common tasks are examples and presets of these reusable
+views; they need not introduce new plotting implementations.
+
+A two-panel figure is written as::
+
+    name: Accuracy and capacity
+    description: Compare learning curves with final model quality and size.
+    data:
+      experiments: [fixed_mlp, adaptive_mlp]
+    columns: 2
+    size: [9, 4]
+    views:
+      - plot: trajectory
+        options:
+          quantities: [scores:validation_main_score]
+      - plot: scatter
+        options:
+          x_quantity: derived:parameter_count
+          y_quantity: result:test_main_score
+
+For one view, omit the views list and write plot or table at the top level.
+Options are the selected definition's documented parameters. Data can select
+experiments, an artifact, or an evaluation with its parameters. A stored input
+may also specify a coordinate and where filters. Artifact and evaluation are
+mutually exclusive.
+
+Figure-level data and style are shared defaults. A view's data replaces the
+shared data selection entirely; its style overrides individual shared style
+settings. This prevents a different panel's experiment selection from
+accidentally retaining a stored artifact reference. Size is [width, height]
+in inches; columns sets the maximum number of panels per row.
+
+The dashboard's Figure layout section creates a second panel from the current
+view. Choose a panel, then edit it with the normal plot controls; change its
+plot type with Choose plot. Render, Save and Download apply to the full figure.
+The configuration preview and clipboard use the readable view vocabulary.
+A combined example is available in Examples.
+
+The same files work with mlwiz-plot render, mlwiz-plot script and mlwiz-table.
+For example::
+
+    mlwiz-plot render examples/ANALYSIS_INPUTS/combined.yaml --root RESULTS -o combined.pdf
+
+Each panel uses the original registered data and drawing routines, drawing into
+a supplied SubFigure. No plot images are pasted into the output. Data export
+includes figure_view, a one-based panel index, to identify each panel's rows.
+Figure composition currently accepts plot views; tables remain separate saved
+items. Plugins support composition by creating their canvas with new_figure(ctx).
+
+Code structure
+--------------
+
+documents.py owns the native model, validation, shared defaults and document
+identity. render.py prepares data and draws a view; figures.py supplies panel
+canvases to those same view routines. inputs.py adapts stored measurement tables
+at the data boundary; filesystem extractors read only actual experiments.
+workspace.py stores named items and rendered previews.
+
+jobs.py owns server-side execution, reuse, cancellation and retention.
+analysis_api.py handles dashboard requests. In the browser,
+analysis_documents.js hydrates and compacts the same native structure,
+analysis_jobs.js watches saved render queues, and custom_plots.js binds
+the editor and picker. The active panel is a reference into the editor document,
+so panel changes do not require copying between two configuration models.
+
+This redesign deliberately removes the former version/kind/routine/sources/params
+execution-spec format. Saved items contain a document. Existing recipe files
+must use plot/table/data/options; there is no compatibility translation in the
+renderer or editor.
+
+Interactive grids
+-----------------
+
+Create grid turns the current plot into the first ordinary view of a figure.
+Add plot chooses another standard plot, or reuse a saved plot from the picker.
+Each card can be expanded, edited, duplicated, reordered or hidden. Collapsing
+a card changes only the editor; Show plot controls whether it is rendered.
+
+Figure controls include columns, physical canvas size, shared x/y labels,
+one shared legend and optional common axis limits. Each plot can independently
+show or hide its title, labels, tick labels and legend. Shared axes require one
+axis per view, with matching scales and directions. Data and plot options stay
+editable through the normal editor when a card is selected.
+
+For example, a two-view grid can use the same data but different plot types::
+
+    columns: 2
+    xlabel: Capacity
+    ylabel: Validation accuracy
+    legend: shared
+    views:
+      - plot: pareto_frontier
+        data: {experiments: [experiment]}
+        options: {objectives: [min:result:validation_capacity, max:result:validation_accuracy]}
+      - plot: scatter
+        data: {experiments: [experiment]}
+        show: {ylabel: false}
+        options: {x_quantity: result:validation_capacity, y_quantity: result:validation_accuracy}
+
+Stored configuration summaries can supply standard Pareto and scatter views.
+They retain config in sampling_unit, explicit n and uncertainty metadata, and
+an explicitly declared is_winner grouping if selected configurations should be
+marked or used as references. These views never expand means into artificial
+training runs or average configuration summaries again.
+
+Saved plots and tables are searchable by name, description, plot type and data reference,
+including the panels of combined figures. The Saved panel groups plots (including
+figures) before tables in collapsible sections. Search opens matching sections;
+clearing it restores their previous collapse choices. Render all and Render missing
+previews still operate on the complete saved collection.
+
+
+Reusable marks across plot types
+--------------------------------
+
+**Curves and profiles** (``trajectory``) and **Scatter and Pareto front**
+(``scatter``) share line, point and bar marks, marker size, line width, opacity,
+horizontal orientation, point annotations and per-series appearance overrides. Curve views also
+support stacked bars, individual observation marks and labels, and uncertainty as a band,
+error bars or no interval. Axis tick labels and horizontal, vertical or identity
+reference lines are shared controls across the standard plots.
+
+For imported curves, choose a numeric coordinate and one or more quantities.
+A supplied summary retains its mean, count and uncertainty convention; MLWiz
+does not reconstruct runs or average unrelated summaries. ``spread: stored``
+uses an explicitly supplied interval, including a reported interval whose
+convention is not available. Such intervals cannot be relabelled as sample SD.
+Individual observations are needed for run marks and scatter mean overlays.
+
+``series_styles`` overrides existing series by their legend label, for example::
+
+   series_styles:
+     Soft pruning:
+       color: '#0072B2'
+       marker: o
+       line_width: 1.8
+     Standalone depth policy:
+       mark: points
+
+An optional value display floor affects drawing only, which is useful when a
+logarithmic axis contains zero or negative changes; exported values stay raw.
+The grid's **Use selected appearance for all plots** applies shared compatible
+mark settings as well as venue/palette style, without changing sampling units
+or uncertainty definitions.
+
+
+Click-to-style previews
+-----------------------
+
+Editor previews are interactive SVGs for every registered plot type. Click a
+curve, point series, bar, filled area, label, tick, legend or background to open
+its style dialog. Fields depend on the object: colours, opacity, line and marker
+settings, fill patterns, text/font settings, or colour maps and limits.
+The object chooser also reaches hidden objects whose style you want to restore.
+A point-series edit changes all points in that rendered series; bars and text
+objects can be edited individually.
+
+Styles are stored under the owning view's ``objects`` mapping (or the figure's
+mapping for shared labels and decorations). They follow a view when a grid is
+reordered and apply to PNG, SVG and PDF exports. Editing style does not change
+data, sampling units, aggregation or cached measurements.
+
+**Reset object style** restores the selected object's configured appearance.
+The preview toolbar can undo the last object edit or reset clicked-object styles
+across the figure. Undo refuses to overwrite a figure that has since changed.
+An out-of-date preview cannot apply an edit to another plot.
+
+Object identities describe rendered artists. Replacing a plot type or changing
+its structure may remove an object; unmatched styles remain harmless until
+reset. Style fields are validated against an explicit property whitelist, and
+editor SVGs are sanitized before being placed in the page.
+
+Run frontend tests with ``npm ci --prefix tests/ui --ignore-scripts`` followed
+by ``node --test tests/ui/*.cjs``.

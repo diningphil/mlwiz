@@ -2277,8 +2277,8 @@ _ANALYSIS_POST_ROUTES = {
     "/api/analysis/input-context": "input_context",
     "/api/analysis/jobs/start": "start_render_job",
     "/api/analysis/jobs/cancel": "cancel_render_job",
-    "/api/analysis/specs": "save_spec",
-    "/api/analysis/specs/delete": "delete_spec",
+    "/api/analysis/items": "save_item",
+    "/api/analysis/items/delete": "delete_item",
     "/api/analysis/cache/reset": "clear_cache",
 }
 
@@ -2312,8 +2312,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(service.thumbnail(query.get("id", [""])[0]))
             elif parsed.path == "/api/analysis/jobs":
                 self._send_json(service.render_job(query.get("id", [""])[0], query.get("mode", ["bulk"])[0]))
-            elif parsed.path == "/api/analysis/specs":
-                self._send_json({"specs": service.list_specs(), "workspace": str(service.workspace.folder)})
+            elif parsed.path == "/api/analysis/items":
+                self._send_json({"items": service.list_items(), "workspace": str(service.workspace.folder)})
             else:
                 self._send_error(HTTPStatus.NOT_FOUND, "Page not found.")
         except (ValueError, KeyError, FileNotFoundError, LookupError) as error:

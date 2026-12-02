@@ -3,9 +3,9 @@
 Examples::
 
     mlwiz-plot list
-    mlwiz-plot render spec.json --root RESULTS -o figure.pdf --data figure.csv
+    mlwiz-plot render document.json --root RESULTS -o figure.pdf --data figure.csv
     mlwiz-plot evaluate my_evaluator --root RESULTS --source MLP/exp --params '{"batch": 1}'
-    mlwiz-table spec.json --root RESULTS --format latex -o table.tex
+    mlwiz-table document.json --root RESULTS --format latex -o table.tex
 """
 
 from __future__ import annotations
@@ -16,15 +16,22 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from mlwiz.analysis import registry, render
-from mlwiz.analysis import spec as spec_module
+from mlwiz.analysis import registry, render, documents
 from mlwiz.analysis.extract import Source
 from mlwiz.analysis.workspace import Workspace
 
 
 def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--plugins", default="", help="Comma-separated modules that register project routines.")
-    parser.add_argument("--project-root", default=".", help="Folder added to sys.path so plugin modules import.")
+    parser.add_argument(
+        "--plugins",
+        default="",
+        help="Comma-separated modules that register project routines.",
+    )
+    parser.add_argument(
+        "--project-root",
+        default=".",
+        help="Folder added to sys.path so plugin modules import.",
+    )
 
 
 def _setup(args) -> None:
@@ -34,11 +41,11 @@ def _setup(args) -> None:
     registry.load_plugins([m for m in args.plugins.split(",") if m.strip()])
 
 
-def _read_spec(path: str) -> dict:
+def _read_document(path: str) -> dict:
     text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
-    payload = json.loads(text)
-    if isinstance(payload, dict) and "spec" in payload and "routine" not in payload:
-        payload = payload["spec"]
+    payload = documents.loads(text)
+    if isinstance(payload, dict) and "document" in payload:
+        payload = payload["document"]
     return payload
 
 
@@ -54,7 +61,9 @@ def _list(args) -> int:
         if args.verbose:
             for item in registry.schema(routine.params):
                 choices = f" one of {item['choices']}" if item["choices"] else ""
-                print(f"            {item['name']}: {item['type']} = {item['default']!r}{choices}  [{item['stage']}] {item['help']}")
+                print(
+                    f"            {item['name']}: {item['type']} = {item['default']!r}{choices}  [{item['stage']}] {item['help']}"
+                )
     return 0
 
 
@@ -64,17 +73,25 @@ def _schema(args) -> int:
 
 
 def _docs(args) -> int:
-    items = [r for r in registry.routines() if not args.builtins or r.origin.startswith("mlwiz.")]
+    items = [
+        r
+        for r in registry.routines()
+        if not args.builtins or r.origin.startswith("mlwiz.")
+    ]
     print(registry.reference_rst(items), end="")
     return 0
 
 
 def _render_plot(args) -> int:
     root = Path(args.root).expanduser().resolve()
-    payload = _read_spec(args.spec)
-    result = render.render_plot(payload, root=root, workspace=_workspace(args, root))
+    payload = _read_document(args.document)
+    if documents.kind(payload) != "plot":
+        raise ValueError("Use mlwiz-table for a table document.")
+    result = render.render(payload, root=root, workspace=_workspace(args, root))
     output = Path(args.output)
-    output.write_bytes(render.figure_bytes(result.figure, output.suffix.lstrip(".") or "pdf"))
+    output.write_bytes(
+        render.figure_bytes(result.figure, output.suffix.lstrip(".") or "pdf")
+    )
     if args.data:
         result.data.to_csv(args.data, index=False)
     for warning in result.warnings:
@@ -85,10 +102,19 @@ def _render_plot(args) -> int:
 
 def _script(args) -> int:
     root = Path(args.root).expanduser().resolve()
-    payload = _read_spec(args.spec)
-    spec_module.parse(payload, root)
+    payload = _read_document(args.document)
+    documents.validate(payload, root)
     plugins = [m for m in args.plugins.split(",") if m.strip()]
-    print(render.python_script(payload, root=root, plugins=plugins, fmt=args.format, workspace=_workspace(args, root).folder))
+    exporter = documents.python_script
+    print(
+        exporter(
+            payload,
+            root=root,
+            plugins=plugins,
+            fmt=args.format,
+            workspace=_workspace(args, root).folder,
+        )
+    )
     return 0
 
 
@@ -96,7 +122,7 @@ def _evaluate(args) -> int:
     root = Path(args.root).expanduser().resolve()
     routine = registry.get(args.name, registry.EVALUATOR)
     params = registry.parse_params(routine.params, json.loads(args.params or "{}"))
-    path = spec_module.resolve_source_path(args.source, root)
+    path = documents.resolve_source_path(args.source, root)
     source = Source(args.label or path.name, path)
     workspace = _workspace(args, root)
     ctx = render.Context(sources=[source], root=root, workspace=workspace)
@@ -106,11 +132,22 @@ def _evaluate(args) -> int:
         output_schema = json.loads(Path(args.schema).read_text())
     if output_schema is not None:
         from mlwiz.analysis.inputs import validate
+
         frame, output_schema = validate(frame, output_schema)
     values = registry.params_to_dict(params)
     key = render.evaluation_key(routine.name, values, source)
     written = workspace.write_evaluation(
-        routine.name, key, frame, {"evaluator": routine.name, "origin": routine.origin, "params": values, "source": str(source.path), "rows": len(frame), **({"schema": output_schema} if output_schema else {})}
+        routine.name,
+        key,
+        frame,
+        {
+            "evaluator": routine.name,
+            "origin": routine.origin,
+            "params": values,
+            "source": str(source.path),
+            "rows": len(frame),
+            **({"schema": output_schema} if output_schema else {}),
+        },
     )
     print(written)
     return 0
@@ -119,11 +156,20 @@ def _evaluate(args) -> int:
 def _import_input(args) -> int:
     import hashlib
     from mlwiz.analysis.inputs import import_frame, read_csv
+
     root = Path(args.root).expanduser().resolve()
     path = Path(args.csv)
     schema = json.loads(Path(args.schema).read_text())
-    written = import_frame(_workspace(args, root), args.name, read_csv(path, schema), schema,
-                           {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    written = import_frame(
+        _workspace(args, root),
+        args.name,
+        read_csv(path, schema),
+        schema,
+        {
+            "path": str(path.resolve()),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        },
+    )
     print(written)
     return 0
 
@@ -138,54 +184,96 @@ def _examples(args) -> int:
 
 def plot_main(argv: Optional[list[str]] = None) -> int:
     """Entry point of ``mlwiz-plot``."""
-    parser = argparse.ArgumentParser(prog="mlwiz-plot", description="Render MLWiz analysis specs and run evaluators.")
+    parser = argparse.ArgumentParser(
+        prog="mlwiz-plot", description="Render MLWiz analysis items and run evaluators."
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
     listing = commands.add_parser("list", help="List registered routines.")
     listing.add_argument("--kind", choices=registry.KINDS)
-    listing.add_argument("-v", "--verbose", action="store_true", help="Show parameters.")
+    listing.add_argument(
+        "-v", "--verbose", action="store_true", help="Show parameters."
+    )
     _common(listing)
     listing.set_defaults(handler=_list)
 
-    schema = commands.add_parser("schema", help="Print one routine's parameter schema as JSON.")
+    schema = commands.add_parser(
+        "schema", help="Print one routine's parameter schema as JSON."
+    )
     schema.add_argument("name")
     _common(schema)
     schema.set_defaults(handler=_schema)
 
-    docs = commands.add_parser("docs", help="Print the routine reference (help, requirements, parameters) as reStructuredText.")
-    docs.add_argument("--builtins", action="store_true", help="Only MLWiz routines, not plugins.")
+    docs = commands.add_parser(
+        "docs",
+        help="Print the routine reference (help, requirements, parameters) as reStructuredText.",
+    )
+    docs.add_argument(
+        "--builtins", action="store_true", help="Only MLWiz routines, not plugins."
+    )
     _common(docs)
     docs.set_defaults(handler=_docs)
 
-    rendering = commands.add_parser("render", help="Render a plot spec (JSON file, '-' for stdin).")
-    rendering.add_argument("spec")
-    rendering.add_argument("--root", default=".", help="Folder that source paths are relative to.")
-    rendering.add_argument("-o", "--output", default="figure.pdf", help="Output file; the suffix selects pdf, png, svg or pgf.")
+    rendering = commands.add_parser(
+        "render", help="Render a plot document (JSON file, '-' for stdin)."
+    )
+    rendering.add_argument("document")
+    rendering.add_argument(
+        "--root", default=".", help="Folder that source paths are relative to."
+    )
+    rendering.add_argument(
+        "-o",
+        "--output",
+        default="figure.pdf",
+        help="Output file; the suffix selects pdf, png, svg or pgf.",
+    )
     rendering.add_argument("--data", help="Also write the plotted data as CSV.")
-    rendering.add_argument("--workspace", help="Workspace folder holding evaluator outputs.")
+    rendering.add_argument(
+        "--workspace", help="Workspace folder holding evaluator outputs."
+    )
     _common(rendering)
     rendering.set_defaults(handler=_render_plot)
 
-    script = commands.add_parser("script", help="Print a Python script that re-renders a spec.")
-    script.add_argument("spec")
+    script = commands.add_parser(
+        "script", help="Print a Python script that re-renders a document."
+    )
+    script.add_argument("document")
     script.add_argument("--root", default=".")
-    script.add_argument("--workspace", help="Workspace holding the spec's stored inputs.")
+    script.add_argument(
+        "--workspace", help="Workspace holding the document's stored inputs."
+    )
     script.add_argument("--format", default="pdf", choices=["pdf", "png", "svg", "pgf"])
     _common(script)
     script.set_defaults(handler=_script)
 
-    evaluate = commands.add_parser("evaluate", help="Run a registered evaluator and store its output in the workspace.")
+    evaluate = commands.add_parser(
+        "evaluate",
+        help="Run a registered evaluator and store its output in the workspace.",
+    )
     evaluate.add_argument("name")
     evaluate.add_argument("--root", default=".")
-    evaluate.add_argument("--source", required=True, help="Experiment folder (relative to --root).")
-    evaluate.add_argument("--label", default="", help="Source label (default: folder name).")
-    evaluate.add_argument("--params", default="{}", help="Evaluator parameters as JSON.")
-    evaluate.add_argument("--workspace", help="Workspace folder (default: per-root cache folder).")
-    evaluate.add_argument("--schema", help="Output schema JSON; overrides the evaluator's declaration.")
+    evaluate.add_argument(
+        "--source", required=True, help="Experiment folder (relative to --root)."
+    )
+    evaluate.add_argument(
+        "--label", default="", help="Source label (default: folder name)."
+    )
+    evaluate.add_argument(
+        "--params", default="{}", help="Evaluator parameters as JSON."
+    )
+    evaluate.add_argument(
+        "--workspace", help="Workspace folder (default: per-root cache folder)."
+    )
+    evaluate.add_argument(
+        "--schema", help="Output schema JSON; overrides the evaluator's declaration."
+    )
     _common(evaluate)
     evaluate.set_defaults(handler=_evaluate)
 
-    imported = commands.add_parser("import-input", help="Validate and import a CSV for existing plot/table routines.")
+    imported = commands.add_parser(
+        "import-input",
+        help="Validate and import a CSV for existing plot/table routines.",
+    )
     imported.add_argument("csv")
     imported.add_argument("--name", required=True)
     imported.add_argument("--schema", required=True)
@@ -194,7 +282,9 @@ def plot_main(argv: Optional[list[str]] = None) -> int:
     _common(imported)
     imported.set_defaults(handler=_import_input)
 
-    example = commands.add_parser("examples", help="Write the synthetic example experiments.")
+    example = commands.add_parser(
+        "examples", help="Write the synthetic example experiments."
+    )
     example.add_argument("folder")
     _common(example)
     example.set_defaults(handler=_examples)
@@ -210,10 +300,14 @@ def plot_main(argv: Optional[list[str]] = None) -> int:
 
 def table_main(argv: Optional[list[str]] = None) -> int:
     """Entry point of ``mlwiz-table``."""
-    parser = argparse.ArgumentParser(prog="mlwiz-table", description="Render an MLWiz table spec.")
-    parser.add_argument("spec", help="Table spec JSON file ('-' for stdin).")
+    parser = argparse.ArgumentParser(
+        prog="mlwiz-table", description="Render an MLWiz table document."
+    )
+    parser.add_argument("document", help="Table document JSON file ('-' for stdin).")
     parser.add_argument("--root", default=".")
-    parser.add_argument("--format", default="markdown", choices=["markdown", "latex", "html", "csv"])
+    parser.add_argument(
+        "--format", default="markdown", choices=["markdown", "latex", "html", "csv"]
+    )
     parser.add_argument("--caption", default="")
     parser.add_argument("--label", default="")
     parser.add_argument("-o", "--output", help="Output file (default: stdout).")
@@ -224,7 +318,10 @@ def table_main(argv: Optional[list[str]] = None) -> int:
     _setup(args)
     try:
         root = Path(args.root).expanduser().resolve()
-        result = render.render_table(_read_spec(args.spec), root=root, workspace=_workspace(args, root))
+        payload = _read_document(args.document)
+        if documents.kind(payload) != "table":
+            raise ValueError("mlwiz-table needs a table document.")
+        result = render.render(payload, root=root, workspace=_workspace(args, root))
     except (ValueError, KeyError, LookupError, FileNotFoundError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

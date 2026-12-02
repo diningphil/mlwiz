@@ -150,19 +150,100 @@ def param(
 class AxesParams:
     """Axis controls shared by every plot routine; all only affect drawing."""
 
-    xmin: Optional[float] = param(None, "Lower x-axis limit (empty: automatic).", stage="draw", section="axes", label="x min")
-    xmax: Optional[float] = param(None, "Upper x-axis limit (empty: automatic).", stage="draw", section="axes", label="x max")
-    ymin: Optional[float] = param(None, "Lower y-axis limit (empty: automatic).", stage="draw", section="axes", label="y min")
-    ymax: Optional[float] = param(None, "Upper y-axis limit (empty: automatic).", stage="draw", section="axes", label="y max")
-    xscale: str = param("linear", "x-axis scale.", choices=["linear", "log", "symlog", "logit"], stage="draw", section="axes", label="x scale")
-    yscale: str = param("linear", "y-axis scale.", choices=["linear", "log", "symlog", "logit"], stage="draw", section="axes", label="y scale")
-    xlabel: str = param("", "x-axis label (empty: automatic).", stage="draw", section="axes", label="x label")
-    ylabel: str = param("", "y-axis label (empty: automatic).", stage="draw", section="axes", label="y label")
+    xmin: Optional[float] = param(
+        None,
+        "Lower x-axis limit (empty: automatic).",
+        stage="draw",
+        section="axes",
+        label="x min",
+    )
+    xmax: Optional[float] = param(
+        None,
+        "Upper x-axis limit (empty: automatic).",
+        stage="draw",
+        section="axes",
+        label="x max",
+    )
+    ymin: Optional[float] = param(
+        None,
+        "Lower y-axis limit (empty: automatic).",
+        stage="draw",
+        section="axes",
+        label="y min",
+    )
+    ymax: Optional[float] = param(
+        None,
+        "Upper y-axis limit (empty: automatic).",
+        stage="draw",
+        section="axes",
+        label="y max",
+    )
+    xscale: str = param(
+        "linear",
+        "x-axis scale.",
+        choices=["linear", "log", "symlog", "logit"],
+        stage="draw",
+        section="axes",
+        label="x scale",
+    )
+    yscale: str = param(
+        "linear",
+        "y-axis scale.",
+        choices=["linear", "log", "symlog", "logit"],
+        stage="draw",
+        section="axes",
+        label="y scale",
+    )
+    xlabel: str = param(
+        "",
+        "x-axis label (empty: automatic).",
+        stage="draw",
+        section="axes",
+        label="x label",
+    )
+    ylabel: str = param(
+        "",
+        "y-axis label (empty: automatic).",
+        stage="draw",
+        section="axes",
+        label="y label",
+    )
+    xticks: dict = param(
+        {},
+        "Tick positions mapped to labels; empty uses automatic ticks.",
+        stage="draw",
+        section="axes",
+        label="x tick labels",
+    )
+    yticks: dict = param(
+        {},
+        "Tick positions mapped to labels; empty uses automatic ticks.",
+        stage="draw",
+        section="axes",
+        label="y tick labels",
+    )
+    reference_lines: dict = param(
+        {},
+        "Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.",
+        stage="draw",
+        section="axes",
+        label="reference lines",
+    )
     title: str = param("", "Panel title (empty: none).", stage="draw", section="axes")
     legend: str = param(
         "best",
         "Legend placement.",
-        choices=["best", "upper right", "upper left", "lower right", "lower left", "center right", "outside right", "below", "none"],
+        choices=[
+            "best",
+            "upper right",
+            "upper left",
+            "lower right",
+            "lower left",
+            "center right",
+            "outside right",
+            "below",
+            "none",
+        ],
         stage="draw",
         section="axes",
     )
@@ -214,12 +295,12 @@ class Routine:
         """The first template, kept for callers that expect a single example."""
         if self.templates is None:
             return None
-        return lambda: self.template_specs()[0]
+        return lambda: self.template_documents()[0]
 
-    def template_specs(self) -> list[dict[str, Any]]:
+    def template_documents(self) -> list[dict[str, Any]]:
         if self.templates is None:
             return []
-        return [{"kind": self.kind, "routine": self.name, **spec} for spec in self.templates()]
+        return [{self.kind: self.name, **spec} for spec in self.templates()]
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -235,7 +316,11 @@ class Routine:
             "requires": self.requires,
             "params": schema(self.params),
             "has_example": self.templates is not None,
-            **({"output_schema": self.output_schema} if self.output_schema is not None else {}),
+            **(
+                {"output_schema": self.output_schema}
+                if self.output_schema is not None
+                else {}
+            ),
         }
 
 
@@ -263,15 +348,29 @@ def reference_rst(items: Sequence[Routine]) -> str:
             lines += [heading, "~" * len(heading), ""]
             info = routine.help or routine_help(routine.description)
             lines += [_rst_text(info["summary"]), ""]
-            for title, entries in (("Requires", info["requires"]), ("How to", info["how_to"]), ("Pitfalls", info["pitfalls"])):
+            for title, entries in (
+                ("Requires", info["requires"]),
+                ("How to", info["how_to"]),
+                ("Pitfalls", info["pitfalls"]),
+            ):
                 if entries:
-                    lines += [f"**{title}**", ""] + [f"- {_rst_text(entry)}" for entry in entries] + [""]
+                    lines += (
+                        [f"**{title}**", ""]
+                        + [f"- {_rst_text(entry)}" for entry in entries]
+                        + [""]
+                    )
             fields = schema(routine.params)
             if fields:
                 lines += ["**Parameters**", ""]
                 for item in fields:
-                    choices = f" One of {', '.join(f'``{c}``' for c in item['choices'])}." if item["choices"] else ""
-                    lines.append(f"- ``{item['name']}`` (default ``{item['default']!r}``): {_rst_text(item['help'])}{choices}")
+                    choices = (
+                        f" One of {', '.join(f'``{c}``' for c in item['choices'])}."
+                        if item["choices"]
+                        else ""
+                    )
+                    lines.append(
+                        f"- ``{item['name']}`` (default ``{item['default']!r}``): {_rst_text(item['help'])}{choices}"
+                    )
                 lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -313,7 +412,13 @@ def _layout(layout: Optional[Sequence], params: type) -> list[dict[str, Any]]:
     listed = {entry["section"] for entry in entries}
     for section in DEFAULT_LAYOUT:
         if section in used and section not in listed:
-            entries.append({"section": section, "title": SECTIONS[section], "collapsed": section == "runs"})
+            entries.append(
+                {
+                    "section": section,
+                    "title": SECTIONS[section],
+                    "collapsed": section == "runs",
+                }
+            )
     return [entry for entry in entries if entry["section"] in used]
 
 
@@ -344,7 +449,9 @@ def _make(
     _check_params(params)
     origin = function.__module__
     if tier is None:
-        tier = STANDARD if origin.startswith("mlwiz.") and kind != EVALUATOR else SPECIAL
+        tier = (
+            STANDARD if origin.startswith("mlwiz.") and kind != EVALUATOR else SPECIAL
+        )
     if tier not in TIERS:
         raise ValueError(f"tier must be one of {TIERS}.")
     unknown = sorted(set(requires or {}) - set(REQUIREMENTS))
@@ -360,7 +467,14 @@ def _make(
         render=function,
         templates=_templates(templates, example),
         origin=origin,
-        category=category or ("Project" if tier == SPECIAL else "Tables" if kind == TABLE else "Comparisons"),
+        category=category
+        or (
+            "Project"
+            if tier == SPECIAL
+            else "Tables"
+            if kind == TABLE
+            else "Comparisons"
+        ),
         tier=tier,
         help=help or routine_help(description),
         layout=_layout(layout, params),
@@ -392,7 +506,24 @@ def register_plot(
     """
 
     def decorator(draw: Callable) -> Callable:
-        _register(_make(name, PLOT, params, data, draw, title, description, templates, example, category, tier, help, layout, requires))
+        _register(
+            _make(
+                name,
+                PLOT,
+                params,
+                data,
+                draw,
+                title,
+                description,
+                templates,
+                example,
+                category,
+                tier,
+                help,
+                layout,
+                requires,
+            )
+        )
         return draw
 
     return decorator
@@ -416,7 +547,24 @@ def register_table(
     """Register ``format(frame, params, ctx) -> DataFrame`` that lays out a table."""
 
     def decorator(format_: Callable) -> Callable:
-        _register(_make(name, TABLE, params, data, format_, title, description, templates, example, category, tier, help, layout, requires))
+        _register(
+            _make(
+                name,
+                TABLE,
+                params,
+                data,
+                format_,
+                title,
+                description,
+                templates,
+                example,
+                category,
+                tier,
+                help,
+                layout,
+                requires,
+            )
+        )
         return format_
 
     return decorator
@@ -441,7 +589,22 @@ def register_evaluator(
     """
 
     def decorator(evaluate: Callable) -> Callable:
-        routine = _make(name, EVALUATOR, params, None, evaluate, title, description, None, None, category, SPECIAL, help, None, None)
+        routine = _make(
+            name,
+            EVALUATOR,
+            params,
+            None,
+            evaluate,
+            title,
+            description,
+            None,
+            None,
+            category,
+            SPECIAL,
+            help,
+            None,
+            None,
+        )
         routine.output_schema = output_schema
         _register(routine)
         return evaluate
@@ -479,7 +642,11 @@ def get(name: str, kind: Optional[str] = None) -> Routine:
         with _LOCK:
             names = list(_ROUTINES)
         close = difflib.get_close_matches(name, names, n=1, cutoff=0.6)
-        hint = f" Did you mean '{close[0]}'?" if close else " Is the plugin that registers it loaded (--plugins)?"
+        hint = (
+            f" Did you mean '{close[0]}'?"
+            if close
+            else " Is the plugin that registers it loaded (--plugins)?"
+        )
         raise KeyError(f"No routine named '{name}' is registered.{hint}")
     if kind is not None and routine.kind != kind:
         raise KeyError(f"Routine '{name}' is a {routine.kind}, not a {kind}.")
@@ -614,8 +781,12 @@ def parse_params(params: type, values: Optional[dict[str, Any]]) -> Any:
         hints_text = []
         for name in unknown:
             close = difflib.get_close_matches(name, list(known), n=1, cutoff=0.6)
-            hints_text.append(f"'{name}'" + (f" (did you mean '{close[0]}'?)" if close else ""))
-        raise ValueError(f"Unknown parameter(s): {', '.join(hints_text)}. Valid parameters: {', '.join(known)}.")
+            hints_text.append(
+                f"'{name}'" + (f" (did you mean '{close[0]}'?)" if close else "")
+            )
+        raise ValueError(
+            f"Unknown parameter(s): {', '.join(hints_text)}. Valid parameters: {', '.join(known)}."
+        )
     kwargs = {}
     for name, item in known.items():
         if name not in values:
@@ -629,7 +800,9 @@ def parse_params(params: type, values: Optional[dict[str, Any]]) -> Any:
             candidates = value if isinstance(value, list) else [value]
             invalid = [v for v in candidates if v not in choices]
             if invalid:
-                raise ValueError(f"Parameter '{name}' must be one of {choices}; got {', '.join(map(repr, invalid))}.")
+                raise ValueError(
+                    f"Parameter '{name}' must be one of {choices}; got {', '.join(map(repr, invalid))}."
+                )
         kwargs[name] = value
     return params(**kwargs)
 
@@ -641,7 +814,10 @@ def params_to_dict(instance: Any) -> dict[str, Any]:
 
 def split_stages(params: type, values: dict[str, Any]) -> tuple[dict, dict]:
     """Split parameter values into data-stage and draw-stage dictionaries."""
-    stages = {item.name: item.metadata.get("stage", "data") for item in dataclasses.fields(params)}
+    stages = {
+        item.name: item.metadata.get("stage", "data")
+        for item in dataclasses.fields(params)
+    }
     data = {k: v for k, v in values.items() if stages.get(k, "data") == "data"}
     draw = {k: v for k, v in values.items() if stages.get(k) == "draw"}
     return data, draw

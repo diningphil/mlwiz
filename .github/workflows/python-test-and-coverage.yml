@@ -53,6 +53,17 @@ jobs:
           --show-source
           --statistics
 
+      - name: Set up Node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install dashboard test dependencies
+        run: npm ci --prefix tests/ui --ignore-scripts
+
+      - name: Test dashboard frontend
+        run: node --test tests/ui/*.cjs
+
   tests:
     name: Tests (Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}

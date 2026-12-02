@@ -6,14 +6,14 @@ Routine reference
 Training curves
 ---------------
 
-``trajectory`` (plot): Training trajectories
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``trajectory`` (plot): Curves and profiles
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 How logged quantities evolve during training: the mean over runs with a band for the spread.
 
 **Requires**
 
-- Per-epoch histories in metrics\_data.torch (every MLWiz run writes them).
+- Per-epoch histories, or typed stored observations/summaries with a numeric coordinate.
 
 **How to**
 
@@ -42,15 +42,30 @@ How logged quantities evolve during training: the mean over runs with a band for
 - ``yscale`` (default ``'linear'``): y-axis scale. One of ``linear``, ``log``, ``symlog``, ``logit``.
 - ``xlabel`` (default ``''``): x-axis label (empty: automatic).
 - ``ylabel`` (default ``''``): y-axis label (empty: automatic).
+- ``xticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``yticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
+- ``point_labels`` (default ``{}``): Optional coordinate-to-text annotations, drawn next to each measured point or bar.
+- ``value_floor`` (default ``None``): Optional display floor for values, useful on logarithmic axes; exported data stays unchanged.
+- ``mark`` (default ``'line'``): Draw connected lines, separate points or bars. One of ``line``, ``points``, ``bar``.
+- ``uncertainty`` (default ``'band'``): How to display the chosen spread. One of ``band``, ``bars``, ``none``.
+- ``horizontal`` (default ``False``): Swap the value and coordinate axes.
+- ``stacked`` (default ``False``): Stack bar series instead of placing them side by side.
+- ``marker_size`` (default ``3.0``): Marker diameter in points (0 hides markers).
+- ``line_width`` (default ``1.2``): Line width in points.
+- ``opacity`` (default ``1.0``): Mark opacity from 0 to 1.
+- ``series_styles`` (default ``{}``): Override individual series by legend label: colour, marker, linestyle, label, mark or opacity.
 - ``quantities`` (default ``['scores:validation_main_score']``): Histories to plot (wildcards allowed, e.g. width:width\_\*).
 - ``group_by`` (default ``['source']``): One curve per combination of these.
 - ``panel_by`` (default ``'quantity'``): One panel per value of this (none: single panel).
 - ``unit`` (default ``'epoch'``): x-axis unit. One of ``epoch``, ``step``.
 - ``smoothing`` (default ``1``): Centered moving-average window in epochs (1: none).
-- ``spread`` (default ``'std'``): Band around the mean across runs. One of ``std``, ``sample_std``, ``sem``, ``ci95``, ``minmax``, ``none``.
+- ``spread`` (default ``'std'``): Spread across independent observations; stored preserves a supplied summary exactly. One of ``std``, ``sample_std``, ``sem``, ``ci95``, ``minmax``, ``none``, ``stored``.
 - ``show_runs`` (default ``False``): Also draw every run as a thin line.
+- ``run_labels`` (default ``False``): Include individual observation identities in the legend.
+- ``run_mark`` (default ``'line'``): How individual observations are drawn when Show runs is enabled. One of ``line``, ``points``, ``bar``.
 - ``max_points`` (default ``500``): Downsample each curve to at most this many points.
 - ``columns`` (default ``3``): Maximum panels per row.
 - ``sharey`` (default ``False``): Share the y axis across panels.
@@ -111,6 +126,9 @@ The search grid at a glance: one cell per combination of two hyperparameters, co
 - ``yscale`` (default ``'linear'``): y-axis scale. One of ``linear``, ``log``, ``symlog``, ``logit``.
 - ``xlabel`` (default ``''``): x-axis label (empty: automatic).
 - ``ylabel`` (default ``''``): y-axis label (empty: automatic).
+- ``xticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``yticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``x_hyperparameter`` (default ``''``): Hyperparameter on the x axis.
@@ -155,6 +173,9 @@ How a value changes with one hyperparameter: the mean over runs at each hyperpar
 - ``yscale`` (default ``'linear'``): y-axis scale. One of ``linear``, ``log``, ``symlog``, ``logit``.
 - ``xlabel`` (default ``''``): x-axis label (empty: automatic).
 - ``ylabel`` (default ``''``): y-axis label (empty: automatic).
+- ``xticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``yticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``hyperparameter`` (default ``''``): Hyperparameter on the x axis (dotted path).
@@ -235,6 +256,9 @@ Trade-offs between two or more objectives: the frontier holds the points that no
 - ``yscale`` (default ``'linear'``): y-axis scale. One of ``linear``, ``log``, ``symlog``, ``logit``.
 - ``xlabel`` (default ``''``): x-axis label (empty: automatic).
 - ``ylabel`` (default ``''``): y-axis label (empty: automatic).
+- ``xticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``yticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``x_quantity`` (default ``''``): Value on the x axis (empty: the first objective).
@@ -244,7 +268,10 @@ Trade-offs between two or more objectives: the frontier holds the points that no
 - ``relative`` (default ``False``): Show both axes as % of the selected configuration of each panel (needs model-selection runs).
 - ``mark_selected`` (default ``True``): Mark the configuration MLWiz selected with a star.
 - ``show_dominated`` (default ``True``): Also draw the points that are not on the frontier, faded.
-- ``connect`` (default ``True``): Join frontier points with a staircase (only when the axes are the two objectives).
+- ``connect`` (default ``True``): Join frontier points using the chosen connector (only when the axes are the two objectives).
+- ``connector`` (default ``'step'``): How frontier points are connected; lines are visual guides between measured points. One of ``step``, ``line``.
+- ``frontier_color`` (default ``'auto'``): Frontier colour (auto follows the plot palette).
+- ``dominated_color`` (default ``'auto'``): Dominated point colour (auto follows each series).
 - ``annotate`` (default ``False``): Label frontier points with their configuration id.
 - ``error_bars`` (default ``False``): level=config: draw std error bars on frontier points.
 - ``columns`` (default ``3``): Maximum panels per row.
@@ -286,6 +313,9 @@ How one value is distributed across runs: box, violin, strip, histogram or bar w
 - ``yscale`` (default ``'linear'``): y-axis scale. One of ``linear``, ``log``, ``symlog``, ``logit``.
 - ``xlabel`` (default ``''``): x-axis label (empty: automatic).
 - ``ylabel`` (default ``''``): y-axis label (empty: automatic).
+- ``xticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``yticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``quantity`` (default ``'result:test_main_score'``): Value per run (history at the chosen epoch, result:\*, derived:\*).
@@ -361,6 +391,9 @@ How performance (or any value) scales with the amount of training data each run 
 - ``yscale`` (default ``'linear'``): y-axis scale. One of ``linear``, ``log``, ``symlog``, ``logit``.
 - ``xlabel`` (default ``''``): x-axis label (empty: automatic).
 - ``ylabel`` (default ``''``): y-axis label (empty: automatic).
+- ``xticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``yticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``hyperparameter`` (default ``''``): Numeric hyperparameter holding the amount of training data of each run (a fraction or a count).
@@ -435,6 +468,9 @@ One value per experiment side by side, from the final runs or from assessment\_r
 - ``yscale`` (default ``'linear'``): y-axis scale. One of ``linear``, ``log``, ``symlog``, ``logit``.
 - ``xlabel`` (default ``''``): x-axis label (empty: automatic).
 - ``ylabel`` (default ``''``): y-axis label (empty: automatic).
+- ``xticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``yticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
 - ``quantity`` (default ``'result:test_main_score'``): Value to compare (final runs) or assessment:<split>\_<metric>.
@@ -474,8 +510,22 @@ Two values of each run (or each configuration's mean) against each other.
 - ``yscale`` (default ``'linear'``): y-axis scale. One of ``linear``, ``log``, ``symlog``, ``logit``.
 - ``xlabel`` (default ``''``): x-axis label (empty: automatic).
 - ``ylabel`` (default ``''``): y-axis label (empty: automatic).
+- ``xticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``yticks`` (default ``{}``): Tick positions mapped to labels; empty uses automatic ticks.
+- ``reference_lines`` (default ``{}``): Optional horizontal/vertical lists of {value, label} references, and identity: true for y=x.
 - ``title`` (default ``''``): Panel title (empty: none).
 - ``legend`` (default ``'best'``): Legend placement. One of ``best``, ``upper right``, ``upper left``, ``lower right``, ``lower left``, ``center right``, ``outside right``, ``below``, ``none``.
+- ``point_labels`` (default ``{}``): Optional coordinate-to-text annotations, drawn next to each measured point or bar.
+- ``value_floor`` (default ``None``): Optional display floor for values, useful on logarithmic axes; exported data stays unchanged.
+- ``mark`` (default ``'points'``): Draw points, a connected curve or bars. One of ``points``, ``line``, ``bar``.
+- ``uncertainty`` (default ``'bars'``): Display stored or configuration spread. One of ``bars``, ``band``, ``none``.
+- ``horizontal`` (default ``False``): Swap the value and coordinate axes.
+- ``stacked`` (default ``False``): Stack bar series instead of placing them side by side.
+- ``marker_size`` (default ``3.0``): Marker diameter in points (0 hides markers).
+- ``line_width`` (default ``1.2``): Line width in points.
+- ``opacity`` (default ``1.0``): Mark opacity from 0 to 1.
+- ``series_styles`` (default ``{}``): Override individual series by legend label: colour, marker, linestyle, label, mark or opacity.
+- ``mean_overlay`` (default ``False``): Overlay the mean and sample SD of each colour group on individual observations.
 - ``x_quantity`` (default ``'derived:parameter_count'``): Value on the x axis.
 - ``y_quantity`` (default ``'result:test_main_score'``): Value on the y axis.
 - ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
