@@ -33,6 +33,7 @@
     thumbnails: new Map(),
     thumbnailQueue: [],
     thumbnailsRunning: 0,
+    bulkRender: null,
   };
 
   const el = (id) => document.getElementById(id);
@@ -1263,6 +1264,75 @@
   // Saved specs
   // ------------------------------------------------------------------ //
 
+  function cancelRenderAll() {
+    const job = state.bulkRender;
+    if (!job) return;
+    job.cancelled = true;
+    el("cp-cancel-render-all").disabled = true;
+    el("cp-bulk-status").textContent = "Cancelling… waiting for the current render to finish.";
+  }
+
+  async function renderAllSaved() {
+    if (state.bulkRender) return;
+    const job = { cancelled: false, completed: 0, succeeded: 0, failed: 0 };
+    state.bulkRender = job;
+    const button = el("cp-render-all");
+    const cancel = el("cp-cancel-render-all");
+    const status = el("cp-bulk-status");
+    const progress = el("cp-bulk-progress");
+    const errors = el("cp-bulk-errors");
+    button.disabled = true;
+    cancel.hidden = false;
+    cancel.disabled = false;
+    errors.replaceChildren();
+    errors.hidden = true;
+    el("cp-bulk-progress-wrap").hidden = false;
+    progress.removeAttribute("value");
+    status.textContent = "Loading saved items…";
+    let total = 0;
+    try {
+      const payload = await api("/api/analysis/specs");
+      state.saved = payload.specs;
+      el("cp-saved-count").textContent = String(state.saved.length);
+      const items = JSON.parse(JSON.stringify(state.saved));
+      total = items.length;
+      progress.max = Math.max(total, 1);
+      progress.value = 0;
+      renderSaved();
+      for (const item of items) {
+        if (job.cancelled) break;
+        const name = item.spec.name || item.id;
+        status.textContent = `Rendering ${job.completed + 1} of ${total}: ${name}`;
+        try {
+          const result = await post("/api/analysis/render", { spec: item.spec, format: "png" });
+          if (!result.rows) throw new Error(result.warnings?.join("\n") || "No data to render.");
+          job.succeeded += 1;
+          const record = state.saved.find((saved) => saved.id === item.id);
+          if (record && result.kind === "plot" && JSON.stringify(record.spec) === JSON.stringify(item.spec)) {
+            record.preview = { image: result.image, rendered: Date.now() / 1000 };
+            renderSaved();
+          }
+        } catch (error) {
+          job.failed += 1;
+          errors.hidden = false;
+          errors.append(make("li", "", `${name}: ${errorText(error)}`));
+        }
+        job.completed += 1;
+        progress.value = job.completed;
+      }
+      cancel.disabled = true;
+      status.textContent = `${job.cancelled ? "Cancelled" : "Finished"}: ${job.completed} of ${total} processed · ${job.succeeded} rendered · ${job.failed} failed`;
+      await loadSaved();
+    } catch (error) {
+      status.textContent = `Render all failed: ${errorText(error)}`;
+      progress.value = job.completed;
+    } finally {
+      state.bulkRender = null;
+      cancel.hidden = true;
+      button.disabled = !state.saved.length;
+    }
+  }
+
   async function loadSaved() {
     try {
       const payload = await api("/api/analysis/specs");
@@ -1275,6 +1345,7 @@
   }
 
   function renderSaved() {
+    el("cp-render-all").disabled = !!state.bulkRender || !state.saved.length;
     const list = el("cp-saved-list");
     list.replaceChildren();
     if (!state.saved.length) {
@@ -1369,6 +1440,8 @@
       changed("data", { context: true });
     });
     el("cp-render").addEventListener("click", () => scheduleRender(0));
+    el("cp-render-all").addEventListener("click", renderAllSaved);
+    el("cp-cancel-render-all").addEventListener("click", cancelRenderAll);
     el("cp-save").addEventListener("click", () => save(false));
     el("cp-save-new").addEventListener("click", () => save(true));
     el("cp-copy-spec").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(currentSpec(), null, 2)));

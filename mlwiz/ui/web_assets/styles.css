@@ -851,3 +851,11 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
   .cp-saved-preview, .cp-saved-row > div:nth-child(2) { grid-column: 1 / -1; }
   .cp-saved-preview { height: 150px; }
 }
+
+.cp-saved-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.cp-saved-toolbar [hidden] { display: none; }
+.cp-saved-toolbar button:disabled { opacity: .5; cursor: default; }
+#cp-bulk-status, .cp-bulk-hint { color: var(--muted); font-size: .625rem; }
+#cp-bulk-progress { width: 100%; height: 14px; accent-color: var(--green); }
+.cp-bulk-hint { margin: 4px 0 12px; }
+.cp-bulk-errors { color: #b42318; font-size: .625rem; white-space: pre-wrap; }

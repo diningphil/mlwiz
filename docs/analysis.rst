@@ -198,6 +198,12 @@ dashboard restarts; browsing saved plots does not rerun them. Changing the saved
 spec hides the old preview until that spec is rendered again. Previews are
 snapshots of the last render, not a live view of results that may still change.
 
+The Saved List panel offers **Render all** to render its saved plots and tables
+one at a time. A progress bar and item count track completed renders, and plot
+previews update as each render finishes. Failures are listed individually while
+the queue continues. **Cancel** stops the remaining queue after the active
+render finishes; completed previews are retained.
+
 Why routines and plugins
 ------------------------
 
