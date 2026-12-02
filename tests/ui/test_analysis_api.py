@@ -152,3 +152,53 @@ def test_empty_render_does_not_create_preview(server):
     _post(f"{base}/api/analysis/render", {"spec": spec})
     _post(f"{base}/api/analysis/specs", {"spec": spec})
     assert _get(f"{base}/api/analysis/specs")["specs"][0]["preview"] is None
+
+
+def test_editor_render_jobs_reconnect_and_reuse_results(server):
+    import time
+    base, _ = server
+    spec = {"routine": "trajectory", "name": "Persistent editor", "sources": ["fixed_mlp"]}
+    job = _post(f"{base}/api/analysis/jobs/start", {"mode": "editor", "spec": spec})["job"]
+    deadline = time.monotonic() + 15
+    while job["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+        job = _get(f"{base}/api/analysis/jobs?id={job['id']}")["job"]
+    assert job["status"] == "finished"
+    assert job["result"]["image"].startswith("data:image/png;base64,")
+    resumed = _post(f"{base}/api/analysis/jobs/start", {"mode": "editor", "spec": spec})["job"]
+    assert resumed["id"] == job["id"]
+    assert resumed["result"] == job["result"]
+
+
+def test_server_owned_bulk_queue_survives_clients_and_cancels(tmp_path, monkeypatch):
+    import threading
+    import time
+    from mlwiz.ui.analysis_api import AnalysisService
+    service = AnalysisService(build_example_results(tmp_path / "results"), workspace=tmp_path / "workspace")
+    for name in ("A", "B"):
+        service.save_spec({"spec": {"routine": "trajectory", "name": name, "sources": ["fixed_mlp"]}})
+    entered, finish = threading.Event(), threading.Event()
+    calls = []
+    def slow_render(payload):
+        calls.append(payload["spec"]["name"])
+        entered.set()
+        assert finish.wait(5)
+        return {"kind": "plot", "rows": 1, "image": "data:image/png;base64,abc"}
+    monkeypatch.setattr(service, "render", slow_render)
+    job = service.start_render_job({"mode": "bulk"})["job"]
+    try:
+        assert entered.wait(5)
+        assert service.render_job(mode="bulk")["job"]["id"] == job["id"]
+        assert service.start_render_job({"mode": "bulk"})["job"]["id"] == job["id"]
+        service.cancel_render_job({"id": job["id"]})
+    finally:
+        finish.set()
+    deadline = time.monotonic() + 5
+    while service.render_job(job["id"])["job"]["status"] == "cancelling":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    done = service.render_job(job["id"])["job"]
+    assert done["status"] == "cancelled" and done["completed"] == 1
+    assert len(calls) == 1
+    assert done["last_preview"]["image"].startswith("data:image/png")

@@ -204,6 +204,14 @@ previews update as each render finishes. Failures are listed individually while
 the queue continues. **Cancel** stops the remaining queue after the active
 render finishes; completed previews are retained.
 
+Render work is owned by the dashboard server. Switching panels or plots, or
+reloading the browser, does not stop an active render or saved queue. The editor
+reconnects to its matching render and the Saved List reconnects to the latest
+queue, including progress and cancellation controls. Press **Render** to request
+a fresh render rather than reuse a completed result. Jobs are retained while the
+dashboard process runs (up to 32 completed jobs); restarting the server interrupts
+active jobs. Saved preview images remain in the workspace.
+
 Why routines and plugins
 ------------------------
 

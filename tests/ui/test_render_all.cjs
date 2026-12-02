@@ -13,6 +13,7 @@ class Element {
     this.disabled = false;
     this.value = 0;
     this._text = "";
+    this.classList = { add() {}, remove() {}, contains() { return false; } };
   }
   set textContent(value) { this._text = value; this.children = []; }
   get textContent() { return this._text + this.children.map((c) => c.textContent || "").join(""); }
@@ -25,18 +26,18 @@ class Element {
 const assets = path.resolve(__dirname, "../../mlwiz/ui/web_assets");
 function harness(fetch) {
   const ids = ["cp-render-all", "cp-cancel-render-all", "cp-bulk-status",
-    "cp-bulk-progress", "cp-bulk-progress-wrap", "cp-bulk-errors", "cp-saved-list", "cp-saved-count"];
+    "cp-bulk-progress", "cp-bulk-progress-wrap", "cp-bulk-errors", "cp-saved-list", "cp-saved-count", "cp-status", "cp-preview", "cp-warnings", "cp-notice"];
   const html = fs.readFileSync(path.join(assets, "index.html"), "utf8");
   for (const id of ids) assert.ok(html.includes('id="' + id + '"'), "Missing control " + id);
   const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
   const context = {
-    window: {}, fetch, Date, JSON, Set, Map,
+    window: {}, fetch, Date, JSON, Set, Map, setTimeout: (fn) => setImmediate(fn),
     document: { getElementById: (id) => elements[id], createElement: (tag) => new Element(tag) },
   };
   vm.createContext(context);
   const source = fs.readFileSync(path.join(assets, "custom_plots.js"), "utf8");
   vm.runInContext(source.replace("activate: initialize,",
-    "activate: initialize, renderAllSaved, cancelRenderAll,"), context);
+    "activate: initialize, renderAllSaved, cancelRenderAll, reconnectBulkRender, renderPreview,"), context);
   return { app: context.window.MLWizCustomPlots, elements };
 }
 const response = (body, ok = true) => ({ ok, status: ok ? 200 : 400, text: async () => JSON.stringify(body) });
@@ -48,96 +49,103 @@ const records = (count) => Array.from({ length: count }, (_, i) => ({
 const plot = { kind: "plot", rows: 4, format: "png", image: "data:image/png;base64,abc", warnings: [] };
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
-test("renders sequentially, advances progress, refreshes previews, and continues after errors", async () => {
-  const items = records(4);
-  items[2].spec.kind = "table";
-  const names = [];
-  let active = 0;
-  let maxActive = 0;
-  let lists = 0;
-  const { app, elements: e } = harness(async (url, options) => {
-    if (options?.method !== "POST") { lists++; return response({ specs: items }); }
-    const spec = JSON.parse(options.body).spec;
-    names.push(spec.name);
-    active++; maxActive = Math.max(maxActive, active);
-    await new Promise((r) => setImmediate(r));
-    active--;
-    if (spec.name === "Plot 0") return response({ error: "Invalid configuration" }, false);
-    if (spec.name === "Plot 1") return response({ ...plot, rows: 0, warnings: ["No matching runs"] });
-    if (spec.kind === "table") return response({ kind: "table", rows: 3, warnings: [] });
-    items[3].preview = { image: plot.image, rendered: 1 };
-    return response(plot);
-  });
-  await app.renderAllSaved();
-  assert.deepEqual(names, ["Plot 0", "Plot 1", "Plot 2", "Plot 3"]);
-  assert.equal(maxActive, 1);
-  assert.equal(lists, 2, "fetch saved list only before and after the batch");
-  assert.equal(e["cp-bulk-progress"].value, 4);
-  assert.equal(e["cp-bulk-progress"].max, 4);
-  assert.match(e["cp-bulk-status"].textContent, /Finished: 4 of 4 processed · 2 rendered · 2 failed/);
-  assert.match(e["cp-bulk-errors"].textContent, /Invalid configuration/);
-  assert.match(e["cp-bulk-errors"].textContent, /No matching runs/);
-  assert.equal(e["cp-cancel-render-all"].hidden, true);
-  assert.equal(e["cp-render-all"].disabled, false);
-  assert.equal(app.state.bulkRender, null);
-  const row = e["cp-saved-list"].children[3];
-  assert.equal(row.children[0].children[0].src, plot.image);
+const job = (status = "running") => ({
+ id:"server-job",status,total:3,completed:0,succeeded:0,current:"Plot 0",errors:[],
 });
-
-test("cancel during a render finishes that item but does not start another; double clicks cannot start a second batch", async () => {
-  const items = records(3);
-  const entered = deferred();
-  const finish = deferred();
-  let requests = 0;
-  const { app, elements: e } = harness(async (url, options) => {
-    if (options?.method !== "POST") return response({ specs: items });
-    requests++;
-    entered.resolve();
-    await finish.promise;
-    return response(plot);
-  });
-  const running = app.renderAllSaved();
-  await entered.promise;
-  await app.renderAllSaved();
-  assert.equal(requests, 1);
-  app.cancelRenderAll();
-  assert.match(e["cp-bulk-status"].textContent, /Cancelling/);
-  assert.equal(e["cp-cancel-render-all"].disabled, true);
-  finish.resolve();
-  await running;
-  assert.equal(requests, 1);
-  assert.equal(e["cp-bulk-progress"].value, 1);
-  assert.match(e["cp-bulk-status"].textContent, /Cancelled: 1 of 3/);
-  assert.equal(e["cp-render-all"].disabled, false);
+test("Render all delegates execution to one server job and polls progress", async () => {
+ const done={...job("finished"),completed:3,succeeded:2,errors:[{name:"Plot 1",message:"Bad configuration"}]};
+ const calls=[];
+ const {app,elements:e}=harness(async(url,options)=>{
+  calls.push(url);
+  if(url.endsWith("/start"))return response({job:job()});
+  if(url.includes("/jobs?id="))return response({job:done});
+  return response({specs:records(3)});
+ });
+ await app.renderAllSaved();
+ assert.equal(calls.filter(u=>u.endsWith("/start")).length,1);
+ assert.ok(!calls.includes("/api/analysis/render"),"browser must not own the render queue");
+ assert.equal(e["cp-bulk-progress"].value,3);
+ assert.match(e["cp-bulk-status"].textContent,/2 rendered · 1 failed/);
+ assert.match(e["cp-bulk-errors"].textContent,/Bad configuration/);
 });
-
-test("cancel while loading the saved list renders nothing", async () => {
-  const ready = deferred();
-  let renders = 0;
-  let lists = 0;
-  const { app, elements: e } = harness(async (url, options) => {
-    if (options?.method === "POST") { renders++; return response(plot); }
-    if (++lists === 1) await ready.promise;
-    return response({ specs: records(2) });
-  });
-  const running = app.renderAllSaved();
-  app.cancelRenderAll();
-  ready.resolve();
-  await running;
-  assert.equal(renders, 0);
-  assert.match(e["cp-bulk-status"].textContent, /Cancelled: 0 of 2/);
+test("a new page reconnects to an existing job without restarting renders", async()=>{
+ const calls=[];
+ const {app,elements:e}=harness(async(url)=>{
+  calls.push(url);
+  if(url.includes("mode=bulk"))return response({job:job()});
+  if(url.includes("id="))return response({job:{...job("finished"),completed:3,succeeded:3}});
+  return response({specs:records(3)});
+ });
+ await app.reconnectBulkRender();
+ assert.ok(!calls.some(u=>u.endsWith("/start")));
+ assert.equal(e["cp-bulk-progress"].value,3);
+ assert.match(e["cp-bulk-status"].textContent,/Finished: 3 of 3/);
 });
-
-test("empty lists and list failures restore controls without getting stuck", async () => {
-  const empty = harness(async () => response({ specs: [] }));
-  await empty.app.renderAllSaved();
-  assert.equal(empty.elements["cp-render-all"].disabled, true);
-  assert.match(empty.elements["cp-bulk-status"].textContent, /Finished: 0 of 0/);
-  const failed = harness(async () => { throw new Error("Offline"); });
-  failed.app.state.saved = records(1);
-  await failed.app.renderAllSaved();
-  assert.match(failed.elements["cp-bulk-status"].textContent, /Render all failed: Offline/);
-  assert.equal(failed.app.state.bulkRender, null);
-  assert.equal(failed.elements["cp-render-all"].disabled, false);
-  assert.equal(failed.elements["cp-cancel-render-all"].hidden, true);
+test("cancellation targets the server job; navigating does not create another queue",async()=>{
+ const entered=deferred(),finish=deferred();
+ let starts=0,cancels=0;
+ const {app,elements:e}=harness(async(url)=>{
+  if(url.endsWith("/start")){starts++;return response({job:job()});}
+  if(url.endsWith("/cancel")){cancels++;return response({job:job("cancelling")});}
+  if(url.includes("id=")){entered.resolve();await finish.promise;return response({job:{...job("cancelled"),completed:1,succeeded:1}});}
+  return response({specs:records(3)});
+ });
+ const active=app.renderAllSaved();await entered.promise;
+ await app.renderAllSaved();await app.reconnectBulkRender();
+ await app.cancelRenderAll();
+ assert.equal(e["cp-cancel-render-all"].disabled,true);
+ finish.resolve();await active;
+ assert.equal(starts,1);assert.equal(cancels,1);
+ assert.match(e["cp-bulk-status"].textContent,/Cancelled: 1 of 3/);
+});
+test("a disconnected progress request restores controls so the job can reconnect",async()=>{
+ const {app,elements:e}=harness(async(url)=>{
+  if(url.endsWith("/start"))return response({job:job()});
+  throw new Error("Offline");
+ });
+ app.state.saved=records(1);
+ await app.renderAllSaved();
+ assert.equal(app.state.bulkRender,null);
+ assert.equal(e["cp-render-all"].disabled,false);
+ assert.match(e["cp-bulk-status"].textContent,/disconnected/);
+});
+test("late results cannot overwrite another plot; returning and a fresh page restore the matching render",async()=>{
+ const first=deferred(),entered=deferred();
+ let aCalls=0;
+ const requests=[];
+ const fetch=async(url,options)=>{
+  const body=JSON.parse(options.body);requests.push(body);
+  if(body.spec.name==="A"&&++aCalls===1){entered.resolve();await first.promise;}
+  return response({job:{...job("finished"),result:{...plot,image:"data:image/png;base64,"+body.spec.name}}});
+ };
+ const setup=(h,name)=>{
+  h.app.state.registry={routines:[{name:"trajectory",kind:"plot",params:[]}],style_defaults:{}};
+  h.app.state.spec={routine:"trajectory",name,sources:[{path:"fixed_mlp",label:""}],params:{},style:{}};
+ };
+ const h=harness(fetch);setup(h,"A");
+ const a=h.app.renderPreview();await entered.promise;
+ setup(h,"B");await h.app.renderPreview();
+ first.resolve();await a;
+ assert.equal(h.elements["cp-preview"].children[0].src,"data:image/png;base64,B");
+ setup(h,"A");await h.app.renderPreview();
+ assert.equal(h.elements["cp-preview"].children[0].src,"data:image/png;base64,A");
+ const reloaded=harness(fetch);setup(reloaded,"A");await reloaded.app.renderPreview();
+ assert.equal(reloaded.elements["cp-preview"].children[0].src,"data:image/png;base64,A");
+ assert.equal(requests.at(-1).reuse,true);
+ await reloaded.app.renderPreview(true);
+ assert.equal(requests.at(-1).reuse,false,"manual Render must still request fresh results");
+});
+test("returning from another dashboard tab reconnects the Saved panel",async()=>{
+ let reconnects=0;
+ const {app,elements:e}=harness(async(url)=>{
+  if(url.includes("mode=bulk")){
+   reconnects++;
+   return response({job:{...job("finished"),completed:3,succeeded:3}});
+  }
+  return response({specs:records(3)});
+ });
+ app.state.initialized=true;app.state.section="saved";
+ await app.activate();
+ assert.equal(reconnects,1);
+ assert.match(e["cp-bulk-status"].textContent,/Finished: 3 of 3/);
 });
