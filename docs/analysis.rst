@@ -843,7 +843,9 @@ Metric cells reuse the native extractors and aggregation. Automatic sampling
 units use outer-fold means when several outer folds exist, otherwise runs.
 Stored summaries retain their supplied mean, spread and count and cannot be
 averaged again. Record fields default to unique values and have no inferred
-sampling unit or uncertainty. Unavailable cells retain an explicit diagnostic;
+sampling unit or uncertainty. A hyperparameter set to null in the configuration
+reads as none; Unavailable means it was never recorded for the selected runs.
+Unavailable cells retain an explicit diagnostic;
 **Stop on unavailable cells** instead fails the render.
 
 Published/manual cells can be edited directly in each row. Changing a column's
