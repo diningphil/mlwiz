@@ -586,6 +586,15 @@ the selected panel's settings independently. Expand a panel and choose Edit data
 to search datasets and select quantities with the normal plot controls.
 Change its plot type with Choose plot. Render, Save and Download apply to the
 full figure; unconfigured panels display a data-selection prompt.
+Each plot card also has a Plot type selector. In Edit data, **Rows included in
+this plot** exposes the selected input's declared data columns, such as dataset,
+cohort and sweep settings. Add, remove or change filters without editing YAML;
+**Choose several** selects multiple values. Available choices include values
+outside the current filter, so a dataset selection can always be replaced.
+These filters belong to the plot's data block and work with every supported
+plot type. Replacing the source clears incompatible old row filters; when the
+new input contains only a different run scope, the editor selects that scope.
+
 Changing data clears obsolete axis labels, ranges and annotations in that panel,
 while retaining general appearance settings. Coordinate metadata may supply
 tick labels, for example dataset names at numeric positions.

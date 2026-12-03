@@ -13,7 +13,7 @@ function context(data){
  const item=sources.find(item=>item.data.artifact===data.artifact),quantities=Object.keys(item.schema.quantities);
  return {scope:"final_runs",sources:["Model"],outer_folds:[1],configs:[],runs:1,has_model_selection:false,
   quantities,histories:quantities,quantity_info:quantities.map(id=>({id,namespace:"result"})),hyperparameters:[],numeric_hyperparameters:[],varying_hyperparameters:[],
-  defaults:{history_quantities:[quantities[0]]},groupings:["source","quantity"],requirements:{},data_splits:{}};
+  data_filters:[{name:"dataset",label:"Dataset",values:["CreditCards","MiniBooNE","Spiral"]},{name:"cohort",label:"Cohort",values:["original","redone"]}],defaults:{history_quantities:[quantities[0]]},groupings:["source","quantity"],requirements:{},data_splits:{}};
 }
 function setup(intercept){
  const dom=new JSDOM(fs.readFileSync(path.join(assets,"index.html"),"utf8"),{runScripts:"outside-only",url:"http://localhost"});
@@ -32,7 +32,7 @@ function setup(intercept){
  for(const name of ["analysis_documents.js","analysis_jobs.js","analysis_grid.js","analysis_series.js","analysis_interaction.js"])w.eval(fs.readFileSync(path.join(assets,name),"utf8"));
  w.eval(fs.readFileSync(path.join(assets,"custom_plots.js"),"utf8").replace("activate: initialize,","activate: initialize, testLoad:openDocument, testCurrent:currentDocument, testRefresh:refreshEditorContext, testBind:bind,"));
  const app=w.MLWizCustomPlots;
- const params=[{name:"quantities",label:"Quantities",type:"list",default:["result:depth"],widget:"quantities",derive:"histories",default_from:"history_quantities",section:"data"},
+ const params=[{name:"where",label:"Where",type:"dict",default:{},widget:"where",section:"runs"},{name:"quantities",label:"Quantities",type:"list",default:["result:depth"],widget:"quantities",derive:"histories",default_from:"history_quantities",section:"data"},
   ...["xlabel","ylabel"].map(name=>({name,label:name,type:"str",default:"",stage:"draw",section:"axes"})),
   ...["xticks","yticks","reference_lines","point_labels","series_styles"].map(name=>({name,label:name,type:"dict",default:{},stage:"draw",section:"axes"}))];
  app.state.registry={routines:[{name:"trajectory",kind:"plot",title:"Curves",description:"",params,layout:[{section:"data",title:"Curves"},{section:"axes",title:"Axes"}]}],style_defaults:{}};
@@ -87,5 +87,32 @@ for(const failure of [false,true])test("a late "+(failure?"failed":"successful")
   assert.equal(h.app.state.context.quantities[0],"result:accuracy");
   assert.deepEqual(Array.from(h.app.state.view.options.quantities),["result:accuracy"]);
   assert.doesNotMatch(h.d.getElementById("cp-notice").textContent,/Late failure/);
+ }finally{h.dom.window.close();}
+});
+
+test("a panel can change the dataset rows inside an artifact, select several, clear and reopen without changing other plots",async()=>{
+ const h=setup();
+ try{
+  const doc=figure();doc.views[1].options.where={dataset:"CreditCards"};
+  h.app.testLoad(doc,{viewIndex:1});await tick();
+  const original=JSON.parse(JSON.stringify(h.app.testCurrent()));
+  h.change('[aria-label="Data filter: dataset"]',JSON.stringify("MiniBooNE"));await tick();
+  assert.equal(h.app.state.view.data.where.dataset,"MiniBooNE");
+  assert.equal(h.app.state.view.options.where.dataset,undefined);
+  let saved=JSON.parse(JSON.stringify(h.app.testCurrent()));
+  assert.deepEqual(saved.views[0],original.views[0]);assert.deepEqual(saved.views[2],original.views[2]);
+  h.app.testLoad(saved,{viewIndex:1});await tick();
+  assert.equal(h.d.querySelector('[aria-label="Data filter: dataset"]').value,JSON.stringify("MiniBooNE"));
+  h.change('[aria-label="Add data filter"]',"cohort");await tick();
+  assert.equal(h.app.state.view.data.where.cohort,"original");
+  const several=Array.from(h.d.querySelectorAll("button")).find(button=>button.textContent==="Choose several");several.click();await tick();
+  const select=h.d.querySelector('[aria-label="Data filter: dataset"]');
+  for(const option of select.options)option.selected=["CreditCards","MiniBooNE"].includes(JSON.parse(option.value));
+  select.dispatchEvent(new h.w.Event("change"));await tick();
+  assert.deepEqual(Array.from(h.app.state.view.data.where.dataset),["CreditCards","MiniBooNE"]);
+  const remove=Array.from(h.d.querySelectorAll("button")).find(button=>button.textContent==="Remove filter");remove.click();await tick();
+  assert.equal(h.app.state.view.data.where.dataset,undefined);
+  saved=JSON.parse(JSON.stringify(h.app.testCurrent()));h.app.testLoad(saved,{viewIndex:1});await tick();
+  assert.equal(h.app.state.view.data.where.cohort,"original");
  }finally{h.dom.window.close();}
 });

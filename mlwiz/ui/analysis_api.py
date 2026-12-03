@@ -118,12 +118,22 @@ class AnalysisService:
 
         root = self._root_for(payload)
         selection = documents.Data.parse(payload.get("data"), root)
-        stored, _, _, _ = inputs.resolve(
-            selection.reference,
-            selection.experiments,
-            self.input_workspace(bool(payload.get("examples"))),
+        reference = selection.reference
+        scope = payload.get("scope", "final_runs")
+        workspace = self.input_workspace(bool(payload.get("examples")))
+        available, _, _, _ = inputs.resolve(
+            {key: value for key, value in reference.items() if key != "where"},
+            selection.experiments, workspace,
         )
-        return inputs.context(stored, payload.get("scope", "final_runs"))
+        stored = available
+        if reference.get("where"):
+            stored, _, _, _ = inputs.resolve(reference, selection.experiments, workspace)
+        result = inputs.context(stored, scope)
+        result["available_scopes"] = list(dict.fromkeys(
+            value for table in available for value in table.frame.scope.unique().tolist()
+        ))
+        result["data_filters"] = inputs.filter_choices(available, scope)
+        return result
 
     # ------------------------------------------------------------------ #
     # Read-only metadata

@@ -340,6 +340,12 @@
         ? await post("/api/analysis/input-context",{data:clone(active.data),scope,examples})
         : await api(`/api/analysis/context?${query}`);
       if(!current())return false;
+      if(payload.available_scopes?.length && !payload.available_scopes.includes(scope) &&
+         routine(viewName(active)).params.some(field=>field.name==="scope")) {
+        active.options.scope=payload.available_scopes[0];
+        state.touched.add("scope");state.contextKey="";state.contextPending=false;
+        return refreshContext();
+      }
       state.context=payload;
     } catch(error) {
       if(!current())return false;
@@ -354,6 +360,7 @@
     return refreshContext().then(ready=>{
       if(!ready || state.view!==active)return;
       reconcile();
+      renderDataFilters();
       if(!autoOnly || el("cp-auto").checked)scheduleRender(0);
     });
   }
@@ -823,7 +830,7 @@
         active.data = select.value === "" ? {experiments: currentExperimentSources()} : clone(entry.data);
         active.data.experiments ||= [];
         // A new source gets fresh data bindings; shared mark and venue styling stays.
-        resetDataBindings(["xmin","xmax","ymin","ymax","xlabel","ylabel","xticks","yticks","reference_lines","point_labels","series_styles"]);
+        resetDataBindings(["where","configs","outer_folds","xmin","xmax","ymin","ymax","xlabel","ylabel","xticks","yticks","reference_lines","point_labels","series_styles"]);
         const definition=routine(viewName(active));
         if(definition.params.some(field=>field.name==="spread"))active.options.spread=entry?.schema.kind==="summary" ? "stored" : clone(definition.params.find(field=>field.name==="spread").default);
         if(definition.params.some(field=>field.name==="level"))active.options.level=entry?.schema.kind==="summary" ? "config" : "run";
@@ -848,9 +855,73 @@
         control.addEventListener("change",() => {if(state.view!==active)return;active.data.coordinate=control.value; changed("data",{context:true});});
         coordinate.append(control); target.append(coordinate);
       }
+      if (entry) {
+        const filters=make("div","cp-data-filters");filters.id="cp-data-filters";
+        target.append(filters);renderDataFilters();
+      }
       if (entry) target.append(make("p","cp-help",entry.schema.kind === "summary" ?
         "Stored means and uncertainty are preserved." : "Stored observations use standard views. Opening a view never runs an evaluator."));
     } catch (error) { if (state.view === active) notice(error); }
+  }
+
+  function renderDataFilters() {
+    const target=el("cp-data-filters"), active=state.view;
+    if(!target || !active || state.contextView!==active)return;
+    target.replaceChildren();
+    const columns=state.context.data_filters || [];
+    if(!columns.length)return;
+    target.append(make("strong","","Rows included in this plot"),
+      make("p","cp-help","Choose dataset, cohort or other data columns here. These choices affect only this plot."));
+    const mapping={};
+    // Show older saved routine filters too, so no existing binding is invisible.
+    for(const column of columns)if(column.name in (active.options.where || {}))mapping[column.name]=clone(active.options.where[column.name]);
+    Object.assign(mapping,active.data.where || {});
+    const write=next=>{
+      if(state.view!==active)return;
+      active.data.where=clone(next);
+      for(const column of columns)if(column.name in (active.options.where || {}))delete active.options.where[column.name];
+      if(!Object.keys(active.data.where).length)delete active.data.where;
+      changed("data",{context:true});renderDataFilters();gridEditor.updateDataSummary();
+    };
+    for(const [name,wanted] of Object.entries(mapping)) {
+      const column=columns.find(item=>item.name===name);
+      const row=make("label","cp-data-filter");
+      row.append(make("span","",column?.label || name));
+      const select=document.createElement("select");
+      select.setAttribute("aria-label","Data filter: "+name);
+      select.multiple=Array.isArray(wanted);if(select.multiple)select.size=4;
+      if(!select.multiple)select.append(new Option("All values","__all__"));
+      const selected=Array.isArray(wanted) ? wanted : [wanted];
+      const values=[...(column?.values || [])];
+      for(const value of selected)if(!values.some(item=>same(item,value)))values.push(value);
+      for(const value of values) {
+        const option=new Option(String(value),JSON.stringify(value));
+        option.selected=selected.some(item=>same(item,value));select.append(option);
+      }
+      select.addEventListener("change",()=>{
+        const next={...mapping};
+        if(select.multiple) {
+          const values=Array.from(select.selectedOptions).map(option=>JSON.parse(option.value));
+          if(values.length)next[name]=values;else delete next[name];
+        } else if(select.value==="__all__")delete next[name];
+        else next[name]=JSON.parse(select.value);
+        write(next);
+      });
+      const multiple=make("button","cp-small",select.multiple ? "Choose one" : "Choose several");
+      multiple.type="button";multiple.addEventListener("click",()=>write({...mapping,[name]:select.multiple ? selected[0] : selected}));
+      const remove=make("button","cp-small","Remove filter");
+      remove.type="button";remove.addEventListener("click",()=>{const next={...mapping};delete next[name];write(next);});
+      row.append(select,multiple,remove);target.append(row);
+    }
+    const add=document.createElement("select");
+    add.setAttribute("aria-label","Add data filter");
+    add.append(new Option("Add a data filter…",""));
+    for(const column of columns)if(!(column.name in mapping))add.append(new Option(column.label,column.name));
+    add.addEventListener("change",()=>{
+      const column=columns.find(item=>item.name===add.value);
+      if(column)write({...mapping,[column.name]:column.values[0]});
+    });
+    target.append(add);
   }
 
   function renderSources() {

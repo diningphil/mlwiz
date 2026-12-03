@@ -38,7 +38,14 @@
       const data=model.copy(state.view.data);
       const incoming=model.hydrate(document,state.registry);
       const views=incoming.views || [incoming];
-      if(keepData) for(const view of views)view.data=model.copy(data);
+      if(keepData) for(const view of views) {
+        view.data=model.copy(data);
+        const definition=state.registry.routines.find(item=>item.name===model.name(view));
+        for(const name of ["scope","outer_folds","configs","where","winner_only"]) {
+          if(definition?.params.some(field=>field.name===name) && state.view.options[name]!==undefined)
+            view.options[name]=model.copy(state.view.options[name]);
+        }
+      }
       const grid=currentDocument();
       grid.views.splice(state.viewIndex,1,...views.map(view=>model.compact(view,state.registry)));
       reopen(grid,state.viewIndex);
@@ -48,7 +55,9 @@
       const dataset=entry?.provenance?.title || entry?.provenance?.label || view.data?.artifact || view.data?.evaluation ||
         (view.data?.experiments || []).map(source=>source.label || source.path || source).join(", ") || "Not selected";
       const quantities=view.options?.quantities?.join(", ") || view.options?.y_quantity || view.options?.quantity || "Choose in Edit data";
-      return "Data: "+dataset+" · Quantities: "+quantities;
+      const filters={...(view.options?.where || {}),...(view.data?.where || {})};
+      const rows=Object.entries(filters).map(([name,value])=>name+"="+(Array.isArray(value) ? value.join(", ") : value)).join(" · ");
+      return "Data: "+dataset+(rows ? " · "+rows : "")+" · Quantities: "+quantities;
     }
     function updateDataSummary() {
       dataSummaries.forEach((node,index)=>{if(state.figure?.views[index])node.textContent=dataSummary(state.figure.views[index]);});
@@ -111,6 +120,11 @@
         const dataLabel=make("p","cp-grid-data-summary",dataSummary(view));
         dataSummaries.push(dataLabel);card.append(dataLabel);
         card.append(tools);
+        card.append(field("Plot type "+(index+1),model.name(view),value=>{
+          select(index);switchRoutine(value);
+        },state.registry.routines.filter(item=>item.kind!=="table" && item.kind!=="evaluator")
+          .map(item=>[item.name,item.title || item.name])));
+
         card.append(field("Plot name "+(index+1),view.name,value=>{view.name=value;save();render();}),
           field("Plot description "+(index+1),view.description,value=>{view.description=value;save();}));
 

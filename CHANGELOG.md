@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- per-plot data-column filters for datasets, cohorts and sweep settings, including
+  multiple values and clearing selections, plus plot-type controls on grid cards
+
 ### Fixed
 
 - figure panels keep independent data selections when switching, saving and

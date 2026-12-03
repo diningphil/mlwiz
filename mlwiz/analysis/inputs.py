@@ -472,6 +472,23 @@ def catalog(workspace) -> list[dict]:
     return output
 
 
+def filter_choices(sources: list[MeasurementTable], scope: str) -> list[dict]:
+    """Describe selectable rows without applying a plot's current filters."""
+    frame = pd.concat([source.frame for source in sources], ignore_index=True)
+    frame = frame[frame.scope.eq(scope)]
+    schema = sources[0].schema
+    columns = {"source": {"label": "Experiment / dataset"},
+               **schema["groups"], **schema["coordinates"]}
+    choices = []
+    for name, metadata in columns.items():
+        values = frame[name].dropna().drop_duplicates().tolist()
+        values = [value.item() if hasattr(value, "item") else value for value in values]
+        if values:
+            choices.append({"name": name, "label": metadata.get("label", name.replace("_", " ").capitalize()),
+                            "values": values})
+    return choices
+
+
 def context(sources: list[MeasurementTable], scope: str = "final_runs") -> dict:
     """Derive the same editor choices as experiment-backed routines."""
     from mlwiz.analysis import context as contexts

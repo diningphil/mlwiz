@@ -895,3 +895,7 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
 
 .cp-grid-data-summary { color: var(--muted); font-size: .625rem; overflow-wrap: anywhere; }
 #cp-panel-data:focus { outline: 2px solid var(--green); outline-offset: 3px; }
+
+.cp-data-filters { grid-column: 1 / -1; display: grid; gap: 8px; }
+.cp-data-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cp-data-filter select { min-width: 180px; flex: 1; }
