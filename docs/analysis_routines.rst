@@ -541,13 +541,13 @@ Tables
 ``comparison`` (table): Comparison table builder
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Build a table from independent row sources and column value definitions.
+Rows are experiments; columns pick what MLWiz recorded about them.
 
 **How to**
 
-- Add rows and assign experiments or recorded sources.
-- Add metric, hyperparameter or manual columns; choose their run scope and filters.
-- Override individual cells when sources differ between methods.
+- Add a row per experiment.
+- Add columns for dataset, data splits, data loader, model and protocol properties, results, time, or hyperparameters selected or tried.
+- Type text by hand where MLWiz has no record, or override single cells.
 
 **Pitfalls**
 
@@ -556,8 +556,8 @@ Build a table from independent row sources and column value definitions.
 
 **Parameters**
 
-- ``rows`` (default ``[]``): Rows with their own sources, selections and cell overrides.
-- ``columns`` (default ``[]``): Named columns with metric, hyperparameter, record-field or manual values.
+- ``rows`` (default ``[]``): Rows with their own experiments, run selections and cell overrides.
+- ``columns`` (default ``[]``): Named columns with property, metric, hyperparameter, record-field or manual values.
 - ``strict`` (default ``False``): Fail instead of displaying unavailable cells.
 
 ``records`` (table): Recorded table

@@ -9,8 +9,10 @@ function setup(document,intercept){
  const w=dom.window,d=w.document;w.eval(fs.readFileSync(path.join(assets,"analysis_table_builder.js"),"utf8"));
  const state={view:clone(document),examplesMode:false,experiments:[{path:"fixed",label:"Fixed"},{path:"adaptive",label:"Adaptive"}]},notices=[];
  const make=(tag,cls="",text="")=>{const node=d.createElement(tag);node.className=cls;node.textContent=text;return node;};
- const metadata=data=>({quantities:[data.experiments?.[0]?.path==="adaptive" ? "result:adaptive_score":"result:test_main_score","result:validation_main_score"],
-  hyperparameters:[{name:"hidden_units",values:[64,128],numeric:true}],
+ const metadata=data=>({quantities:data.experiments?.[0]?.path==="adaptive" ? ["result:adaptive_score"] : ["result:test_main_score","result:validation_main_score","derived:elapsed_seconds","scores:validation_main_score"],
+  quantity_info:[{id:"result:test_main_score",split:"test",metric:"main_score"},{id:"result:validation_main_score",split:"validation",metric:"main_score"},{id:"derived:elapsed_seconds",metric:"elapsed_seconds"}],
+  properties:data.experiments?.length ? [{id:"dataset.samples",category:"Dataset",label:"Samples",values:["100"]},{id:"loader.batch_size",category:"Data loader",label:"Batch size",values:["32"]}] : [],
+  hyperparameters:[{name:"hidden_units",values:[64,128],numeric:true,varying:true},{name:"epochs",values:[5],numeric:true,varying:false}],
   data_filters:[{name:"Dataset",values:["A","B"]}],defaults:{table_columns:["Dataset","Value"]}});
  let builder;
  builder=w.MLWizAnalysisTableBuilder.create({state,el:id=>d.getElementById(id),make,currentDocument:()=>clone(state.view),
@@ -20,42 +22,52 @@ function setup(document,intercept){
  builder.render();
  const field=label=>Array.from(d.querySelectorAll("[aria-label]")).find(node=>node.getAttribute("aria-label")===label);
  const change=(label,value)=>{const control=field(label);assert.ok(control,label);if(control.type==="checkbox")control.checked=value;else control.value=value;control.dispatchEvent(new w.Event("change"));};
- return {dom,w,d,state,builder,field,change,notices,button:(text,root=d)=>Array.from(root.querySelectorAll("button")).find(node=>node.textContent===text)};
+ const choose=(label,text)=>{const control=field(label);assert.ok(control,label);const option=Array.from(control.options).find(item=>item.textContent===text);
+  assert.ok(option,label+": "+text+" in "+Array.from(control.options).map(item=>item.textContent).join(" | "));control.value=option.value;control.dispatchEvent(new w.Event("change"));};
+ const groups=label=>Array.from(field(label).querySelectorAll("optgroup")).map(group=>group.label);
+ return {dom,w,d,state,builder,field,change,choose,groups,notices,button:(text,root=d)=>Array.from(root.querySelectorAll("button")).find(node=>node.textContent===text)};
 }
 function table(){return {table:"comparison",data:{},options:{rows:[{id:"moon",name:"Moon",data:{},cells:{type:"Synthetic"}}],
  columns:[{id:"dataset",name:"Dataset",value:{kind:"row_label"}},{id:"type",name:"Type",value:{kind:"text"}}]}};}
-test("Table 3 style rows gain manual cells and independently bound metric/hyperparameter columns",async()=>{
+test("rows are experiments and columns pick what MLWiz recorded about them",async()=>{
  const h=setup(table());
  try{
   await tick();h.button("Add row").click();h.change("Row 2 name","New dataset");
-  h.change("Row 2 source","0");await tick();h.change("Row 2 / Type","Real-world");
-  h.button("Add column").click();h.change("Column 3 name","Accuracy");h.change("Column 3 value type","metric");await tick();
-  h.change("Column 3 metric","result:validation_main_score");h.change("Column 3 run scope","model_selection");await tick();
-  h.change("Column 3 configuration IDs","1, 2");
-  h.change("Column 3 hyperparameter filter add filter","hidden_units");
-  h.change("Column 3 hyperparameter filter hidden_units","128");
-  let col=h.state.view.options.columns[2];
-  assert.equal(col.value.scope,"model_selection");assert.deepEqual(clone(col.value.configs),[1,2]);
-  assert.equal(col.value.where.hidden_units,128);
-  assert.deepEqual(clone(h.state.view.options.rows[0].data),{});
-  assert.equal(h.state.view.options.rows[1].cells.type,"Real-world");
-  assert.equal(h.state.view.options.rows[1].where,undefined);
+  h.choose("Row 2 experiment","Experiment · fixed");await tick();h.change("Row 2 / Type","Real-world");
+  assert.deepEqual(clone(h.state.view.options.rows[1].data),{experiments:[{path:"fixed",label:"Fixed"}]});
+  assert.equal(h.state.view.options.rows[1].scope,undefined);
+  h.button("Add column").click();await tick();
+  assert.deepEqual(h.groups("Column 3 value"),["Typed by hand","Dataset","Data loader","Results · final runs","Results · model selection",
+   "Time and size · final runs","Logged curves · final runs","Hyperparameters · selected for final runs","Hyperparameters · values tried in model selection"]);
+  h.choose("Column 3 value","Samples · 100");
+  let columns=h.state.view.options.columns;
+  assert.equal(columns[2].name,"Samples");assert.deepEqual(clone(columns[2].value),{kind:"property",path:"dataset.samples"});
+  h.button("Add column").click();await tick();h.choose("Column 4 value","Test main");
+  assert.equal(columns[3].name,"Test main");assert.deepEqual(clone(columns[3].value),{kind:"metric",quantity:"result:test_main_score",scope:"final_runs"});
+  h.change("Column 4 uncertainty","sample_std");h.change("Column 4 decimals","1");
+  assert.equal(columns[3].value.spread,"sample_std");assert.equal(columns[3].value.decimals,1);
+  assert.equal(h.field("Column 4 endpoint"),undefined);
+  h.button("Add column").click();await tick();h.choose("Column 5 value","hidden_units · varied");
+  h.button("Add column").click();await tick();h.choose("Column 6 value","hidden_units (tried) · varied");
+  assert.deepEqual(clone(columns[4].value),{kind:"hyperparameter",path:"hidden_units",values:"selected"});
+  assert.deepEqual(clone(columns[5].value),{kind:"hyperparameter",path:"hidden_units",values:"tried"});
+  assert.equal(columns[5].name,"hidden_units (tried)");
+  h.change("Column 4 name","Accuracy");h.choose("Column 4 value","Validation main · model selection");
+  assert.equal(columns[3].name,"Accuracy");assert.equal(columns[3].value.scope,"model_selection");assert.equal(columns[3].value.decimals,1);
+  h.change("Row 2 configuration IDs","1, 2");
+  h.change("Row 2 hyperparameter filter add filter","hidden_units");h.change("Row 2 hyperparameter filter hidden_units","128");
+  const row=h.state.view.options.rows[1];
+  assert.deepEqual(clone(row.configs),[1,2]);assert.equal(row.where.hidden_units,128);
   h.button("Customize Row 2 / Accuracy").click();
   h.change("Row 2 / Accuracy source","1");await tick();
-  h.change("Row 2 / Accuracy run scope","final_runs");await tick();
-  h.change("Row 2 / Accuracy metric","result:adaptive_score");
-  const row=h.state.view.options.rows[1],id=col.id;
-  assert.equal(row.data.experiments[0].path,"fixed");
-  assert.equal(row.cells[id].data.experiments[0].path,"adaptive");
-  assert.equal(col.value.data,undefined);
+  h.choose("Row 2 / Accuracy value","Adaptive");
+  assert.equal(row.cells[columns[3].id].data.experiments[0].path,"adaptive");
+  assert.equal(row.cells[columns[3].id].quantity,"result:adaptive_score");
   h.button("Use column value for Row 2 / Accuracy").click();
-  assert.equal(row.cells[id],undefined);
-  const saved=clone(h.state.view);h.state.view=clone(saved);h.builder.render();
-  assert.equal(h.field("Column 3 metric").value,"result:validation_main_score");
+  assert.equal(row.cells[columns[3].id],undefined);
+  const saved=clone(h.state.view);h.state.view=clone(saved);h.builder.render();await tick();
+  assert.equal(h.field("Column 3 value").selectedOptions[0].textContent,"Samples · 100");
   assert.equal(h.field("Row 2 / Type").value,"Real-world");
-  h.button("Add column").click();h.change("Column 4 value type","hyperparameter");await tick();
-  h.change("Column 4 hyperparameter","hidden_units");
-  assert.equal(h.state.view.options.columns[3].value.path,"hidden_units");
  }finally{h.dom.window.close();}
 });
 test("column filters do not mutate a row's recorded-source selection",async()=>{

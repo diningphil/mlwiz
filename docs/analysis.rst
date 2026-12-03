@@ -792,69 +792,78 @@ all selected rows.
 Building rows and value columns
 -------------------------------
 
-The ``comparison`` table defines what each cell means, independently of table
-presentation. **Rows and column values** offers **Add row** and **Add column**.
-Each row chooses experiments, recorded data or cached evaluator output. A column
-chooses manual text, the row name, a hyperparameter, a metric or a recorded field.
-Columns normally use the row's source; an explicit column source applies to all
-rows. Cell overrides handle a different source or value for an individual cell.
+The ``comparison`` table assumes that what MLWiz records about an experiment is
+what a table reports. Each row is an experiment; each column picks one thing
+MLWiz recorded about it, or text typed by hand. **Rows and column values** offers
+**Add row** and **Add column**. A row chooses its experiment; the column's
+**value** list is grouped by what the first row's experiment provides:
+
+- **Dataset**: dataset class, samples, input features, target dimension,
+  storage folder and dataset getter.
+- **Data splits**: splits file, splitter, outer/inner folds, seed,
+  stratification, shuffling, ratios and training/validation/test samples.
+- **Data loader**: data loader class, batch size, shuffling and its arguments.
+- **Model** and **Protocol**: model class, training engine, configurations
+  tried, runs per configuration and final runs per outer fold.
+- **Results**: final-run or model-selection metrics, time and size
+  (``derived:`` quantities) and logged curves at their best or last epoch.
+- **Hyperparameters**: the value selected for the final runs, or every value
+  tried in model selection.
+- **Typed by hand**: manual text or the row name.
+
+Properties are read from the files MLWiz writes: the selected configuration,
+``model_manifest.json``, ``experiment_manifest.json`` and the data splits
+file; older experiments without a launch manifest use their result folders.
+A property that an experiment did not record is reported as unavailable.
 
 For example::
 
     table: comparison
     options:
       rows:
-        - id: soap
-          name: SOAP
+        - id: moons
+          name: Moons
           data:
-            experiments: [RELU6/mlp_soap_SpiralHard]
-          cells: {notes: Retained experiment}
+            experiments: [fixed_mlp]
+          cells: {type: Synthetic}
       columns:
-        - id: model
-          name: Model
-          value: {kind: row_label}
+        - {id: dataset, name: Dataset, value: {kind: row_label}}
+        - {id: type, name: Type, value: {kind: text}}
+        - id: samples
+          name: Samples
+          value: {kind: property, path: dataset.samples}
         - id: accuracy
           name: Test accuracy
           value:
             kind: metric
             quantity: result:test_main_score
             scope: final_runs
-            statistic: mean
             spread: sample_std
-        - id: prior
-          name: Prior scale
-          value:
-            kind: hyperparameter
-            path: theta_prior_scale
-            scope: model_selection
-            statistic: unique
-        - id: notes
-          name: Notes
-          value: {kind: text}
+        - id: width
+          name: Selected width
+          value: {kind: hyperparameter, path: hidden_units, values: selected}
+        - id: widths
+          name: Widths tried
+          value: {kind: hyperparameter, path: hidden_units, values: tried}
 
-Choose model selection or final runs per row or column. Configuration IDs,
-outer-fold IDs, selected-configuration flags and hyperparameter filters restrict
-the values fetched. Column filters override the corresponding row hyperparameter
-filter; stored row-source filters remain part of that row's selection.
-Test metrics are rejected in model-selection cells. Endpoint selection uses
-MLWiz's standard best/last semantics; test-based checkpoint selection is rejected.
+A hyperparameter set to null in the configuration reads as none; unavailable
+means it was never recorded for the selected runs. Metric cells reuse the native
+extractors and aggregation; test metrics are rejected in model-selection cells,
+and stored summaries keep their supplied mean, spread and count. Automatic
+sampling units use outer-fold means when several outer folds exist, otherwise
+runs. **Run selection** in a row restricts the outer folds, configurations and
+hyperparameter values its result columns read.
 
-Metric cells reuse the native extractors and aggregation. Automatic sampling
-units use outer-fold means when several outer folds exist, otherwise runs.
-Stored summaries retain their supplied mean, spread and count and cannot be
-averaged again. Record fields default to unique values and have no inferred
-sampling unit or uncertainty. A hyperparameter set to null in the configuration
-reads as none; Unavailable means it was never recorded for the selected runs.
-Unavailable cells retain an explicit diagnostic;
-**Stop on unavailable cells** instead fails the render.
-
-Published/manual cells can be edited directly in each row. Changing a column's
-value type replaces its cell overrides; **Use column definition for every row**
-removes individual exceptions. Other table types offer an explicit editable-copy
-action after rendering, which copies displayed values rather than pretending
-that those values remain live metric bindings.
+Columns use their row's experiment. **Source and run selection** inside a column
+fixes a different source for every row, and **Customize** overrides a single
+cell. Changing a column's value replaces its cell overrides; a column still
+named "Column N" takes the chosen value's name. Rows without an experiment hold
+text typed by hand. Unavailable cells keep an explicit diagnostic;
+**Stop on unavailable cells** instead fails the render. Recorded tables remain
+available as row sources, with their fields as values; other table types offer
+an explicit editable-copy action that copies the displayed values.
 
 The shared presentation controls still arrange the resulting table. CSV data
-for comparison tables contains per-cell source selections, scopes, quantities,
+for comparison tables contains per-cell sources, scopes, quantities,
 statistics, counts, sampling units and diagnostics. The saved definition retains
-the complete row/column bindings. Explicit Render fetches fresh native values.
+the complete row/column bindings. Explicit Render fetches fresh values.

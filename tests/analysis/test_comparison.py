@@ -121,7 +121,11 @@ def test_hyperparameters_filters_and_cell_override(example_root):
         {
             "id": "hp",
             "name": "Width",
-            "value": {"kind": "hyperparameter", "path": "hidden_units"},
+            "value": {
+                "kind": "hyperparameter",
+                "path": "hidden_units",
+                "values": "tried",
+            },
         },
         {
             "id": "value",
@@ -174,18 +178,104 @@ def test_explicit_null_hyperparameters_read_as_none(example_root, tmp_path):
 
     rows = [row("null", [1]), row("set", [2]), row("both", [1, 2]), row("absent", [3])]
     columns = [
-        {"id": "prior", "name": "Prior", "value": {"kind": "hyperparameter", "path": "prior"}},
         {
-            "id": "mean",
-            "name": "Mean prior",
-            "value": {"kind": "hyperparameter", "path": "prior", "statistic": "mean"},
-        },
+            "id": "prior",
+            "name": "Prior",
+            "value": {"kind": "hyperparameter", "path": "prior", "values": "tried"},
+        }
     ]
     result = render.render(definition(rows, columns), root)
-    assert result.table.Prior.tolist() == ["none", "10.0", "none, 10.0", "Unavailable"]
-    assert result.table["Mean prior"].tolist()[:3] == ["none", "10.00", "10.00"]
+    assert result.table.Prior.tolist() == ["none", "10.0", "10.0, none", "Unavailable"]
     error = result.data.set_index(["row", "column"]).error
     assert "not recorded" in error[("absent", "prior")]
+
+
+def _with_launch_artifacts(example_root, tmp_path):
+    from mlwiz.data.splitter import InnerFold, OuterFold, Splitter
+
+    root = tmp_path / "results"
+    shutil.copytree(example_root, root)
+    experiment = root / "fixed_mlp"
+    assessment = experiment / "MODEL_ASSESSMENT"
+    splitter = Splitter(
+        n_outer_folds=2, n_inner_folds=1, seed=7, stratify=False, shuffle=True,
+        inner_val_ratio=0.1, outer_val_ratio=0.1,
+    )
+    folds = [(range(0, 50), range(50, 60), range(60, 100)), (range(40, 90), range(90, 100), range(0, 40))]
+    splitter.outer_folds = [OuterFold(list(a), list(b), list(c)) for a, b, c in folds]
+    splitter.inner_folds = [[InnerFold(list(a), list(b))] for a, b, _ in folds]
+    splits = tmp_path / "Moons_outer2_inner1.splits"
+    splitter.save(str(splits))
+    (assessment / "experiment_manifest.json").write_text(json.dumps({
+        "version": 1, "data_splits_file": str(splits), "outer_folds": 2, "inner_folds": 1,
+        "model_selection_training_runs": 2, "risk_assessment_training_runs": 4,
+    }))
+    for run in assessment.glob("OUTER_FOLD_*/final_run*"):
+        (run / "model_manifest.json").write_text(json.dumps(
+            {"version": 1, "model": "pkg.model.MLP", "dim_input_features": 5, "dim_target": 3}
+        ))
+    for path in assessment.glob("OUTER_FOLD_*/MODEL_SELECTION/winner_config.json"):
+        payload = json.loads(path.read_text())
+        payload["config"].update(
+            dataset_class="pkg.data.Moons", data_loader="torch.utils.data.DataLoader"
+        )
+        path.write_text(json.dumps(payload))
+    return root
+
+
+def test_experiment_rows_fetch_what_mlwiz_recorded(example_root, tmp_path):
+    root = _with_launch_artifacts(example_root, tmp_path)
+
+    def column(name, **value):
+        return {"id": name, "name": name, "value": value}
+
+    rows = [
+        {"id": "fixed", "name": "Fixed", "data": {"experiments": ["fixed_mlp"]}},
+        {"id": "manual", "name": "Typed by hand", "data": {}, "cells": {"Samples": "12"}},
+    ]
+    columns = [
+        column("Dataset", kind="property", path="dataset.name"),
+        column("Samples", kind="property", path="dataset.samples"),
+        column("Features", kind="property", path="dataset.input_features"),
+        column("Classes", kind="property", path="dataset.target_dim"),
+        column("Test samples", kind="property", path="splits.test_samples"),
+        column("Loader", kind="property", path="loader.class"),
+        column("Batch size", kind="property", path="loader.batch_size"),
+        column("Final runs", kind="property", path="protocol.final_runs"),
+        column("Model", kind="property", path="model.class"),
+        column("Selected width", kind="hyperparameter", path="hidden_units"),
+        column("Widths tried", kind="hyperparameter", path="hidden_units", values="tried"),
+        column("Seconds", kind="metric", quantity="derived:elapsed_seconds"),
+    ]
+    result = render.render(definition(rows, columns), root)
+    fixed = result.table.iloc[0]
+    assert fixed[:9].tolist() == ["Moons", "100", "5", "3", "40", "DataLoader", "32", "4", "MLP"]
+    source = extract.Source("fixed_mlp", root / "fixed_mlp")
+    selected = extract.runs_table(source)["hp.hidden_units"].unique()
+    tried = sorted(extract.runs_table(source, scope="model_selection")["hp.hidden_units"].unique())
+    assert fixed["Selected width"] == ", ".join(str(item) for item in selected)
+    assert fixed["Widths tried"] == ", ".join(str(item) for item in tried)
+    assert fixed["Seconds"] != "Unavailable"
+    scopes = result.data.set_index("column").loc[lambda frame: frame.row == "fixed"].scope
+    assert scopes["Selected width"] == "final_runs" and scopes["Widths tried"] == "model_selection"
+    manual = result.table.iloc[1]
+    assert manual["Samples"] == "12" and manual["Dataset"] == "Unavailable"
+    service = AnalysisService(root, workspace=tmp_path / "workspace")
+    context = service.input_context({"data": {"experiments": ["fixed_mlp"]}})
+    properties = {item["id"]: item for item in context["properties"]}
+    assert properties["dataset.samples"]["values"] == ["100"]
+    assert properties["dataset.samples"]["category"] == "Dataset"
+    assert [item["category"] for item in context["properties"]][0] == "Dataset"
+
+
+def test_properties_missing_from_older_experiments_are_explained(example_root):
+    document = definition(
+        [{"id": "fixed", "data": {"experiments": ["fixed_mlp"]}}],
+        [{"id": "samples", "name": "Samples", "value": {"kind": "property", "path": "dataset.samples"}}],
+    )
+    result = render.render(document, example_root)
+    assert result.table.Samples.iloc[0] == "Unavailable"
+    assert "not recorded" in result.data.error.iloc[0]
 
 def test_test_metrics_are_not_read_for_model_selection(example_root):
     document = definition(

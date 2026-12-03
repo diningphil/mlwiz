@@ -4,9 +4,10 @@
 
 ### Added
 
-- comparison-table builder with independently bound rows, value columns and
-  cell overrides; fetch run metrics, hyperparameters or record fields alongside
-  manual text, with explicit run scopes, filters and sampling units
+- comparison-table builder: rows are experiments and columns pick what MLWiz
+  recorded about them (dataset, data splits, data loader, model and protocol
+  properties, final-run or model-selection results and time, hyperparameters
+  selected or tried), text typed by hand, and per-cell overrides
 - shared table presentation schema and editor: column selection/order/labels,
   row filters and search, numeric sorting, grouping, unique-cell pivots,
   transposition, per-column formatting/alignment/highlights and appearance

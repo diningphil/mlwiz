@@ -10,12 +10,13 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from mlwiz.analysis import aggregate, documents, extract, registry
+from mlwiz.analysis import aggregate, documents, extract, profile, registry
+from mlwiz.analysis.profile import NULL_TEXT
 
-KINDS = {"row_label", "text", "metric", "hyperparameter", "field"}
+KINDS = {"row_label", "text", "property", "metric", "hyperparameter", "field"}
+HYPERPARAMETER_VALUES = {"selected", "tried"}
 STATISTICS = {"mean", "median", "min", "max", "std", "count", "unique", "first"}
 SCOPES = {"final_runs", "model_selection"}
-NULL_TEXT = "none"
 VALUE_KEYS = {
     "kind",
     "text",
@@ -33,6 +34,7 @@ VALUE_KEYS = {
     "spread",
     "unit",
     "decimals",
+    "values",
 }
 ROW_KEYS = {
     "id",
@@ -50,10 +52,11 @@ ROW_KEYS = {
 @dataclass
 class ComparisonParams:
     rows: list[dict] = registry.param(
-        [], "Rows with their own sources, selections and cell overrides."
+        [], "Rows with their own experiments, run selections and cell overrides."
     )
     columns: list[dict] = registry.param(
-        [], "Named columns with metric, hyperparameter, record-field or manual values."
+        [],
+        "Named columns with property, metric, hyperparameter, record-field or manual values.",
     )
     strict: bool = registry.param(
         False, "Fail instead of displaying unavailable cells."
@@ -133,7 +136,7 @@ def _value(value, root):
         or value.get("kind") not in KINDS
     ):
         raise ValueError(
-            "Column values must be row_label, text, metric, hyperparameter or field."
+            "Column values must be row_label, text, property, metric, hyperparameter or field."
         )
     _selection(value, root)
     if value.get("statistic", "mean") not in STATISTICS:
@@ -157,6 +160,8 @@ def _value(value, root):
     for name in ("text", "quantity", "path", "field"):
         if name in value and not isinstance(value[name], str):
             raise ValueError(f"{name} must be text.")
+    if value.get("values", "selected") not in HYPERPARAMETER_VALUES:
+        raise ValueError("Hyperparameter values must be selected or tried.")
     if value.get("kind") == "metric" and any(
         char in value.get("quantity", "") for char in "*?["
     ):
@@ -182,6 +187,12 @@ def effective(row, column, fallback):
         value.setdefault(
             key, copy.deepcopy(row.get(key, False if key == "winner_only" else []))
         )
+    if value["kind"] == "hyperparameter":
+        value["scope"] = (
+            "model_selection" if value.get("values") == "tried" else "final_runs"
+        )
+    elif value["kind"] in {"property", "text", "row_label"}:
+        value["scope"] = ""
     if value["scope"] != "model_selection":
         value["configs"] = []
         value["winner_only"] = False
@@ -237,6 +248,8 @@ def _read(value, ctx):
     if kind == "text":
         return value.get("text", ""), None, None, 0, "manual"
     local = _context(value, ctx)
+    if kind == "property":
+        return _property(value, local)
     scope = value["scope"]
     selection = routines.SelectionParams(
         scope=scope,
@@ -266,26 +279,7 @@ def _read(value, ctx):
             )
         return (*_statistic(values, statistic, value), "records")
     if kind == "hyperparameter":
-        path = value.get("path", "").removeprefix("hp:").removeprefix("hp.")
-        frame = local.read(
-            extract.runs_table, scope=scope, **routines._run_filter(selection)
-        )
-        frame = routines._restrict(frame, local, selection, ["hp." + path])
-        if "hp." + path not in frame:
-            raise ValueError(f"Hyperparameter {path!r} is unavailable.")
-        column = frame["hp." + path]
-        nulls = extract.explicit_nulls(frame, "hp." + path)
-        if column.isna().all() and not nulls.any() and not frame.empty:
-            raise ValueError(
-                f"Hyperparameter {path!r} is not recorded for the selected runs."
-            )
-        if statistic in {"unique", "first", "count"}:
-            values = column.astype(object).where(~nulls, NULL_TEXT).dropna()
-        else:
-            values = column.dropna()
-            if values.empty and nulls.any():
-                return NULL_TEXT, None, None, int(nulls.sum()), "run"
-        return (*_statistic(values, statistic, value), "run")
+        return _hyperparameter(value, local, selection)
     quantity = value.get("quantity", "")
     if not quantity:
         raise ValueError("Choose a metric.")
@@ -376,6 +370,52 @@ def _read(value, ctx):
             frame, ["source", "outer_fold"], spread="none"
         ).rename(columns={"mean": "value"})
     return (*_statistic(frame["value"], statistic, value), actual_unit)
+
+
+def _number(item):
+    return isinstance(item, (int, float)) and not isinstance(item, bool)
+
+
+def _property(value, local):
+    name = value.get("path", "")
+    if not name:
+        raise ValueError("Choose an experiment property.")
+    found = []
+    for source in local.require_sources():
+        item = profile.experiment_profile(source.path).get(name)
+        if item is not None and item.value not in found:
+            found.append(item.value)
+    if not found:
+        raise ValueError(f"Experiment property {name!r} is not recorded.")
+    number = found[0] if len(found) == 1 and _number(found[0]) else None
+    return ", ".join(profile.text(item) for item in found), number, None, len(found), "experiment"
+
+
+def _hyperparameter(value, local, selection):
+    from mlwiz.analysis import routines
+
+    path = value.get("path", "").removeprefix("hp:").removeprefix("hp.")
+    if not path:
+        raise ValueError("Choose a hyperparameter.")
+    column = "hp." + path
+    frame = local.read(
+        extract.runs_table, scope=selection.scope, **routines._run_filter(selection)
+    )
+    frame = routines._restrict(frame, local, selection, [column])
+    if column not in frame:
+        raise ValueError(f"Hyperparameter {path!r} is unavailable.")
+    nulls = extract.explicit_nulls(frame, column)
+    recorded = frame[column].notna() | nulls
+    if not recorded.any():
+        raise ValueError(
+            f"Hyperparameter {path!r} is not recorded for the selected runs."
+        )
+    values = list(dict.fromkeys(frame.loc[frame[column].notna(), column].tolist()))
+    if value.get("values") == "tried" and all(_number(item) for item in values):
+        values = sorted(values)
+    texts = [profile.text(item) for item in values] + ([NULL_TEXT] if nulls.any() else [])
+    number = values[0] if len(values) == 1 and not nulls.any() and _number(values[0]) else None
+    return ", ".join(texts), number, None, int(recorded.sum()), "run"
 
 
 def _statistic(values, statistic, value):

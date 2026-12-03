@@ -1,4 +1,4 @@
-/* First-class table definitions: independent rows, column values and cell overrides. */
+/* Table definitions: rows choose experiments, columns choose what MLWiz recorded about them. */
 (()=>{
  function create({state,el,make,currentDocument,openDocument,changed,post,api,notice}) {
   const copy=value=>value===undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -70,16 +70,16 @@
   const sourceKey=data=>JSON.stringify(data?.artifact ? ["artifact",data.artifact] : data?.evaluation ? ["evaluation",data.evaluation,data.parameters || {}] : ["experiments",(data?.experiments || []).map(item=>typeof item==="string" ? item : item.path)]);
   function sourceField(prefix,data,update,inherit=false){
    const entries=sources(),selected=entries.findIndex(item=>sourceKey(item.data)===sourceKey(data));
-   const choices=[[inherit ? "__row__":"__none__",inherit ? "Use this row's source":"No source (manual cells only)"],...entries.map((item,index)=>[String(index),item.label])];
+   const choices=[[inherit ? "__row__":"__none__",inherit ? "Use this row's experiment":"No experiment (typed by hand)"],...entries.map((item,index)=>[String(index),item.label])];
    let value=data===undefined ? (inherit ? "__row__":"__none__") : selected>=0 ? String(selected) : "__custom__";
    if(value==="__custom__")choices.push([value,"Current custom source"]);
-   const control=field(prefix+" source",value,value=>{
+   const control=field(prefix+(inherit ? " source":" experiment"),value,value=>{
     if(value==="__custom__")return;
     update(value.startsWith("__") ? undefined : copy(entries[Number(value)].data));commit();
    },choices);
    const wrapper=make("div","cp-source-picker"),search=document.createElement("input"),select=control.querySelector("select");
-   search.type="search";search.placeholder="Find an experiment or recorded source";
-   search.setAttribute("aria-label",prefix+" find source");
+   search.type="search";search.placeholder="Find an experiment";
+   search.setAttribute("aria-label",prefix+(inherit ? " find source":" find experiment"));
    search.addEventListener("input",()=>{
     select.replaceChildren();
     for(const [item,label] of choices)
@@ -131,34 +131,92 @@
    if(ctx.error)wrapper.append(make("p","cp-help",ctx.error));
    return wrapper;
   }
-  function valueEditor(prefix,value,row,update){
-   const node=make("div"),kinds=[["text","Manual text"],["row_label","Row name"],["metric","Metric"],["hyperparameter","Hyperparameter"],["field","Recorded field"]];
-   node.append(field(prefix+" value type",value.kind || "text",kind=>{update({kind});commit();},kinds));
-   if(value.kind==="row_label")return node;
-   if(value.kind==="text"){
-    node.append(field(prefix+" default text",value.text || "",text=>{value.text=text;update(value);commit();}));return node;
+  const SPLIT_NAMES={training:"Training",validation:"Validation",test:"Test"};
+  function quantityLabel(ctx,id){
+   const info=(ctx.quantity_info || []).find(item=>item.id===id) || {};
+   const metric=String(info.metric || id.split(":").pop()).replace(/_score$/,"").replace(/_loss$/," loss").replace(/_/g," ");
+   const text=info.split ? (SPLIT_NAMES[info.split] || info.split)+" "+metric : metric;
+   return text.charAt(0).toUpperCase()+text.slice(1);
+  }
+  const specKey=spec=>JSON.stringify([spec.kind,spec.path || spec.quantity || spec.field || "",
+   spec.kind==="metric" ? (spec.scope && spec.scope!=="row" ? spec.scope : "final_runs") : spec.kind==="hyperparameter" ? spec.values || "selected" : ""]);
+  function valueGroups(data){
+   const finals=context(data,"final_runs"),selection=context(data,"model_selection"),groups=[];
+   groups.push(["Typed by hand",[[{kind:"text"},"Manual text"],[{kind:"row_label"},"Row name"]]]);
+   const categories=new Map();
+   for(const item of finals.properties || []){
+    if(!categories.has(item.category))categories.set(item.category,[]);
+    const values=item.values || [],example=values.length===1 ? " · "+values[0] : values.length ? " · "+values.length+" values" : "";
+    categories.get(item.category).push([{kind:"property",path:item.id},item.label,item.label+example]);
    }
-   node.append(sourceField(prefix,value.data,data=>{if(data===undefined)delete value.data;else value.data=data;update(value);},true));
-   const data=value.data ?? row?.data ?? view().data ?? {},scope=value.scope && value.scope!=="row" ? value.scope : row?.scope || "final_runs";
-   if(value.kind!=="field")node.append(field(prefix+" run scope",value.scope || "row",scope=>{value.scope=scope;update(value);commit();},
-    [["row","Use row scope"],["model_selection","Model selection (training/validation)"],["final_runs","Final runs (training/validation/test)"]]));
-   const ctx=context(data,scope),fields=make("div","cp-fields");
-   if(value.kind==="metric"){
-    fields.append(textChoice(prefix+" metric",value.quantity || "",quantity=>{value.quantity=quantity;update(value);commit();},(ctx.quantities || []).map(id=>({value:id,label:(ctx.quantity_info || []).find(item=>item.id===id)?.label || id}))),
-     field(prefix+" endpoint",String(value.at ?? "best"),at=>{value.at=at;update(value);commit();},[["best","Best checkpoint"],["last","Last recorded value"]]));
-   }else if(value.kind==="hyperparameter"){
-    fields.append(textChoice(prefix+" hyperparameter",value.path || "",path=>{value.path=path;update(value);commit();},(ctx.hyperparameters || []).map(item=>item.name)));
-   }else fields.append(textChoice(prefix+" field",value.field || "",name=>{value.field=name;update(value);commit();},ctx.defaults?.table_columns || []));
-   const statistic=value.statistic || (value.kind==="metric" ? "mean":"unique");
-   fields.append(field(prefix+" statistic",statistic,statistic=>{value.statistic=statistic;value.spread="none";update(value);commit();},
-    [["mean","Mean"],["median","Median"],["min","Minimum"],["max","Maximum"],["std","Sample standard deviation"],["count","Count"],["unique","Unique value(s)"],["first","First value"]]));
-   if(value.kind==="metric"){
-    fields.append(field(prefix+" uncertainty",value.spread || "none",spread=>{value.spread=spread;update(value);commit();},
-     [["none","None"],["std","Population SD"],["sample_std","Sample SD"],["sem","Standard error"],["ci95","95% CI"],["stored","Supplied spread"]]),
-     field(prefix+" sampling unit",value.unit || "auto",unit=>{value.unit=unit;update(value);commit();},
-      [["auto","Auto: outer folds when available, otherwise runs"],["run","Runs"],["outer_fold","Outer-fold means"]]));
+   for(const [category,items] of categories)groups.push([category,items]);
+   const metrics=(ctx,scope,test)=>(ctx.quantities || []).filter(test).map(id=>[{kind:"metric",quantity:id,scope},quantityLabel(ctx,id),
+    quantityLabel(ctx,id)+(scope==="model_selection" ? " · model selection" : "")]);
+   groups.push(["Results · final runs",metrics(finals,"final_runs",id=>id.startsWith("result:"))]);
+   groups.push(["Results · model selection",metrics(selection,"model_selection",id=>id.startsWith("result:"))]);
+   groups.push(["Time and size · final runs",metrics(finals,"final_runs",id=>id.startsWith("derived:"))]);
+   groups.push(["Logged curves · final runs",metrics(finals,"final_runs",id=>!/^(result|derived|assessment|hp):/.test(id))]);
+   const parameters=(ctx,values,suffix)=>[...(ctx.hyperparameters || [])].sort((a,b)=>(b.varying-a.varying) || a.name.localeCompare(b.name))
+    .map(item=>[{kind:"hyperparameter",path:item.name,values},item.name+suffix,item.name+suffix+(item.varying ? " · varied" : "")]);
+   groups.push(["Hyperparameters · selected for final runs",parameters(finals,"selected","")]);
+   groups.push(["Hyperparameters · values tried in model selection",parameters(selection,"tried"," (tried)")]);
+   if(data?.artifact)groups.push(["Recorded fields",(finals.defaults?.table_columns || []).map(name=>[{kind:"field",field:name},name])]);
+   return {groups:groups.filter(([,items])=>items.length),loading:!finals.quantities && !finals.error && !!(data?.experiments?.length || data?.artifact),error:finals.error};
+  }
+  function valuePicker(prefix,value,data,choose){
+   const {groups,loading,error}=valueGroups(data),node=make("label","cp-field"),control=document.createElement("select");
+   node.append(make("span","",prefix+" value"));control.setAttribute("aria-label",prefix+" value");
+   const entries=new Map(),current=specKey(value);
+   for(const [title,items] of groups){
+    const group=document.createElement("optgroup");group.label=title;
+    for(const [spec,label,display] of items){const key=specKey(spec);entries.set(key,[spec,label]);group.append(new Option(display || label,key));}
+    control.append(group);
    }
-   node.append(fields,selection(prefix,value,data,scope,()=>update(value),true));
+   if(!entries.has(current))control.prepend(new Option("Current: "+(value.path || value.quantity || value.field || value.kind),current));
+   control.value=current;
+   control.addEventListener("change",()=>{const [spec,label]=entries.get(control.value) || [];if(spec)choose(copy(spec),label,entries.get(current)?.[1]);});
+   node.append(control);
+   if(loading)node.append(make("p","cp-help","Loading what this experiment recorded…"));
+   else if(error)node.append(make("p","cp-help",error));
+   else if(!data?.experiments?.length && !data?.artifact)node.append(make("p","cp-help","Choose an experiment for a row to list its dataset, data loader, results and hyperparameters."));
+   return node;
+  }
+  function valueEditor(prefix,value,row,update,rename=null){
+   const node=make("div");
+   const data=value.data ?? row?.data ?? view().data ?? {};
+   node.append(valuePicker(prefix,value,data,(spec,label,previous)=>{
+    if(value.decimals!==undefined && spec.kind==="metric")spec.decimals=value.decimals;
+    if(value.data!==undefined)spec.data=value.data;
+    update(spec);rename?.(label,previous);commit();
+   }));
+   if(value.kind==="row_label" || value.kind==="property" || value.kind==="hyperparameter"){
+    if(value.kind==="hyperparameter")node.append(make("p","cp-help",value.values==="tried"
+     ? "Every value of this hyperparameter in the model-selection configurations; null values read as none."
+     : "Value in the configuration selected for the final runs; null values read as none."));
+   }else if(value.kind==="text"){
+    node.append(field(prefix+" default text",value.text || "",text=>{value.text=text;update(value);commit();}));
+   }else{
+    const fields=make("div","cp-fields"),statistic=value.statistic || (value.kind==="metric" ? "mean":"unique");
+    fields.append(field(prefix+" statistic",statistic,statistic=>{value.statistic=statistic;value.spread="none";update(value);commit();},
+     [["mean","Mean"],["median","Median"],["min","Minimum"],["max","Maximum"],["std","Sample standard deviation"],["count","Count"],["unique","Unique value(s)"],["first","First value"]]));
+    if(value.kind==="metric"){
+     fields.append(field(prefix+" uncertainty",value.spread || "none",spread=>{value.spread=spread;update(value);commit();},
+      [["none","None"],["std","Population SD"],["sample_std","Sample SD"],["sem","Standard error"],["ci95","95% CI"],["stored","Supplied spread"]]),
+      field(prefix+" sampling unit",value.unit || "auto",unit=>{value.unit=unit;update(value);commit();},
+       [["auto","Auto: outer folds when available, otherwise runs"],["run","Runs"],["outer_fold","Outer-fold means"]]),
+      field(prefix+" decimals",value.decimals ?? 2,text=>{const number=Number(text);if(Number.isInteger(number) && number>=0 && number<=12){value.decimals=number;update(value);commit();}},null,"number"));
+     if(!/^(result|derived|assessment):/.test(value.quantity || ""))
+      fields.append(field(prefix+" endpoint",String(value.at ?? "best"),at=>{value.at=at;update(value);commit();},[["best","Best checkpoint"],["last","Last recorded value"]]));
+    }
+    node.append(fields);
+   }
+   if(value.kind!=="text" && value.kind!=="row_label"){
+    const advanced=details(prefix+" source and run selection",prefix+":advanced");
+    advanced.append(sourceField(prefix,value.data,data=>{if(data===undefined)delete value.data;else value.data=data;update(value);},true));
+    if(value.kind==="metric" || value.kind==="field")
+     advanced.append(selection(prefix,value,data,value.scope && value.scope!=="row" ? value.scope : "final_runs",()=>update(value),true));
+    node.append(advanced);
+   }
    return node;
   }
   function nextId(items,prefix){let index=1;while(items.some(item=>item.id===prefix+"_"+index))index++;return prefix+"_"+index;}
@@ -187,7 +245,7 @@
    }
    loadCatalog();
    const options=view().options;options.rows ||= [];options.columns ||= [];
-   target.append(make("p","cp-help","Rows choose sources. Columns choose values and run scope. Cell overrides handle exceptions. Table layout is applied after values are fetched."));
+   target.append(make("p","cp-help","Each row is an experiment. Each column picks what MLWiz recorded about it: dataset, data splits and loader, model, protocol, results, time, selected or tried hyperparameters, or text typed by hand. Override single cells for exceptions; table layout applies after the values are fetched."));
    const columns=make("div","cp-table-definitions");
    options.columns.forEach((column,index)=>{
     const prefix="Column "+(index+1),card=details(column.name || prefix,"column:"+column.id);
@@ -203,13 +261,14 @@
     button("Move column right",()=>{if(index<options.columns.length-1){[options.columns[index+1],options.columns[index]]=[column,options.columns[index+1]];commit();}}),
     button("Use column definition for every row",()=>{for(const row of options.rows)if(row.cells)delete row.cells[column.id];commit();}));
     card.append(field(prefix+" name",column.name || "",name=>{rename(column,name);commit();}),controls,
-     make("p","cp-help","Changing value type replaces cell overrides in this column. A fixed source applies to every row; use cell overrides for exceptions."));
+     make("p","cp-help","Choices come from the first row with an experiment. Changing the value replaces this column's cell overrides."));
     const sample=options.rows.find(row=>row.data?.experiments?.length || row.data?.artifact || row.data?.evaluation) || options.rows[0];
-    const before=column.value?.kind;
+    const before=specKey(column.value || {kind:"text"});
     card.append(valueEditor(prefix,column.value || {kind:"text"},sample,value=>{
      column.value=value;
-     if(before!==value.kind)for(const row of options.rows)if(row.cells)delete row.cells[column.id];
-    }));columns.append(card);
+     if(before!==specKey(value))for(const row of options.rows)if(row.cells)delete row.cells[column.id];
+    },(label,previous)=>{if(label && (!column.name || /^Column \d+$/.test(column.name) || column.name===previous) && !options.columns.some(other=>other!==column && other.name===label))rename(column,label);}));
+    columns.append(card);
    });
    target.append(make("strong","","Columns"),columns,button("Add column",()=>{
     const id=nextId(options.columns,"column");let number=options.columns.length+1;
@@ -224,10 +283,13 @@
     const prefix="Row "+(index+1),card=details(row.name || prefix,"row:"+row.id);
     card.classList.add("cp-builder-row");card.dataset.rowId=row.id;
     card.append(field(prefix+" name",row.name || "",name=>{row.name=name;commit();}),
-     sourceField(prefix,row.data,data=>{row.data=data || {};}),
-     field(prefix+" run scope",row.scope || "final_runs",scope=>{row.scope=scope;commit();},
-      [["final_runs","Final runs"],["model_selection","Model selection"]]),
-     selection(prefix,row,row.data || view().data || {},row.scope || "final_runs",()=>{}));
+     sourceField(prefix,row.data,data=>{row.data=data || {};}));
+    if(row.data?.experiments?.length || row.data?.artifact || row.data?.evaluation){
+     const runs=details(prefix+" run selection","row:"+row.id+":runs");
+     runs.append(make("p","cp-help","Restrict the outer folds, configurations or hyperparameter values read by this row's result columns."),
+      selection(prefix,row,row.data,"model_selection",()=>{}));
+     card.append(runs);
+    }
     const actions=make("div","cp-grid-actions");
     actions.append(button("Duplicate row",()=>{const next=copy(row);next.id=nextId(options.rows,"row");options.rows.splice(index+1,0,next);expanded.add("row:"+next.id);commit();}),
      button("Remove row",()=>{options.rows.splice(index,1);commit();}),
@@ -251,10 +313,10 @@
     rows.append(card);
    });
    target.append(make("strong","","Rows"),rows,button("Add row",()=>{
-    const row={id:nextId(options.rows,"row"),name:"New row",data:{},scope:"final_runs",cells:{}};
+    const row={id:nextId(options.rows,"row"),name:"New row",data:{},cells:{}};
     options.rows.push(row);expanded.add("row:"+row.id);commit();
     target.querySelector('[data-row-id="'+row.id+'"]')?.scrollIntoView?.({block:"start",behavior:"smooth"});
-   }),button("Refresh source choices",()=>{contexts.clear();catalogMode=null;render();}),
+   }),button("Refresh experiment choices",()=>{contexts.clear();catalogMode=null;render();}),
    field("Stop on unavailable cells",options.strict || false,value=>{options.strict=value;commit();},null,"checkbox"));
   }
   return {render,receive};

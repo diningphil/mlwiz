@@ -209,6 +209,11 @@ class AnalysisService:
             return cached
         payload = context_module.experiment_context(sources, scope, self.splits_roots)
         payload["requirements"] = context_module.requirements(payload)
+        from mlwiz.analysis import profile
+
+        payload["properties"] = profile.catalog(
+            [source.path for source in sources], self.splits_roots
+        )
         payload["data_splits"] = {
             label: {
                 **info,
