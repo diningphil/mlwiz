@@ -747,7 +747,7 @@ def _migrate_options(name: str, options: dict, notes: list[str]) -> tuple[str, d
 
 def _migrate_panel(panel: dict, shared_data, notes, resolve) -> list[dict]:
     if panel.get("name") and not panel.get("options", {}).get("title"):
-        notes.append(f"Panel name '{panel['name']}' is no longer drawn; set options.title to show it.")
+        notes.append(f"Plot name '{panel['name']}' was dropped; set options.title to show it on the plot.")
     name, options, panel_by = _migrate_options(panel.get("plot", ""), panel.get("options", {}), notes)
     output = {"plot": name}
     data = panel.get("data", shared_data)
