@@ -57,6 +57,10 @@ def render_figure(
             if not item.visible:
                 panel.set_visible(False)
                 continue
+            if not item.data.experiments and not item.data.reference:
+                panel.text(.5,.5,"Choose data for this plot",ha="center",va="center")
+                warnings.append(f"View {index} has no data yet; choose its dataset in Edit data.")
+                continue
             ctx = render._context(item, root, workspace)
             ctx.canvas = panel
             with render._explained(item, ctx, context_for) as stage:
@@ -80,7 +84,7 @@ def render_figure(
         figure._mlwiz_rc = render.rc_params(style, rows, columns)
     from mlwiz.analysis import interaction
     interaction.finish(figure, document, [(index, panel, view) for index, view, panel in drawn])
-    return FigureResult(figure, pd.concat(datasets, ignore_index=True), warnings)
+    return FigureResult(figure, pd.concat(datasets, ignore_index=True) if datasets else pd.DataFrame(), warnings)
 
 
 def plot_axes(canvas):

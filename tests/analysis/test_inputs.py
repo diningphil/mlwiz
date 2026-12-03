@@ -320,3 +320,18 @@ def test_summary_uncertainty_can_be_changed_with_cached_data(stored):
     payload["options"]["spread"] = "sem"
     with pytest.raises(ValueError, match="spread"):
         render.render_table(payload, root=root, workspace=workspace, cache=cache)
+
+
+def test_data_context_keeps_all_filter_choices_when_a_plot_selects_one_group(stored):
+    root,workspace=stored
+    service=AnalysisService(root,workspace=workspace.folder)
+    data={"artifact":"demo.compression","coordinate":"fraction","where":{"method":"soft"}}
+    context=service.input_context({"data":data})
+    fields={field["name"]:field for field in context["data_filters"]}
+    assert set(fields["method"]["values"])=={"soft","magnitude"}
+    assert set(fields["source"]["values"])=={"fixed_mlp","adaptive_mlp"}
+    first={"plot":"trajectory","data":data,"options":{"quantities":["result:test_accuracy"],"unit":"step"}}
+    second=copy.deepcopy(first);second["data"]["where"]={"method":"magnitude"}
+    result=render.render({"views":[first,second]},root=root,workspace=workspace)
+    assert set(result.data[result.data.figure_view.eq(1)].method)=={"soft"}
+    assert set(result.data[result.data.figure_view.eq(2)].method)=={"magnitude"}

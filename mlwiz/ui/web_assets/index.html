@@ -435,6 +435,8 @@
           <section id="cp-editor" class="cp-editor" hidden>
             <form class="cp-form" id="cp-form" autocomplete="off">
               <fieldset class="cp-group"><legend>Figure layout</legend><div id="cp-figure-controls"></div></fieldset>
+              <div id="cp-panel-controls" hidden></div>
+              <div id="cp-plot-editor-home"><div id="cp-plot-editor">
               <div class="cp-banner" id="cp-example-banner" hidden>
                 <span>Editing an example on synthetic data.</span>
                 <button type="button" id="cp-use-current">Use on current experiment</button>
@@ -457,8 +459,9 @@
                 <label><span>Name</span><input id="cp-name" type="text" placeholder="View name" /></label>
                 <label><span>Description</span><textarea id="cp-description" placeholder="What does this comparison show?"></textarea></label>
               </fieldset>
-              <fieldset class="cp-group">
-                <legend>Data input</legend>
+              <fieldset class="cp-group" id="cp-panel-data" tabindex="-1">
+                <legend id="cp-panel-data-title">Data</legend>
+                <p class="cp-help" id="cp-panel-data-help"></p>
                 <div id="cp-input-controls" class="cp-fields"></div>
                 <div id="cp-sources" class="cp-sources"></div>
                 <button type="button" class="cp-small" id="cp-add-source">+ Add experiment</button>
@@ -469,6 +472,7 @@
                 <legend>Publication style</legend>
                 <div class="cp-fields" id="cp-fields-style"></div>
               </fieldset>
+              </div></div>
             </form>
             <div class="cp-preview-column">
               <div class="cp-toolbar">

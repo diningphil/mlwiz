@@ -151,3 +151,43 @@ def test_standard_pareto_and_scatter_reuse_configuration_summary_input(tmp_path)
     assert len(points.data) == 3
     assert sorted(points.data.x) == [10, 20, 30]
     assert set(points.data.n) == {5}
+
+
+def test_unconfigured_panel_does_not_replace_other_panels_data(example_root):
+    document={"columns":2,"views":[
+        {"plot":"trajectory","data":{"experiments":["fixed_mlp"]}},
+        {"plot":"trajectory","data":{}},
+    ]}
+    result=render.render(document,root=example_root)
+    assert set(result.data.figure_view)=={1}
+    assert any("View 2 has no data" in warning for warning in result.warnings)
+    assert result.figure.subfigs[1].texts[0].get_text()=="Choose data for this plot"
+
+def test_figure_data_shorthand_creates_independent_view_bindings(example_root):
+    document={"data":{"experiments":["fixed_mlp"]},"views":[{"plot":"trajectory"},{"plot":"scatter"}]}
+    parsed=documents.parse(document,example_root)
+    assert parsed.views[0].data is not parsed.views[1].data
+    parsed.views[0].data.experiments.clear()
+    assert len(parsed.views[1].data.experiments)==1
+
+
+def test_coordinate_ticks_follow_each_panels_dataset(tmp_path):
+    root=tmp_path/"results";root.mkdir()
+    workspace=Workspace(root,tmp_path/"workspace")
+    for name, labels in [("datasets",["Moon","Spiral"]),("sizes",["Small","Large"])]:
+        frame=pd.DataFrame([dict(source="Model",scope="final_runs",outer_fold=1,run=run,
+                                 position=position,quantity="result:score",value=position+run)
+                            for run in (1,2) for position in (1,2)])
+        schema={"version":1,"kind":"observations","coordinates":{"position":{"type":"number",
+                "label":name,"ticks":dict(zip(["1","2"],labels))}},"groups":{},
+                "quantities":{"result:score":{"label":"Score"}},"sampling_unit":["source","outer_fold","run"],"replicates":[]}
+        inputs.import_frame(workspace,name,frame,schema,{})
+    views=[{"plot":"trajectory","data":{"artifact":name,"coordinate":"position"},
+            "options":{"quantities":["result:score"],"panel_by":"none","unit":"step"}}
+           for name in ("datasets","sizes")]
+    result=render.render({"views":views},root=root,workspace=workspace)
+    assert [tick.get_text() for tick in result.figure.axes[0].get_xticklabels()]==["Moon","Spiral"]
+    assert [tick.get_text() for tick in result.figure.axes[1].get_xticklabels()]==["Small","Large"]
+    views[1]["options"]["xticks"]={"1":"Custom"}
+    result=render.render({"views":views},root=root,workspace=workspace)
+    assert [tick.get_text() for tick in result.figure.axes[1].get_xticklabels()]==["Custom"]

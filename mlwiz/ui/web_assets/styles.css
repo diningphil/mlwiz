@@ -742,7 +742,7 @@ html[data-theme="dark"] .configuration-space-panel > header button:hover { backg
 .cp-axes-grid .cp-field:nth-child(n+5) { grid-column: span 2; }
 .cp-check { flex-direction: row; align-items: center; gap: 7px; }
 .cp-check > span { order: 2; }
-.custom-plots-view select, .custom-plots-view input[type="text"], .custom-plots-view input[type="number"], .custom-plots-view textarea {
+.custom-plots-view select, .custom-plots-view input[type="text"], .custom-plots-view input[type="search"], .custom-plots-view input[type="number"], .custom-plots-view textarea {
   width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; outline: none; color: var(--ink); background: var(--panel); font-size: 0.625rem;
 }
 .custom-plots-view textarea { font-family: "SFMono-Regular", Consolas, monospace; resize: vertical; }
@@ -892,3 +892,21 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
 .cp-object-dialog form { display: grid; gap: 14px; padding: 20px; }
 .cp-object-dialog h2 { font-size: 1rem; margin: 0; }
 .cp-object-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
+.cp-grid-data-summary { color: var(--muted); font-size: .625rem; overflow-wrap: anywhere; }
+#cp-panel-data:focus { outline: 2px solid var(--green); outline-offset: 3px; }
+
+.cp-data-filters { grid-column: 1 / -1; display: grid; gap: 8px; }
+.cp-data-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cp-data-filter select { min-width: 180px; flex: 1; }
+
+#cp-plot-editor { display: grid; gap: 12px; min-width: 0; }
+.cp-panel-editor { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); min-width: 0; }
+#cp-input-controls { grid-template-columns: minmax(0, 1fr); }
+#cp-input-controls .cp-field { display: grid; gap: 4px; min-width: 0; }
+#cp-input-controls input, #cp-input-controls select { box-sizing: border-box; width: 100%; min-width: 0; }
+.cp-data-filters > strong { color: var(--ink); font-size: .6875rem; }
+.cp-data-filter { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px; min-width: 0; }
+.cp-data-filter > span, .cp-data-filter > select { grid-column: 1 / -1; }
+.cp-data-filter > span { color: var(--faint); font-size: .625rem; }
+.cp-data-filter select { min-width: 0; width: 100%; }

@@ -572,15 +572,34 @@ experiments, an artifact, or an evaluation with its parameters. A stored input
 may also specify a coordinate and where filters. Artifact and evaluation are
 mutually exclusive.
 
-Figure-level data and style are shared defaults. A view's data replaces the
-shared data selection entirely; its style overrides individual shared style
-settings. This prevents a different panel's experiment selection from
-accidentally retaining a stored artifact reference. Size is [width, height]
-in inches; columns sets the maximum number of panels per row.
+Every view owns its data selection. Figure-level data is a shorthand for
+initializing views without their own selection; the dashboard expands it into
+independent per-view data before editing and saving. Selecting a different
+dataset, coordinate or quantity in one panel leaves other panels unchanged.
+Views may reuse the same immutable dataset while choosing different measurements.
+Figure-level style remains a shared default, with per-view overrides.
+Size is [width, height] in inches; columns sets the maximum panels per row.
 
-The dashboard's Figure layout section creates a second panel from the current
-view. Choose a panel, then edit it with the normal plot controls; change its
-plot type with Choose plot. Render, Save and Download apply to the full figure.
+The dashboard's Figure layout section creates a grid from the current view.
+Add plot creates a blank panel with an explicit data choice; Duplicate copies
+the selected panel's settings independently. Open a panel card to edit its data, quantities, axes and appearance inside
+that card. Collapsing the card hides its controls. Figure layout contains only
+shared figure settings.
+Change its plot type with Choose plot. Render, Save and Download apply to the
+full figure; unconfigured panels display a data-selection prompt.
+Each plot card also has a Plot type selector. **Measurement source** chooses
+a collection of recorded measurements or evaluator output; row filters such as
+**Benchmark dataset** select values within that source. Inside each panel, **Filter measurements** exposes the selected input's declared data columns, such as dataset,
+cohort and sweep settings. Add, remove or change filters without editing YAML;
+**Choose several** selects multiple values. Available choices include values
+outside the current filter, so a dataset selection can always be replaced.
+These filters belong to the plot's data block and work with every supported
+plot type. Replacing the source clears incompatible old row filters; when the
+new input contains only a different run scope, the editor selects that scope.
+
+Changing data clears obsolete axis labels, ranges and annotations in that panel,
+while retaining general appearance settings. Coordinate metadata may supply
+tick labels, for example dataset names at numeric positions.
 The configuration preview and clipboard use the readable view vocabulary.
 A combined example is available in Examples.
 
