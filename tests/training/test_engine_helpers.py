@@ -7,6 +7,8 @@ inference/termination handling.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
@@ -31,6 +33,7 @@ from mlwiz.static import (
     SCHEDULER_STATE,
     SCORES,
     STOP_TRAINING,
+    TEST,
     TRAINING,
     VALIDATION,
 )
@@ -38,8 +41,10 @@ from mlwiz.training.callback.early_stopping import PatienceEarlyStopper
 from mlwiz.training.callback.engine_callback import EngineCallback
 from mlwiz.training.callback.metric import ToyMetric
 from mlwiz.training.callback.optimizer import Optimizer
+from mlwiz.training.callback.plotter import Plotter
 from mlwiz.training.engine import TrainingEngine, fmt
 from mlwiz.training.event.handler import EventHandler
+from mlwiz.training.profiler import Profiler
 from mlwiz.training.util import atomic_save_split_checkpoint
 
 
@@ -404,6 +409,8 @@ def test_engine_restores_split_and_legacy_optimizer_checkpoints(tmp_path):
             SCALER_STATE: {"scale": 8.0},
             STOP_TRAINING: False,
             LAST_RUN_ELAPSED_TIME: 12.5,
+            LOSSES: {"training_loss": torch.tensor(0.5)},
+            SCORES: {"training_score": torch.tensor(0.75)},
         }
         last_path = run_path / LAST_CHECKPOINT_FILENAME
         if legacy:
@@ -438,6 +445,8 @@ def test_engine_restores_split_and_legacy_optimizer_checkpoints(tmp_path):
 
         assert engine.state.initial_epoch == 5
         assert engine.state.current_elapsed_time == pytest.approx(12.5)
+        assert engine.state.epoch_results[LOSSES]["training_loss"].item() == 0.5
+        assert engine.state.epoch_results[SCORES]["training_score"].item() == 0.75
         assert engine.state.optimizer_state == optimizer_state
         assert engine.state.scaler_state == {"scale": 8.0}
         assert engine.state.best_epoch_results[OPTIMIZER_STATE] == optimizer_state
@@ -445,3 +454,71 @@ def test_engine_restores_split_and_legacy_optimizer_checkpoints(tmp_path):
             torch.equal(value, model_state[key])
             for key, value in engine.model.state_dict().items()
         )
+
+
+@pytest.mark.parametrize("elapsed_days,previous_days", [(8, 0), (2, 6)])
+def test_week_timeout_counts_whole_days_and_previous_attempts(
+    tmp_path, monkeypatch, elapsed_days, previous_days
+):
+    """An expired week budget skips training and still permits test plotting."""
+
+    class FinalEvaluationPlotter(Plotter):
+        """Match SOAP's callback that persists metrics after test inference."""
+
+        def on_eval_epoch_end(self, state):
+            """Store epoch metrics during final test evaluation."""
+            if state.set == TEST:
+                self.on_epoch_end(state)
+
+    plotter = FinalEvaluationPlotter(str(tmp_path), store_on_disk=True)
+    engine = _make_engine(tmp_path, plotter=plotter)
+    engine.state.update(current_elapsed_time=previous_days * 86400)
+    monkeypatch.setattr(
+        Profiler, "total_elapsed_time",
+        property(lambda self: timedelta(days=elapsed_days)),
+    )
+    monkeypatch.setattr(
+        engine, "_train",
+        lambda *a, **k: pytest.fail("Expired run trained another epoch"),
+    )
+    loader = DataLoader(
+        TensorDataset(torch.ones(2, 1), torch.ones(2, 1)), batch_size=2
+    )
+    results = engine.train(
+        train_loader=loader,
+        validation_loader=loader,
+        test_loader=loader,
+        max_epochs=1,
+        training_timeout_seconds=7 * 86400,
+        progress_callback=_noop_progress,
+        should_terminate=lambda: False,
+    )
+    assert engine.state.current_elapsed_time >= 7 * 86400
+    assert MAIN_SCORE in results[-1]
+    assert (tmp_path / "metrics_data.torch").exists()
+
+
+def test_unlimited_training_tracks_time_for_future_resume(tmp_path, monkeypatch):
+    """Enabling a timeout later must retain time spent without a limit."""
+    engine = _make_engine(tmp_path)
+    monkeypatch.setattr(
+        engine, "_train",
+        lambda *args: (
+            {engine.loss_fun.get_main_metric_name(): torch.tensor(1.0)},
+            {engine.score_fun.get_main_metric_name(): torch.tensor(1.0)},
+        ),
+    )
+    monkeypatch.setattr(
+        Profiler, "total_elapsed_time",
+        property(lambda self: timedelta(days=2)),
+    )
+    loader = DataLoader(
+        TensorDataset(torch.ones(2, 1), torch.ones(2, 1)), batch_size=2
+    )
+    engine.train(
+        train_loader=loader,
+        max_epochs=1,
+        progress_callback=_noop_progress,
+        should_terminate=lambda: False,
+    )
+    assert engine.state.current_elapsed_time == 2 * 86400
