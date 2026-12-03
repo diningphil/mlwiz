@@ -787,3 +787,72 @@ retain original source rows; formatted CSV is available as **CSV table** in the 
 serialization API. Image previews show at most 80 rows; image downloads show at
 most 500 rows, with an explicit truncation note. Text and data exports retain
 all selected rows.
+
+
+Building rows and value columns
+-------------------------------
+
+The ``comparison`` table defines what each cell means, independently of table
+presentation. **Rows and column values** offers **Add row** and **Add column**.
+Each row chooses experiments, recorded data or cached evaluator output. A column
+chooses manual text, the row name, a hyperparameter, a metric or a recorded field.
+Columns normally use the row's source; an explicit column source applies to all
+rows. Cell overrides handle a different source or value for an individual cell.
+
+For example::
+
+    table: comparison
+    options:
+      rows:
+        - id: soap
+          name: SOAP
+          data:
+            experiments: [RELU6/mlp_soap_SpiralHard]
+          cells: {notes: Retained experiment}
+      columns:
+        - id: model
+          name: Model
+          value: {kind: row_label}
+        - id: accuracy
+          name: Test accuracy
+          value:
+            kind: metric
+            quantity: result:test_main_score
+            scope: final_runs
+            statistic: mean
+            spread: sample_std
+        - id: prior
+          name: Prior scale
+          value:
+            kind: hyperparameter
+            path: theta_prior_scale
+            scope: model_selection
+            statistic: unique
+        - id: notes
+          name: Notes
+          value: {kind: text}
+
+Choose model selection or final runs per row or column. Configuration IDs,
+outer-fold IDs, selected-configuration flags and hyperparameter filters restrict
+the values fetched. Column filters override the corresponding row hyperparameter
+filter; stored row-source filters remain part of that row's selection.
+Test metrics are rejected in model-selection cells. Endpoint selection uses
+MLWiz's standard best/last semantics; test-based checkpoint selection is rejected.
+
+Metric cells reuse the native extractors and aggregation. Automatic sampling
+units use outer-fold means when several outer folds exist, otherwise runs.
+Stored summaries retain their supplied mean, spread and count and cannot be
+averaged again. Record fields default to unique values and have no inferred
+sampling unit or uncertainty. Unavailable cells retain an explicit diagnostic;
+**Stop on unavailable cells** instead fails the render.
+
+Published/manual cells can be edited directly in each row. Changing a column's
+value type replaces its cell overrides; **Use column definition for every row**
+removes individual exceptions. Other table types offer an explicit editable-copy
+action after rendering, which copies displayed values rather than pretending
+that those values remain live metric bindings.
+
+The shared presentation controls still arrange the resulting table. CSV data
+for comparison tables contains per-cell source selections, scopes, quantities,
+statistics, counts, sampling units and diagnostics. The saved definition retains
+the complete row/column bindings. Explicit Render fetches fresh native values.

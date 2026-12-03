@@ -538,6 +538,28 @@ Two values of each run (or each configuration's mean) against each other.
 Tables
 ------
 
+``comparison`` (table): Comparison table builder
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Build a table from independent row sources and column value definitions.
+
+**How to**
+
+- Add rows and assign experiments or recorded sources.
+- Add metric, hyperparameter or manual columns; choose their run scope and filters.
+- Override individual cells when sources differ between methods.
+
+**Pitfalls**
+
+- Test metrics belong to final runs, not model selection.
+- Stored summaries are never averaged again.
+
+**Parameters**
+
+- ``rows`` (default ``[]``): Rows with their own sources, selections and cell overrides.
+- ``columns`` (default ``[]``): Named columns with metric, hyperparameter, record-field or manual values.
+- ``strict`` (default ``False``): Fail instead of displaying unavailable cells.
+
 ``records`` (table): Recorded table
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -122,6 +122,8 @@ class AnalysisService:
         scope = payload.get("scope", "final_runs")
         workspace = self.input_workspace(bool(payload.get("examples")))
         from mlwiz.analysis import tables
+        if not reference:
+            return self._context_for(selection.experiments,scope)
         if tables.is_records(workspace,reference):
             unfiltered={key:value for key,value in reference.items() if key!="where"}
             frame,schema,_=tables.load_records(workspace,unfiltered)
@@ -250,6 +252,8 @@ class AnalysisService:
         return self.jobs.read(job_id, mode)
 
     def start_render_job(self, payload):
+        if payload.get("reuse") is False:
+            self.cache.clear()
         return self.jobs.start(payload)
 
     def cancel_render_job(self, payload):
@@ -266,7 +270,7 @@ class AnalysisService:
         result = render.render(document, root, workspace, self.cache, self._context_for)
         if kind == registry.TABLE:
             import base64
-            from mlwiz.analysis import tables
+            from mlwiz.analysis import tables,comparison
             image=render.figure_bytes(tables.figure(result.table),"png")
             preview="data:image/png;base64,"+base64.b64encode(image).decode()
             if workspace is not None and not result.data.empty:
@@ -276,6 +280,7 @@ class AnalysisService:
                 "columns":result.columns,
                 "configured_columns":result.table.attrs.get("config_columns",result.columns),
                 "display_rows":len(result.table),
+                "editable":comparison.from_records(result.table) if len(result.table)<=1000 else None,
                 "kind": "table",
                 "html": render.table_text(result.table, "html"),
                 "markdown": render.table_text(result.table, "markdown"),

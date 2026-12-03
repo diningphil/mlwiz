@@ -322,6 +322,9 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
         raise ValueError("presentation controls apply to tables only.")
     data = Data.parse(payload.get("data", shared.get("data", {})), root)
     options = registry.parse_params(definition.params, payload.get("options"))
+    if definition.name=="comparison":
+        from mlwiz.analysis import comparison
+        comparison.validate(options,root)
     visible = payload.get("visible", True)
     show = payload.get("show", {})
     if not isinstance(visible, bool):
@@ -435,18 +438,29 @@ def relative_paths(document, root):
     output = copy.deepcopy(document)
     root = Path(root).resolve()
     for view in [output, *output.get("views", [])]:
-        data = view.get("data", {})
-        for index, item in enumerate(data.get("experiments", [])):
-            if isinstance(item, str):
-                item = data["experiments"][index] = {
-                    "path": item,
-                    "label": Path(item).name or item,
-                }
-            if isinstance(item, dict) and isinstance(item.get("path"), str):
-                path = Path(item["path"])
-                if path.is_absolute() and path.resolve().is_relative_to(root):
-                    item["path"] = path.resolve().relative_to(root).as_posix() or "."
+        selections=[view.get("data",{})]
+        if view.get("table")=="comparison":
+            options=view.get("options",{})
+            selections += [row.get("data",{}) for row in options.get("rows",[])]
+            selections += [column.get("value",{}).get("data",{}) for column in options.get("columns",[])]
+            selections += [value.get("data",{}) for row in options.get("rows",[]) for value in row.get("cells",{}).values() if isinstance(value,dict)]
+        for data in selections:
+            _relative_selection(data,root)
     return output
+
+
+def _relative_selection(data,root):
+    if not data:return
+    for index, item in enumerate(data.get("experiments", [])):
+        if isinstance(item, str):
+            item = data["experiments"][index] = {
+                "path": item,
+                "label": Path(item).name or item,
+            }
+        if isinstance(item, dict) and isinstance(item.get("path"), str):
+            path = Path(item["path"])
+            if path.is_absolute() and path.resolve().is_relative_to(root):
+                item["path"] = path.resolve().relative_to(root).as_posix() or "."
 
 
 def input_revision(document, root, workspace):
@@ -455,7 +469,7 @@ def input_revision(document, root, workspace):
     revisions = [
         render._context(view, root, workspace).input_revision
         for view in views(document, root)
-        if view.data.reference
+        if view.data.reference or view.definition.name=="comparison"
     ]
     return hashlib.sha256("|".join(revisions).encode()).hexdigest() if revisions else ""
 

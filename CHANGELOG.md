@@ -4,6 +4,9 @@
 
 ### Added
 
+- comparison-table builder with independently bound rows, value columns and
+  cell overrides; fetch run metrics, hyperparameters or record fields alongside
+  manual text, with explicit run scopes, filters and sampling units
 - shared table presentation schema and editor: column selection/order/labels,
   row filters and search, numeric sorting, grouping, unique-cell pivots,
   transposition, per-column formatting/alignment/highlights and appearance

@@ -320,6 +320,9 @@
   async function refreshContext() {
     const active=state.view;
     if (!active) return false;
+    if(active.table==="comparison") {
+      state.context=emptyContext;state.contextView=active;state.contextPending=false;return true;
+    }
     const paths=active.data.experiments.map(source=>source.path).filter(Boolean);
     const scope=active.options.scope || "final_runs", examples=state.examplesMode;
     const key=JSON.stringify([examples,scope,active.data]);
@@ -769,8 +772,9 @@
     if (el("cp-description")) el("cp-description").value = state.view.description || "";
     el("cp-example-banner").hidden = !state.examplesMode;
     renderHelp(definition);
-    renderInputs();
-    renderSources();
+    el("cp-panel-data").hidden=viewName(state.view)==="comparison";
+    if(viewName(state.view)!=="comparison"){renderInputs();renderSources();}
+    tableBuilder.render();
     renderFields(definition);
     renderStyle();
     tableEditor.render();
@@ -781,6 +785,7 @@
   const gridEditor = window.MLWizAnalysisGrid.create({
     state, el, make, model, currentDocument, openDocument, changed, openPicker, switchRoutine, notice
   });
+  const tableBuilder=window.MLWizAnalysisTableBuilder?.create({state,el,make,currentDocument,openDocument,changed,post,api,notice}) || {render(){},receive(){}};
   const tableEditor=window.MLWizAnalysisTables?.create({state,el,make,currentDocument,changed}) || {render(){},receive(){}};
   function renderFigureControls() { gridEditor.render(); }
 
@@ -994,6 +999,7 @@
     const container = el("cp-dynamic-sections");
     const openState = new Map([...container.querySelectorAll("details[data-section]")].map((node) => [node.dataset.section, node.open]));
     container.replaceChildren();
+    if(definition.name==="comparison")return;
     for (const entry of definition.layout || []) {
       const fields = definition.params.filter((field) => (field.section || "data") === entry.section);
       if (!fields.length) continue;
@@ -1435,7 +1441,7 @@
   const jobRunning = (job) => ["running", "cancelling"].includes(job.status);
 
   function showResult(result, target, { thumbnail = false, snapshot = null } = {}) {
-    if(result.kind==="table" && snapshot)tableEditor.receive(result,snapshot);
+    if(result.kind==="table" && snapshot){tableEditor.receive(result,snapshot);tableBuilder.receive(result,snapshot);}
     target.replaceChildren();
     if(thumbnail && result.preview) {
       const image=document.createElement("img");image.alt="Rendered table preview";image.src=result.preview;
@@ -1468,7 +1474,7 @@
     const token = ++state.renderToken;
     const document = currentDocument();
     const status = el("cp-status");
-    if (!document.views && !document.data.experiments?.length && !hasStored(document.data)) {
+    if (!document.views && document.table!=="comparison" && !document.data.experiments?.length && !hasStored(document.data)) {
       status.textContent = "Add an experiment to render.";
       return;
     }

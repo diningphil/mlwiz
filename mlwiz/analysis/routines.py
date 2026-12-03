@@ -2770,3 +2770,22 @@ def records_data(ctx, params):
 )
 def records(frame, params, ctx):
     return frame.copy()
+
+
+from mlwiz.analysis import comparison  # noqa: E402
+
+register_table(
+    "comparison", params=comparison.ComparisonParams, data=comparison.data,
+    title="Comparison table builder",
+    description="Define rows and columns independently: manual text, hyperparameters, run metrics or recorded fields.",
+    category="Tables",
+    templates=lambda:[{"name":"Editable comparison table","data":{},
+        "options":{"rows":[{"id":"a","name":"Experiment A","data":{},"cells":{"note":"Add an experiment source or enter text."}}],
+                   "columns":[{"id":"name","name":"Experiment","value":{"kind":"row_label"}},{"id":"note","name":"Notes","value":{"kind":"text"}}]}}],
+    help=routine_help("Build a table from independent row sources and column value definitions.",
+        how_to=["Add rows and assign experiments or recorded sources.",
+                "Add metric, hyperparameter or manual columns; choose their run scope and filters.",
+                "Override individual cells when sources differ between methods."],
+        pitfalls=["Test metrics belong to final runs, not model selection.",
+                  "Stored summaries are never averaged again."]),
+)(comparison.table)

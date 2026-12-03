@@ -141,6 +141,7 @@ class Context:
     canvas: Any = None
     measurements: list = field(default_factory=list)
     records: Optional[pd.DataFrame] = None
+    data_selection: dict = field(default_factory=dict)
 
     def read(self, extractor, **selection) -> pd.DataFrame:
         """Read selected data without making stored tables impersonate experiments."""
@@ -522,7 +523,12 @@ def _context(
         style=parsed.style,
         root=root,
         workspace=workspace,
+        data_selection=parsed.data.raw,
     )
+    if parsed.definition.name=="comparison":
+        from mlwiz.analysis import comparison
+        ctx.input_revision=comparison.input_revision(parsed.options,parsed.data.raw,root,workspace)
+        return ctx
     if parsed.data.reference:
         from mlwiz.analysis import inputs
 
@@ -543,7 +549,7 @@ def _context(
 def _diagnosis(parsed: documents.View, ctx: Context, context_for) -> list[str]:
     from mlwiz.analysis import diagnose
 
-    if ctx.input_schema.get("kind")=="records":
+    if parsed.definition.name=="comparison" or ctx.input_schema.get("kind")=="records":
         return []
     try:
         if ctx.input_schema:

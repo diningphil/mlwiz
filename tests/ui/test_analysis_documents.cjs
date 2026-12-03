@@ -37,3 +37,15 @@ test("an explicit option equal to its default has the same compact document",()=
  assert.equal(model.compact(view,registry).options,undefined);
 });
 
+
+
+test("comparison row sources are explicit independent selections",()=>{
+ const registry={routines:[{name:"comparison",kind:"table",params:[{name:"rows",default:[]},{name:"columns",default:[]}]}],style_defaults:{}};
+ const source={table:"comparison",data:{experiments:["fixed_mlp"]},options:{rows:[{id:"a"},{id:"b"}],columns:[]}};
+ const model=(()=>{const vm=require("node:vm");const context={window:{}};vm.createContext(context);vm.runInContext(fs.readFileSync(path.resolve(__dirname,"../../mlwiz/ui/web_assets/analysis_documents.js"),"utf8"),context);return context.window.MLWizAnalysisDocuments;})();
+ const doc=model.hydrate(source,registry);
+ assert.equal(doc.data.experiments.length,0);
+ doc.options.rows[0].data.experiments.push({path:"adaptive_mlp",label:"Other"});
+ assert.equal(doc.options.rows[1].data.experiments.length,1);
+ assert.equal(model.compact(doc,registry).options.rows[1].data.experiments[0].path,"fixed_mlp");
+});
