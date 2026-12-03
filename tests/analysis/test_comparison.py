@@ -2,6 +2,7 @@
 
 import copy
 import json
+import shutil
 
 import pandas as pd
 import pytest
@@ -144,31 +145,47 @@ def test_hyperparameters_filters_and_cell_override(example_root):
 
 
 
-def test_hyperparameter_unset_in_selected_runs_is_explained(
-    example_root, monkeypatch
-):
-    original = extract.runs_table
 
-    def runs_table(*args, **kwargs):
-        frame = original(*args, **kwargs)
-        frame["hp.prior"] = frame.config.map({1: None}).astype(object)
-        return frame
+def test_explicit_null_hyperparameters_read_as_none(example_root, tmp_path):
+    root = tmp_path / "results"
+    shutil.copytree(example_root, root)
+    paths = sorted(
+        (root / "fixed_mlp" / "MODEL_ASSESSMENT").glob(
+            "OUTER_FOLD_*/MODEL_SELECTION/config_*/config_results.json"
+        )
+    )
+    assert paths
+    for path in paths:
+        payload = json.loads(path.read_text())
+        config = int(path.parent.name.split("_")[1])
+        payload["config"].pop("prior", None)
+        if config in (1, 2):
+            payload["config"]["prior"] = None if config == 1 else 10.0
+        path.write_text(json.dumps(payload))
 
-    monkeypatch.setattr(extract, "runs_table", runs_table)
-    row = {
-        "id": "row",
-        "data": {"experiments": ["fixed_mlp"]},
-        "scope": "model_selection",
-        "configs": [1],
-    }
-    column = {
-        "id": "prior",
-        "name": "Prior",
-        "value": {"kind": "hyperparameter", "path": "prior"},
-    }
-    result = render.render(definition([row], [column]), example_root)
-    assert result.table.Prior.iloc[0] == "Unavailable"
-    assert "not set in the selected runs" in result.data.error.iloc[0]
+    def row(name, configs):
+        return {
+            "id": name,
+            "name": name,
+            "data": {"experiments": ["fixed_mlp"]},
+            "scope": "model_selection",
+            "configs": configs,
+        }
+
+    rows = [row("null", [1]), row("set", [2]), row("both", [1, 2]), row("absent", [3])]
+    columns = [
+        {"id": "prior", "name": "Prior", "value": {"kind": "hyperparameter", "path": "prior"}},
+        {
+            "id": "mean",
+            "name": "Mean prior",
+            "value": {"kind": "hyperparameter", "path": "prior", "statistic": "mean"},
+        },
+    ]
+    result = render.render(definition(rows, columns), root)
+    assert result.table.Prior.tolist() == ["none", "10.0", "none, 10.0", "Unavailable"]
+    assert result.table["Mean prior"].tolist()[:3] == ["none", "10.00", "10.00"]
+    error = result.data.set_index(["row", "column"]).error
+    assert "not recorded" in error[("absent", "prior")]
 
 def test_test_metrics_are_not_read_for_model_selection(example_root):
     document = definition(

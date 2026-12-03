@@ -15,6 +15,7 @@ from mlwiz.analysis import aggregate, documents, extract, registry
 KINDS = {"row_label", "text", "metric", "hyperparameter", "field"}
 STATISTICS = {"mean", "median", "min", "max", "std", "count", "unique", "first"}
 SCOPES = {"final_runs", "model_selection"}
+NULL_TEXT = "none"
 VALUE_KEYS = {
     "kind",
     "text",
@@ -272,11 +273,18 @@ def _read(value, ctx):
         frame = routines._restrict(frame, local, selection, ["hp." + path])
         if "hp." + path not in frame:
             raise ValueError(f"Hyperparameter {path!r} is unavailable.")
-        values = frame["hp." + path].dropna()
-        if values.empty and not frame.empty:
+        column = frame["hp." + path]
+        nulls = extract.explicit_nulls(frame, "hp." + path)
+        if column.isna().all() and not nulls.any() and not frame.empty:
             raise ValueError(
-                f"Hyperparameter {path!r} is not set in the selected runs."
+                f"Hyperparameter {path!r} is not recorded for the selected runs."
             )
+        if statistic in {"unique", "first", "count"}:
+            values = column.astype(object).where(~nulls, NULL_TEXT).dropna()
+        else:
+            values = column.dropna()
+            if values.empty and nulls.any():
+                return NULL_TEXT, None, None, int(nulls.sum()), "run"
         return (*_statistic(values, statistic, value), "run")
     quantity = value.get("quantity", "")
     if not quantity:

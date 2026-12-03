@@ -235,6 +235,37 @@ def runs_table(
     return _frame(rows, RUN_KEYS + ["path", "is_winner"])
 
 
+
+def explicit_nulls(runs: pd.DataFrame, column: str) -> pd.Series:
+    """Mark the runs of ``runs_table`` whose configuration sets ``column`` to null.
+
+    ``runs_table`` stores a null value and an absent key alike as missing; this
+    rereads the configuration of each run with a missing value to tell them apart.
+    """
+    caches: dict = {}
+
+    def null(row) -> bool:
+        if column not in row or not pd.isna(row[column]):
+            return False
+        run = Path(row["path"])
+        experiment = next(
+            (parent.parent for parent in run.parents if parent.name == MODEL_ASSESSMENT),
+            None,
+        )
+        if experiment is None:
+            return False
+        optional = lambda value: None if pd.isna(value) else int(value)
+        ref = RunRef(
+            row["source"], row["scope"], int(row["outer_fold"]), optional(row["config"]),
+            optional(row["inner_fold"]), int(row["run"]), run,
+        )
+        leaves = _hyperparameters(ref, experiment, caches.setdefault(experiment, {}))
+        return column in leaves and leaves[column] is None
+
+    if runs.empty:
+        return pd.Series(False, index=runs.index, dtype=bool)
+    return runs.apply(null, axis=1).astype(bool)
+
 def varying_hyperparameters(runs: pd.DataFrame) -> list[str]:
     """Return the ``hp.*`` columns that take more than one value in ``runs``."""
     names = []
