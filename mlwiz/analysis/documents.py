@@ -194,7 +194,7 @@ class View:
 
 @dataclass
 class Figure:
-    """A layout of views with shared data and style defaults."""
+    """A layout of independently bound views; data at figure level is an import default."""
 
     views: list[View]
     style: dict

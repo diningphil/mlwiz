@@ -1,0 +1,91 @@
+const {test}=require("node:test");
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const {JSDOM}=require("jsdom");
+const assets=path.resolve(__dirname,"../../mlwiz/ui/web_assets");
+const sources=[
+ {data:{artifact:"topology"},schema:{kind:"summary",coordinates:{dataset:{type:"number",label:"Dataset"}},quantities:{"result:depth":{label:"Hidden layers"},"result:width":{label:"Backbone neurons"},"result:readout":{label:"Readout neurons"}}},provenance:{title:"Matched topology measurements"}},
+ {data:{artifact:"scaling"},schema:{kind:"summary",coordinates:{share:{type:"number",label:"Training data"}},quantities:{"result:accuracy":{label:"Accuracy"},"result:loss":{label:"Loss"}}},provenance:{title:"Scaling measurements"}}
+];
+const response=body=>({ok:true,text:async()=>JSON.stringify(body)});
+const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+const tick=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setTimeout(r,5));};
+function context(data){
+ const item=sources.find(item=>item.data.artifact===data.artifact),quantities=Object.keys(item.schema.quantities);
+ return {scope:"final_runs",sources:["Model"],outer_folds:[1],configs:[],runs:1,has_model_selection:false,
+  quantities,histories:quantities,quantity_info:quantities.map(id=>({id,namespace:"result"})),hyperparameters:[],numeric_hyperparameters:[],varying_hyperparameters:[],
+  defaults:{history_quantities:[quantities[0]]},groupings:["source","quantity"],requirements:{},data_splits:{}};
+}
+function setup(intercept){
+ const dom=new JSDOM(fs.readFileSync(path.join(assets,"index.html"),"utf8"),{runScripts:"outside-only",url:"http://localhost"});
+ const w=dom.window,d=w.document,calls=[];
+ w.fetch=async(url,options)=>{
+  const body=options?.body ? JSON.parse(options.body) : undefined;calls.push({url,body});
+  if(url==="/api/analysis/inputs")return response({inputs:sources});
+  if(url==="/api/analysis/input-context"){
+   if(intercept){const pending=intercept(body);if(pending)return pending;}
+   return response(context(body.data));
+  }
+  if(url.endsWith("/start"))return response({job:{id:"job",status:"finished",errors:[],result:{kind:"plot",format:"png",image:"data:image/png;base64,abc",rows:1,warnings:[]}}});
+  if(url==="/api/analysis/items" && options?.method==="POST")return response({id:"saved",document:body.document});
+  return response({items:[]});
+ };
+ for(const name of ["analysis_documents.js","analysis_jobs.js","analysis_grid.js","analysis_series.js","analysis_interaction.js"])w.eval(fs.readFileSync(path.join(assets,name),"utf8"));
+ w.eval(fs.readFileSync(path.join(assets,"custom_plots.js"),"utf8").replace("activate: initialize,","activate: initialize, testLoad:openDocument, testCurrent:currentDocument, testRefresh:refreshEditorContext, testBind:bind,"));
+ const app=w.MLWizCustomPlots;
+ const params=[{name:"quantities",label:"Quantities",type:"list",default:["result:depth"],widget:"quantities",derive:"histories",default_from:"history_quantities",section:"data"},
+  ...["xlabel","ylabel"].map(name=>({name,label:name,type:"str",default:"",stage:"draw",section:"axes"})),
+  ...["xticks","yticks","reference_lines","point_labels","series_styles"].map(name=>({name,label:name,type:"dict",default:{},stage:"draw",section:"axes"}))];
+ app.state.registry={routines:[{name:"trajectory",kind:"plot",title:"Curves",description:"",params,layout:[{section:"data",title:"Curves"},{section:"axes",title:"Axes"}]}],style_defaults:{}};
+ app.state.initialized=true;app.testBind();d.getElementById("cp-auto").checked=false;
+ return {dom,w,d,app,calls,change:(selector,value)=>{const control=d.querySelector(selector);assert.ok(control,selector);control.value=value;control.dispatchEvent(new w.Event("change"));}};
+
+}
+const figure=()=>({data:{artifact:"topology"},views:[
+ {plot:"trajectory",name:"Depth",options:{quantities:["result:depth"]}},
+ {plot:"trajectory",name:"Width",options:{quantities:["result:width"],ylabel:"Old label",xticks:{"0":"Old tick"}},objects:{"axes/0/title":{fontsize:15}}},
+ {plot:"trajectory",name:"Readout",options:{quantities:["result:readout"]}}]});
+
+test("data, coordinates and quantities are independent across panel changes and native round trips",async()=>{
+ const h=setup();
+ try{
+  h.app.testLoad(figure(),{savedId:"saved"});await tick();
+  h.change('[aria-label="Panel to edit"]',"1");await tick();
+  assert.match(h.d.getElementById("cp-panel-data-title").textContent,/plot 2/);
+  const dataset=h.d.querySelector('[aria-label="Dataset for this plot"]');
+  assert.match(dataset.textContent,/Matched topology measurements/);
+  h.change('[aria-label="Dataset for this plot"]',"1");await tick();
+  assert.equal(h.app.state.view.data.artifact,"scaling");
+  assert.equal(h.app.state.view.options.ylabel,"");
+  assert.deepEqual(Object.keys(h.app.state.view.options.xticks),[]);
+  assert.equal(h.app.state.view.objects,undefined);
+  assert.deepEqual(Array.from(h.app.state.view.options.quantities),["result:accuracy"]);
+  const quantity=h.d.querySelector(".cp-chips select");quantity.value="result:loss";quantity.dispatchEvent(new h.w.Event("change"));await tick();
+  h.change('[aria-label="Coordinate for this plot"]',"share");
+  h.change('[aria-label="Panel to edit"]',"0");await tick();
+  assert.equal(h.app.state.view.data.artifact,"topology");
+  assert.deepEqual(Array.from(h.app.state.view.options.quantities),["result:depth"]);
+  const saved=JSON.parse(JSON.stringify(h.app.testCurrent()));
+  assert.equal(saved.data,undefined);
+  assert.equal(saved.views[1].data.artifact,"scaling");
+  assert.equal(saved.views[1].data.coordinate,"share");
+  h.app.testLoad(saved,{savedId:"saved",viewIndex:1});await tick();
+  assert.deepEqual(Array.from(h.app.state.view.options.quantities),["result:accuracy","result:loss"]);
+  assert.deepEqual(Array.from(h.app.state.document.views[2].options.quantities),["result:readout"]);
+ }finally{h.dom.window.close();}
+});
+
+for(const failure of [false,true])test("a late "+(failure?"failed":"successful")+" context cannot change another panel",async()=>{
+ const slow=deferred();let count=0;
+ const h=setup(body=>body.data.artifact==="topology" && ++count===1 ? slow.promise : null);
+ try{
+  const doc=figure();doc.views[1].data={artifact:"scaling"};doc.views[1].options.quantities=["result:accuracy"];
+  h.app.testLoad(doc);await tick();
+  h.change('[aria-label="Panel to edit"]',"1");await tick();
+  assert.equal(h.app.state.context.quantities[0],"result:accuracy");
+  if(failure)slow.reject(new Error("Late failure"));else slow.resolve(response(context({artifact:"topology"})));
+  await tick();
+  assert.equal(h.app.state.context.quantities[0],"result:accuracy");
+  assert.deepEqual(Array.from(h.app.state.view.options.quantities),["result:accuracy"]);
+  assert.doesNotMatch(h.d.getElementById("cp-notice").textContent,/Late failure/);
+ }finally{h.dom.window.close();}
+});

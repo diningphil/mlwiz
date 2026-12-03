@@ -19,6 +19,7 @@
     examples: [],
     saved: [],
     savedGroups: { plot: true, table: true },
+    inputCatalog: [],
     section: "examples",
     document: null,
     get view() { return this.document?.views ? this.document.views[this.viewIndex] : this.document; },
@@ -31,6 +32,9 @@
     examplesMode: false,
     context: emptyContext,
     contextKey: "",
+    contextView: null,
+    contextRequest: 0,
+    contextPending: false,
     renderTimer: null,
     renderToken: 0,
     pendingExample: null,
@@ -136,9 +140,13 @@
     const selected = document.views ? document.views[state.viewIndex] : document;
     state.touched = new Set(touched || Object.keys(selected.options || {}));
     state.preferred = new Map();
+    state.context = emptyContext;
+    state.contextView = null;
+    state.contextKey = "";
     persist();
     renderForm();
-    refreshContext().then(() => { reconcile(); scheduleRender(0); });
+    refreshEditorContext();
+
     return true;
   }
 
@@ -310,30 +318,44 @@
   }
 
   async function refreshContext() {
-    if (!state.view) return;
-    const paths = state.view.data.experiments.map((source) => source.path).filter(Boolean);
-    const scope = state.view.options.scope || "final_runs";
-    const key = JSON.stringify([state.examplesMode, scope, state.view.data.experiments, state.view.data]);
-    if (key === state.contextKey) return;
-    state.contextKey = key;
-    if (!paths.length && !hasStored(state.view.data)) {
-      state.context = emptyContext;
-      renderContextInfo();
-      return;
+    const active=state.view;
+    if (!active) return false;
+    const paths=active.data.experiments.map(source=>source.path).filter(Boolean);
+    const scope=active.options.scope || "final_runs", examples=state.examplesMode;
+    const key=JSON.stringify([examples,scope,active.data]);
+    if(key===state.contextKey && state.contextView===active)return !state.contextPending;
+    const request=++state.contextRequest;
+    state.contextKey=key;state.contextView=active;state.contextPending=true;
+    state.context=emptyContext;renderContextInfo();
+    const current=()=>state.view===active && state.contextRequest===request &&
+      key===JSON.stringify([state.examplesMode,active.options.scope || "final_runs",active.data]);
+    if(!paths.length && !hasStored(active.data)) {
+      state.contextPending=false;return true;
     }
-    const query = new URLSearchParams({ scope });
-    paths.forEach((path) => query.append("source", path));
-    if (state.examplesMode) query.set("examples", "1");
+    const query=new URLSearchParams({scope});
+    paths.forEach(path=>query.append("source",path));
+    if(examples)query.set("examples","1");
     try {
-      const payload = hasStored(state.view.data)
-        ? await post("/api/analysis/input-context", { data: state.view.data, scope, examples: state.examplesMode })
+      const payload=hasStored(active.data)
+        ? await post("/api/analysis/input-context",{data:clone(active.data),scope,examples})
         : await api(`/api/analysis/context?${query}`);
-      if (key === state.contextKey) state.context = payload;
-    } catch (error) {
-      state.context = emptyContext;
-      notice(error);
+      if(!current())return false;
+      state.context=payload;
+    } catch(error) {
+      if(!current())return false;
+      state.context=emptyContext;notice(error);
+      state.contextPending=false;renderContextInfo();return false;
     }
-    renderContextInfo();
+    state.contextPending=false;renderContextInfo();return true;
+  }
+
+  function refreshEditorContext({autoOnly=false}={}) {
+    const active=state.view;
+    return refreshContext().then(ready=>{
+      if(!ready || state.view!==active)return;
+      reconcile();
+      if(!autoOnly || el("cp-auto").checked)scheduleRender(0);
+    });
   }
 
   function renderContextInfo() {
@@ -418,10 +440,7 @@
     notice(kept.length ? `Kept from the previous plot: ${kept.join(", ")}. Other fields were filled from the experiments.` : "", "info");
     renderForm();
     state.contextKey = "";
-    refreshContext().then(() => {
-      reconcile();
-      scheduleRender(0);
-    });
+    refreshEditorContext();
   }
 
   function applyTemplate(item) {
@@ -717,6 +736,12 @@
   function renderForm() {
     const definition = routine(viewName(state.view));
     renderFigureControls();
+    el("cp-panel-data-title").textContent=state.figure
+      ? `Data for plot ${state.viewIndex+1} · ${state.view.name || routine(viewName(state.view)).title}`
+      : "Data";
+    el("cp-panel-data-help").textContent=state.figure
+      ? "These data, quantities and filters belong only to the selected plot. Other panels keep their own choices."
+      : "Choose the measurements to plot.";
     el("cp-routine-title").textContent = definition.title;
     el("cp-routine-meta").textContent = [definition.kind, definition.category, definition.tier === "special" ? `special · ${definition.origin}` : ""].filter(Boolean).join(" · ");
     el("cp-routine-description").textContent = definition.description;
@@ -760,24 +785,50 @@
       const result = await api("/api/analysis/inputs" + (examples ? "?examples=1" : ""));
       if (state.view !== active || examples !== state.examplesMode) return;
       target.replaceChildren();
+      state.inputCatalog=result.inputs || [];
+      gridEditor.updateDataSummary();
       const label = make("label");
-      label.append(make("span", "", "Data"));
+      label.append(make("span", "", "Dataset for this plot"));
+      const search=document.createElement("input");
+      search.type="search";search.placeholder="Find datasets by name or measurement";
+      search.setAttribute("aria-label","Find data for this plot");
+      const searchLabel=make("label");searchLabel.append(make("span","","Find data"),search);
+      target.append(searchLabel);
       const select = document.createElement("select");
       select.append(new Option("Experiment results", ""));
-      const entries = (result.inputs || []).filter((item,index,all) =>
+      const entries = (result.inputs || []).filter(item=>!item.superseded_by || item.data.artifact===active.data.artifact).filter((item,index,all) =>
         all.findIndex((other) => same(other.data,item.data)) === index);
       const selected = entries.findIndex((item) =>
         item.data.artifact === active.data.artifact && item.data.evaluation === active.data.evaluation &&
         same(item.data.parameters || {},active.data.parameters || {}));
-      entries.forEach((item,index) => select.append(new Option(
-        item.data.artifact ? "Artifact: " + item.data.artifact : "Evaluator output: " + item.data.evaluation, String(index))));
-      if (hasStored(active.data) && selected < 0) select.append(new Option("Stored data unavailable","missing"));
-      select.value = hasStored(active.data) ? (selected < 0 ? "missing" : String(selected)) : "";
+      const title=item=>item.provenance?.title || item.provenance?.label || item.data.artifact || item.data.evaluation;
+      function fillDatasets() {
+        select.replaceChildren(new Option("Experiment results",""));
+        const terms=search.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+        entries.forEach((item,index)=>{
+          const text=[title(item),item.data.artifact,item.data.evaluation,item.provenance?.description,
+            ...Object.entries(item.schema.quantities || {}).flatMap(([key,meta])=>[key,meta.label])].join(" ").toLocaleLowerCase();
+          if(index===selected || terms.every(term=>text.includes(term)))select.append(new Option(
+            (item.data.artifact ? "Dataset: " : "Evaluator output: ")+title(item),String(index)));
+        });
+        if(hasStored(active.data) && selected<0)select.append(new Option("Stored data unavailable","missing"));
+        select.value=hasStored(active.data) ? (selected<0 ? "missing" : String(selected)) : "";
+      }
+      search.addEventListener("input",fillDatasets);fillDatasets();
+      select.setAttribute("aria-label","Dataset for this plot");
       select.addEventListener("change", () => {
+        if (state.view !== active) return;
         if (select.value === "missing") return;
         const entry = entries[Number(select.value)];
         active.data = select.value === "" ? {experiments: currentExperimentSources()} : clone(entry.data);
         active.data.experiments ||= [];
+        // A new source gets fresh data bindings; shared mark and venue styling stays.
+        resetDataBindings(["xmin","xmax","ymin","ymax","xlabel","ylabel","xticks","yticks","reference_lines","point_labels","series_styles"]);
+        const definition=routine(viewName(active));
+        if(definition.params.some(field=>field.name==="spread"))active.options.spread=entry?.schema.kind==="summary" ? "stored" : clone(definition.params.find(field=>field.name==="spread").default);
+        if(definition.params.some(field=>field.name==="level"))active.options.level=entry?.schema.kind==="summary" ? "config" : "run";
+        if(entry?.schema.kind==="summary" && definition.params.some(field=>field.name==="show_runs"))active.options.show_runs=false;
+        delete active.objects;
         if (active.data.evaluation) {
           const experiment = experimentList().find((item) => item.path.split("/").pop() === entry.source?.split("/").pop());
           active.data.experiments = experiment ? [{path:experiment.path,label:experiment.label}] : currentExperimentSources();
@@ -789,11 +840,12 @@
       const entry = entries[selected];
       if (entry && Object.keys(entry.schema.coordinates || {}).length) {
         const coordinate = make("label");
-        coordinate.append(make("span","","Sweep coordinate"));
+        coordinate.append(make("span","","Coordinate"));
         const control = document.createElement("select");
         for (const [name,meta] of Object.entries(entry.schema.coordinates)) control.append(new Option(meta.label || name,name));
+        control.setAttribute("aria-label","Coordinate for this plot");
         control.value = active.data.coordinate || Object.keys(entry.schema.coordinates)[0];
-        control.addEventListener("change",() => {active.data.coordinate=control.value; changed("data",{context:true});});
+        control.addEventListener("change",() => {if(state.view!==active)return;active.data.coordinate=control.value; changed("data",{context:true});});
         coordinate.append(control); target.append(coordinate);
       }
       if (entry) target.append(make("p","cp-help",entry.schema.kind === "summary" ?
@@ -883,7 +935,26 @@
     return label;
   }
 
+  function resetDataBindings(names) {
+    const definition=routine(viewName(state.view));
+    for(const name of names) {
+      const field=definition.params.find(field=>field.name===name);
+      if(field){state.view.options[name]=clone(field.default);state.touched.delete(name);state.preferred.delete(name);}
+    }
+  }
+
   function setParam(field, value) {
+    if(!same(state.view.options[field.name],value)) {
+      const valueQuantity=["quantities","quantity","y_quantity"].includes(field.name);
+      const axis=field.name==="x_quantity" ? (state.view.options.horizontal ? "y" : "x")
+        : valueQuantity ? (state.view.options.horizontal ? "x" : "y") : null;
+      if(axis) {
+        resetDataBindings([axis+"min",axis+"max",axis+"label",axis+"ticks","reference_lines","point_labels"]);
+        for(const [key,style] of Object.entries(state.view.objects || {})) {
+          if(key.endsWith("/"+axis+"label")){delete style.text;if(!Object.keys(style).length)delete state.view.objects[key];}
+        }
+      }
+    }
     state.view.options[field.name] = value;
     state.touched.add(field.name);
     state.preferred.delete(field.name);
@@ -1252,11 +1323,9 @@
     el("cp-preview").classList.remove("cp-busy");
     persist();
     updateDocumentPreview();
+    gridEditor.updateDataSummary();
     if (context) {
-      refreshContext().then(() => {
-        reconcile();
-        if (el("cp-auto").checked) scheduleRender(0);
-      });
+      refreshEditorContext({autoOnly:true});
       return;
     }
     if (el("cp-auto").checked) scheduleRender(stage === "draw" ? 250 : 600);

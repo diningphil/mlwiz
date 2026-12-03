@@ -100,6 +100,14 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
                 "Coordinate/group names must be nonempty strings without the hp. prefix."
             )
         metadata = {**schema["coordinates"], **schema["groups"]}[name]
+        if "ticks" in metadata:
+            ticks=metadata["ticks"]
+            if not isinstance(ticks,dict) or not all(isinstance(label,str) for label in ticks.values()):
+                raise ValueError("Coordinate ticks must map numeric positions to text labels.")
+            try:
+                if not all(np.isfinite(float(value)) for value in ticks):raise ValueError()
+            except (TypeError,ValueError):
+                raise ValueError("Coordinate tick positions must be finite numbers.") from None
         if metadata.get("type") not in {"number", "string"}:
             raise ValueError(f"Declare type number or string for {name}.")
     frame = frame.copy()
@@ -455,6 +463,7 @@ def catalog(workspace) -> list[dict]:
                 "schema": meta["schema"],
                 "source": meta.get("source"),
                 "provenance": meta.get("provenance", {}),
+                "superseded_by": meta.get("superseded_by"),
             }
         )
     return output

@@ -69,3 +69,14 @@ test("standard templates replace just the selected plot and appearance can be re
  assert.equal(h.currentDocument().views.length,2);
  assert.equal(h.notices.length,1);
 });
+
+
+test("a new panel starts without data and duplication copies selections independently",()=>{
+ const h=setup({data:{artifact:"first"},views:[{plot:"trajectory"}]});
+ h.buttons("Add plot…")[0].click();
+ assert.equal(h.state.view.data.artifact,undefined);
+ assert.equal(h.currentDocument().views[0].data.artifact,"first");
+ h.buttons("Duplicate")[0].click();
+ h.state.view.data.artifact="changed copy";
+ assert.equal(h.currentDocument().views[0].data.artifact,"first");
+});

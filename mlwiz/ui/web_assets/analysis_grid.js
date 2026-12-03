@@ -2,6 +2,7 @@
 (() => {
   function create({state, el, make, model, currentDocument, openDocument, changed, openPicker, switchRoutine, notice}) {
     const expanded = new Set([0]);
+    let dataSummaries=[];
     const reopen = (value,index) => openDocument(value,{examples:state.examplesMode,savedId:state.savedId,viewIndex:index});
     const save = () => { changed("draw"); };
     function button(text, action, disabled=false) {
@@ -26,6 +27,12 @@
       wrapper.append(control,make("span","",label));return wrapper;
     }
     function select(index) { expanded.add(index); reopen(currentDocument(),index); }
+    function editData(index) {
+      select(index);
+      const target=el("cp-panel-data");
+      target?.scrollIntoView?.({block:"start",behavior:"smooth"});
+      target?.focus?.();
+    }
     function replaceSelected(document, {keepData=false}={}) {
       if(model.kind(document)==="table"){notice("Grid panels need plots. Open tables from Saved.");return;}
       const data=model.copy(state.view.data);
@@ -36,9 +43,20 @@
       grid.views.splice(state.viewIndex,1,...views.map(view=>model.compact(view,state.registry)));
       reopen(grid,state.viewIndex);
     }
+    function dataSummary(view) {
+      const entry=(state.inputCatalog || []).find(item=>item.data.artifact===view.data?.artifact && item.data.evaluation===view.data?.evaluation);
+      const dataset=entry?.provenance?.title || entry?.provenance?.label || view.data?.artifact || view.data?.evaluation ||
+        (view.data?.experiments || []).map(source=>source.label || source.path || source).join(", ") || "Not selected";
+      const quantities=view.options?.quantities?.join(", ") || view.options?.y_quantity || view.options?.quantity || "Choose in Edit data";
+      return "Data: "+dataset+" · Quantities: "+quantities;
+    }
+    function updateDataSummary() {
+      dataSummaries.forEach((node,index)=>{if(state.figure?.views[index])node.textContent=dataSummary(state.figure.views[index]);});
+    }
     function render() {
       const target=el("cp-figure-controls");if(!target)return;
       target.replaceChildren();
+      dataSummaries=[];
       if(!state.figure) {
         target.append(make("p","cp-help","Combine this plot with other plots. Each stays editable with its own data, axes and appearance."));
         target.append(button("Create grid",()=>{
@@ -85,10 +103,13 @@
         card.append(summary);
         const tools=make("div","cp-grid-actions");
         tools.append(button("Edit plot",()=>select(index)),
+          button("Edit data",()=>editData(index)),
           button("Duplicate",()=>{const doc=currentDocument();doc.views.splice(index+1,0,model.copy(doc.views[index]));expanded.add(index+1);reopen(doc,index+1);}),
           button("Move up",()=>{const doc=currentDocument();[doc.views[index-1],doc.views[index]]=[doc.views[index],doc.views[index-1]];reopen(doc,index-1);},index===0),
           button("Move down",()=>{const doc=currentDocument();[doc.views[index+1],doc.views[index]]=[doc.views[index],doc.views[index+1]];reopen(doc,index+1);},index===grid.views.length-1),
           button("Remove",()=>{const doc=currentDocument();doc.views.splice(index,1);if(!doc.views.some(view=>view.visible!==false))doc.views[0].visible=true;const selected=state.viewIndex>index ? state.viewIndex-1 : state.viewIndex;reopen(doc,Math.min(selected,doc.views.length-1));},grid.views.length===1));
+        const dataLabel=make("p","cp-grid-data-summary",dataSummary(view));
+        dataSummaries.push(dataLabel);card.append(dataLabel);
         card.append(tools);
         card.append(field("Plot name "+(index+1),view.name,value=>{view.name=value;save();render();}),
           field("Plot description "+(index+1),view.description,value=>{view.description=value;save();}));
@@ -105,7 +126,7 @@
       target.append(cards);
       const actions=make("div","cp-grid-actions");
       actions.append(button("Add plot…",()=>{
-        const doc=currentDocument();doc.views.push({plot:"trajectory",data:model.copy(state.view.data),style:model.copy(state.view.style)});
+        const doc=currentDocument();doc.views.push({plot:"trajectory",data:{experiments:[]},style:model.copy(state.view.style)});
         expanded.add(doc.views.length-1);reopen(doc,doc.views.length-1);openPicker();
       }),button("Expand all",()=>{grid.views.forEach((_,i)=>expanded.add(i));render();}),
       button("Collapse all",()=>{expanded.clear();render();}));
@@ -126,7 +147,7 @@
       }));
       target.append(actions);
     }
-    return {render,select,replaceSelected};
+    return {render,select,editData,replaceSelected,updateDataSummary};
   }
   window.MLWizAnalysisGrid={create};
 })();

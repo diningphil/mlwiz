@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- figure panels keep independent data selections when switching, saving and
+  reopening; delayed dataset responses cannot change another panel's controls
+- new grid plots start with an explicit data choice; panel cards offer Edit data,
+  searchable datasets and a summary of their selected measurements
+- dataset and quantity changes clear only stale data-specific axes and annotations
+- coordinate metadata can provide categorical tick labels for reusable datasets
+
 ## [1.8.2]
 
 ## Added
