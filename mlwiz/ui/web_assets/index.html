@@ -10,7 +10,10 @@
     <script src="/assets/plot_export.js" defer></script>
     <script src="/assets/analysis_documents.js" defer></script>
     <script src="/assets/analysis_jobs.js" defer></script>
-    <script src="/assets/analysis_grid.js" defer></script>
+    <script src="/assets/analysis_fields.js" defer></script>
+    <script src="/assets/analysis_data.js" defer></script>
+    <script src="/assets/analysis_outline.js" defer></script>
+    <script src="/assets/analysis_appearance.js" defer></script>
     <script src="/assets/analysis_series.js" defer></script>
     <script src="/assets/analysis_interaction.js" defer></script>
     <script src="/assets/analysis_table_builder.js" defer></script>
@@ -416,13 +419,13 @@
             <div>
               <p class="eyebrow">Explore and present results</p>
               <h2>Plots and tables</h2>
-              <p>Choose data, create a plot or table, and combine plots into figures. The same routines run in <code>mlwiz-plot</code>, <code>mlwiz-table</code> and exported scripts, so every output is computed the same way.</p>
+              <p>Build figures for a paper from the metrics your experiments logged. A figure holds one or more plots, and each plot reads its own data. The same documents run in <code>mlwiz-plot</code> and <code>mlwiz-table</code>.</p>
             </div>
             <div class="cp-head-meta">
-              <span class="cp-workspace" id="cp-workspace" title="Saved plots and evaluator outputs live here; result folders are never modified"></span>
+              <span class="cp-workspace" id="cp-workspace" title="Saved figures and tables are stored here. Result folders are never modified."></span>
             </div>
           </div>
-          <nav class="cp-sections" aria-label="Custom plot sections">
+          <nav class="cp-sections" aria-label="Plots and tables">
             <button id="cp-section-examples" type="button" class="active" aria-selected="true">Examples</button>
             <button id="cp-section-editor" type="button" aria-selected="false">Editor</button>
             <button id="cp-section-saved" type="button" aria-selected="false">Saved <span class="cp-count" id="cp-saved-count">0</span></button>
@@ -430,97 +433,115 @@
           <div class="notice" id="cp-notice" hidden></div>
 
           <section id="cp-examples" class="cp-examples">
-            <p class="cp-intro">Examples show useful comparisons on synthetic data. Click a card to preview it, open it in the editor, or point it at the experiment selected in the sidebar.</p>
+            <p class="cp-intro">Examples run on synthetic experiments. Open one in the editor, or apply it to the experiment selected in the sidebar.</p>
             <div id="cp-gallery"></div>
           </section>
 
           <section id="cp-editor" class="cp-editor" hidden>
-            <form class="cp-form" id="cp-form" autocomplete="off">
-              <fieldset class="cp-group"><legend>Figure layout</legend><div id="cp-figure-controls"></div></fieldset>
-              <div id="cp-panel-controls" hidden></div>
-              <div id="cp-plot-editor-home"><div id="cp-plot-editor">
-              <div class="cp-banner" id="cp-example-banner" hidden>
-                <span>Editing an example on synthetic data.</span>
-                <button type="button" id="cp-use-current">Use on current experiment</button>
+            <aside class="cp-outline" aria-label="Figure contents">
+              <div class="cp-outline-head">
+                <button type="button" class="cp-small" id="cp-new-figure">New figure</button>
+                <button type="button" class="cp-small" id="cp-new-table">New table</button>
               </div>
-              <fieldset class="cp-group">
-                <legend id="cp-view-type-title">Plot</legend>
-                <div class="cp-routine-head">
-                  <div>
-                    <p class="cp-routine-meta" id="cp-routine-meta"></p>
-                    <strong id="cp-routine-title"></strong>
-                  </div>
-                  <button type="button" class="cp-primary" id="cp-choose">Choose plot…</button>
-                </div>
-                <p class="cp-help" id="cp-routine-description"></p>
-                <details class="cp-help-panel" id="cp-help">
-                  <summary>How to plot this correctly</summary>
-                  <div id="cp-help-body"></div>
-                </details>
-                <ul class="cp-unmet" id="cp-unmet"></ul>
-                <label><span>Name</span><input id="cp-name" type="text" placeholder="View name" /></label>
-                <label><span>Description</span><textarea id="cp-description" placeholder="What does this comparison show?"></textarea></label>
-              </fieldset>
-              <fieldset class="cp-group" id="cp-panel-data" tabindex="-1">
-                <legend id="cp-panel-data-title">Data</legend>
-                <p class="cp-help" id="cp-panel-data-help"></p>
-                <div id="cp-input-controls" class="cp-fields"></div>
-                <div id="cp-sources" class="cp-sources"></div>
-                <button type="button" class="cp-small" id="cp-add-source">+ Add experiment</button>
-                <p class="cp-context-info" id="cp-context-info"></p>
-              </fieldset>
-              <div id="cp-dynamic-sections"></div>
-              <fieldset class="cp-group" id="cp-table-builder" hidden></fieldset>
-              <fieldset class="cp-group" id="cp-table-config" hidden></fieldset>
-              <fieldset class="cp-group" id="cp-publication-style">
-                <legend>Publication style</legend>
-                <div class="cp-fields" id="cp-fields-style"></div>
-              </fieldset>
-              </div></div>
-            </form>
+              <div id="cp-outline"></div>
+            </aside>
+
             <div class="cp-preview-column">
+              <div class="cp-banner" id="cp-example-banner" hidden>
+                <span>This example uses synthetic experiments.</span>
+                <button type="button" id="cp-use-current">Use my experiment</button>
+              </div>
+              <div class="cp-banner cp-stale" id="cp-stale" role="status" hidden>
+                <span id="cp-stale-text"></span>
+                <button type="button" id="cp-reload">Reload</button>
+              </div>
               <div class="cp-toolbar">
                 <button type="button" class="cp-primary" id="cp-render">Render</button>
-                <button type="button" class="cp-small" id="cp-refresh-data" title="Read the experiments again and replace the stored data">Refresh data</button>
-                <label class="cp-auto"><input type="checkbox" id="cp-auto" checked /> Auto re-render</label>
-                <span class="cp-status" id="cp-status"></span>
+                <label class="cp-auto"><input type="checkbox" id="cp-auto" checked /> Render on every change</label>
+                <span class="cp-status" id="cp-status" role="status" aria-live="polite"></span>
               </div>
-              <div class="cp-object-recovery">
-                <button type="button" class="cp-small" id="cp-undo-object-style">Undo last object style</button>
-                <button type="button" class="cp-small" id="cp-reset-object-styles">Reset clicked-object styles</button>
-              </div>
-              <div class="cp-preview" id="cp-preview"><p class="cp-empty">Choose a routine and experiments, then render.</p></div>
+              <div class="cp-preview" id="cp-preview"><p class="cp-empty">Choose experiments, then render.</p></div>
               <ul class="cp-warnings" id="cp-warnings"></ul>
               <div class="cp-actions">
                 <button type="button" id="cp-save">Save</button>
                 <button type="button" id="cp-save-new">Save as new</button>
                 <span class="cp-divider"></span>
                 <span class="cp-download-group" id="cp-downloads"></span>
-                <button type="button" id="cp-copy-spec" title="Copy the JSON spec">Copy spec</button>
               </div>
               <details class="cp-spec-details">
-                <summary>JSON spec</summary>
-                <pre><code id="cp-spec-json"></code></pre>
+                <summary>Document (JSON)</summary>
+                <button type="button" class="cp-small" id="cp-copy-document">Copy</button>
+                <pre><code id="cp-document-json"></code></pre>
               </details>
             </div>
+
+            <form class="cp-inspector" id="cp-form" autocomplete="off">
+              <header class="cp-inspector-head">
+                <p class="eyebrow" id="cp-inspector-kind"></p>
+                <h3 id="cp-inspector-title"></h3>
+              </header>
+              <nav class="cp-tabs" id="cp-tabs" role="tablist" aria-label="Settings"></nav>
+              <div class="cp-tab" id="cp-tab-data" role="tabpanel" hidden>
+                <div id="cp-input-controls" class="cp-fields"></div>
+                <div class="cp-field cp-wide">
+                  <span>Experiments</span>
+                  <div id="cp-sources" class="cp-sources"></div>
+                  <button type="button" class="cp-small" id="cp-add-source">Add experiment</button>
+                </div>
+                <div id="cp-fields-data"></div>
+                <p class="cp-context-info" id="cp-context-info"></p>
+                <button type="button" class="cp-small" id="cp-refresh-data" title="Read the experiment files again instead of using the stored copy">Read the experiments again</button>
+              </div>
+              <div class="cp-tab" id="cp-tab-plot" role="tabpanel" hidden>
+                <div class="cp-routine-head">
+                  <div>
+                    <p class="cp-routine-meta" id="cp-routine-meta"></p>
+                    <strong id="cp-routine-title"></strong>
+                  </div>
+                  <button type="button" class="cp-small" id="cp-choose">Change…</button>
+                </div>
+                <p class="cp-help" id="cp-routine-description"></p>
+                <ul class="cp-unmet" id="cp-unmet"></ul>
+                <details class="cp-help-panel" id="cp-help">
+                  <summary>How to read this plot</summary>
+                  <div id="cp-help-body"></div>
+                </details>
+                <div id="cp-fields-plot"></div>
+                <fieldset class="cp-group" id="cp-table-builder" hidden></fieldset>
+                <fieldset class="cp-group" id="cp-table-config" hidden></fieldset>
+              </div>
+              <div class="cp-tab" id="cp-tab-appearance" role="tabpanel" hidden>
+                <div id="cp-fields-appearance"></div>
+                <section class="cp-group" id="cp-overrides-group">
+                  <h4>Your changes</h4>
+                  <p class="cp-help">Settings that differ from the defaults, including objects you styled by clicking the preview. Reset one to undo it.</p>
+                  <ul class="cp-overrides" id="cp-overrides"></ul>
+                </section>
+              </div>
+              <div class="cp-tab" id="cp-tab-figure" role="tabpanel" hidden>
+                <div class="cp-fields" id="cp-fields-figure"></div>
+                <fieldset class="cp-group">
+                  <legend>Paper style</legend>
+                  <div class="cp-fields" id="cp-fields-style"></div>
+                </fieldset>
+              </div>
+            </form>
           </section>
 
           <section id="cp-saved" class="cp-saved" hidden>
-            <p class="cp-intro">Specs saved in this dashboard's workspace. They reopen whenever the dashboard watches the same results folder.</p>
+            <p class="cp-intro">Figures and tables saved for this results folder. Previews are updated only when the results they read have changed.</p>
             <div class="cp-saved-toolbar">
-              <button type="button" class="cp-small" id="cp-render-all" disabled>Render all</button>
-              <button type="button" class="cp-small" id="cp-render-missing" disabled>Render missing previews</button>
-              <button type="button" class="cp-small" id="cp-cancel-render-all" hidden>Cancel</button>
+              <button type="button" class="cp-small" id="cp-update-previews" disabled>Update previews</button>
+              <button type="button" class="cp-small" id="cp-cancel-update" hidden>Cancel</button>
               <span id="cp-bulk-status" role="status" aria-live="polite"></span>
             </div>
             <div id="cp-bulk-progress-wrap" hidden>
-              <progress id="cp-bulk-progress" max="1" value="0" aria-label="Saved renders completed"></progress>
-              <p class="cp-bulk-hint">Cancel stops the remaining queue after the current render finishes.</p>
+              <progress id="cp-bulk-progress" max="1" value="0" aria-label="Previews updated"></progress>
             </div>
             <ul id="cp-bulk-errors" class="cp-bulk-errors" hidden></ul>
             <div class="cp-saved-search">
-              <label for="cp-saved-search">Search saved plots and tables</label>
-              <input type="search" id="cp-saved-search" placeholder="Search names, descriptions, plot types or data…" aria-controls="cp-saved-list" />
+              <label for="cp-saved-search">Search</label>
+              <input type="search" id="cp-saved-search" placeholder="Names, descriptions, plot types or experiments" aria-controls="cp-saved-list" />
               <span id="cp-saved-results" role="status" aria-live="polite"></span>
             </div>
             <div class="cp-saved-list" id="cp-saved-list"></div>
@@ -533,22 +554,32 @@
       <form method="dialog" class="cp-dialog-shell">
         <header>
           <div>
-            <p class="eyebrow">Templates on synthetic data</p>
-            <h2 id="cp-picker-title">Choose a plot or table</h2>
-            <p>Pick the closest template; its settings are adapted to the experiments in the editor.</p>
+            <h2 id="cp-picker-title">Choose a plot</h2>
+            <p id="cp-picker-note"></p>
           </div>
-          <button class="plot-code-close" value="cancel" aria-label="Close picker">×</button>
+          <button class="plot-code-close" value="cancel" aria-label="Close">×</button>
         </header>
         <div class="cp-picker-bar">
-          <nav class="cp-sections" aria-label="Template groups">
-            <button type="button" data-tier="standard" class="active">Standard</button>
-            <button type="button" data-tier="special">Special</button>
-            <button type="button" data-tier="saved">My plots</button>
-          </nav>
-          <input type="search" id="cp-picker-search" placeholder="Search plots, tables, quantities…" />
+          <input type="search" id="cp-picker-search" placeholder="Search by name or purpose" aria-label="Search plots and tables" />
         </div>
-        <p class="cp-picker-note" id="cp-picker-note"></p>
         <div class="cp-picker-body" id="cp-picker-body"></div>
+      </form>
+    </dialog>
+
+    <dialog class="cp-dialog cp-split-dialog" id="cp-split-dialog" aria-labelledby="cp-split-title">
+      <form method="dialog" class="cp-dialog-shell">
+        <header>
+          <div>
+            <h2 id="cp-split-title">Split into panels</h2>
+            <p>One panel per value, all with the same settings and shared axes. You can edit each panel afterwards.</p>
+          </div>
+          <button class="plot-code-close" value="cancel" aria-label="Close">×</button>
+        </header>
+        <label class="cp-field"><span>One panel per</span><select id="cp-split-by" aria-label="Split by"></select></label>
+        <footer>
+          <button type="button" id="cp-split-cancel">Cancel</button>
+          <button type="button" class="cp-primary" id="cp-split-apply">Split</button>
+        </footer>
       </form>
     </dialog>
 
@@ -556,16 +587,16 @@
       <form method="dialog" class="cp-dialog-shell">
         <header>
           <div>
-            <p class="eyebrow" id="cp-example-routine"></p>
+            <p class="eyebrow" id="cp-example-kind"></p>
             <h2 id="cp-example-title"></h2>
             <p id="cp-example-description"></p>
           </div>
-          <button class="plot-code-close" value="cancel" aria-label="Close example">×</button>
+          <button class="plot-code-close" value="cancel" aria-label="Close">×</button>
         </header>
         <div class="cp-dialog-preview" id="cp-example-preview"></div>
         <footer>
           <button type="button" id="cp-example-open">Open in editor</button>
-          <button type="button" id="cp-example-current">Use on current experiment</button>
+          <button type="button" id="cp-example-current">Use my experiment</button>
         </footer>
       </form>
     </dialog>

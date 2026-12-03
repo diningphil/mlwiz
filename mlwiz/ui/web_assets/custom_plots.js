@@ -1,16 +1,17 @@
+/* Plots and tables tab: examples, the editor and saved items.
+
+   The editor has three panes. The outline lists the open figure and its
+   plots (or one table); the preview renders the whole document; the
+   inspector edits the selection. A figure selection shows layout and paper
+   style. A plot selection shows its Data, Plot and Appearance. The panes
+   live in analysis_outline.js, analysis_data.js, analysis_fields.js and
+   analysis_appearance.js; this file holds state, context and rendering. */
 (() => {
   "use strict";
 
-  const storageKey = "mlwiz-custom-plot-editor-v2";
-  const groupBase = ["source", "config", "run", "outer_fold", "quantity"];
-  const namespaceLabels = {
-    history: "Histories (read at one epoch)",
-    result: "Stored results",
-    derived: "Derived",
-    assessment: "Risk assessment (mean over outer folds)",
-    hp: "Hyperparameters",
-  };
-  const emptyContext = { quantities: [], quantity_info: [], hyperparameters: [], defaults: {}, requirements: {}, groupings: groupBase };
+  const storageKey = "mlwiz-plots-editor-v3";
+  const model = window.MLWizAnalysisDocuments;
+  const emptyContext = { quantities: [], quantity_info: [], hyperparameters: [], defaults: {}, requirements: {}, groupings: window.MLWizAnalysisFields.GROUPINGS };
   const state = {
     initialized: false,
     registry: null,
@@ -22,10 +23,14 @@
     inputCatalog: [],
     section: "examples",
     document: null,
-    get view() { return this.document?.views ? this.document.views[this.viewIndex] : this.document; },
-    set view(value) { if (this.document?.views) this.document.views[this.viewIndex] = value; else this.document = value; },
-    get figure() { return this.document?.views ? this.document : null; },
-    viewIndex: 0,
+    /** "figure" or the index of the selected plot; always 0 for a table. */
+    selection: 0,
+    get view() {
+      if (!this.document) return null;
+      if (this.document.table) return this.document;
+      return typeof this.selection === "number" ? this.document.panels[this.selection] : null;
+    },
+    tab: "data",
     touched: new Set(),
     preferred: new Map(),
     savedId: null,
@@ -37,8 +42,11 @@
     contextPending: false,
     renderTimer: null,
     renderToken: 0,
+    outdated: [],
+    objects: [],
     pendingExample: null,
-    pickerTier: "standard",
+    pickerKind: "plot",
+    newTable: false,
     thumbnails: new Map(),
     thumbnailQueue: [],
     thumbnailsRunning: 0,
@@ -46,12 +54,18 @@
   };
 
   const el = (id) => document.getElementById(id);
+  const clone = model.copy;
+  const same = model.same;
+
+  function make(tag, className = "", text = "") {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
 
   async function api(path, options = {}) {
-    const response = await fetch(path, {
-      headers: { "Content-Type": "application/json" },
-      ...options,
-    });
+    const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
     const text = await response.text();
     let payload = {};
     try {
@@ -70,7 +84,6 @@
   }
 
   const errorText = (error) => [error.message, ...(error.details || []).map((detail) => `• ${detail}`)].join("\n");
-
   const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 
   function notice(message, kind = "error") {
@@ -86,74 +99,68 @@
       box.append(list);
     }
     box.classList.toggle("error", kind === "error");
-    box.style.whiteSpace = "pre-wrap";
   }
 
-  function make(tag, className = "", text = "") {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text) node.textContent = text;
-    return node;
-  }
+  const routine = (name) => state.registry?.routines.find((item) => item.name === name) || null;
+  const currentDocument = () => model.compact(state.document, state.registry);
+  const experimentList = () => state.examplesMode ? state.exampleExperiments : state.experiments;
 
-  function routine(name) {
-    return state.registry?.routines.find((item) => item.name === name) || null;
-  }
+  /** The name of the only plot or table a template document holds, or null for a multi-plot figure. */
+  const templateName = (document) => document.table || (document.panels?.length === 1 ? document.panels[0].plot : null);
 
-  function clone(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  }
+  // ------------------------------------------------------------------ //
+  // Opening documents and selecting parts of them
+  // ------------------------------------------------------------------ //
 
-  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-
-  function defaultsFor(definition) {
-    const params = {};
-    for (const field of definition.params) params[field.name] = clone(field.default);
-    return params;
-  }
-
-  function compactParams(definition, params) {
-    const output = {};
-    for (const field of definition.params) {
-      const value = params[field.name];
-      if (!same(value, field.default)) output[field.name] = value;
-    }
-    return output;
-  }
-
-  const model = window.MLWizAnalysisDocuments;
-  const viewName = model.name;
-  const viewKind = model.kind;
-  const hasStored = model.stored;
-  function currentView() { return model.compact(state.view, state.registry, state.figure || {}); }
-  function currentDocument() { return model.compact(state.document, state.registry); }
-
-  function openDocument(document, { examples = false, savedId = null, touched = null, viewIndex = 0 } = {}) {
+  function openDocument(document, { examples = false, savedId = null, selection = null } = {}) {
     try { state.document = model.hydrate(document, state.registry); }
     catch (error) { notice(error); return false; }
-    state.viewIndex = state.document.views?.[viewIndex] ? viewIndex : 0;
+    const panels = state.document.panels;
+    state.selection = panels
+      ? (selection === "figure" || (typeof selection === "number" && panels[selection]) ? selection : panels.length === 1 ? 0 : "figure")
+      : 0;
     clearTimeout(state.renderTimer);
     state.renderToken += 1;
     el("cp-preview").replaceChildren();
+    el("cp-warnings").replaceChildren();
     state.examplesMode = examples;
     state.savedId = savedId;
-    const selected = document.views ? document.views[state.viewIndex] : document;
-    state.touched = new Set(touched || Object.keys(selected.options || {}));
+    state.outdated = [];
+    state.objects = [];
+    showStale();
+    resetSelection();
+    persist();
+    renderForm();
+    refreshEditorContext();
+    return true;
+  }
+
+  function resetSelection() {
+    const compacted = currentDocument();
+    const item = compacted.panels ? compacted.panels[state.selection] : compacted;
+    state.touched = new Set(Object.keys(item?.options || {}));
     state.preferred = new Map();
     state.context = emptyContext;
     state.contextView = null;
     state.contextKey = "";
+  }
+
+  /** Select the figure ("figure") or one of its plots (an index). */
+  function select(selection) {
+    if (!state.document?.panels || selection === state.selection) return;
+    state.selection = selection;
+    resetSelection();
     persist();
     renderForm();
-    refreshEditorContext();
-
-    return true;
+    refreshEditorContext({ render: false });
   }
 
   function persist() {
-    if (!state.view) return;
+    if (!state.document) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ document: currentDocument(), examples: state.examplesMode, savedId: state.savedId, viewIndex: state.viewIndex, touched: [...state.touched] }));
+      localStorage.setItem(storageKey, JSON.stringify({
+        document: currentDocument(), examples: state.examplesMode, savedId: state.savedId, selection: state.selection, tab: state.tab,
+      }));
     } catch (_error) {
       // Storage may be disabled; the editor still works for this session.
     }
@@ -162,154 +169,41 @@
   function restore() {
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey) || "null");
-      if (stored?.document && (stored.document.views || stored.document.plot || stored.document.table || routine(viewName(stored.document)))) {
-        return openDocument(stored.document, { examples: stored.examples, savedId: stored.savedId, viewIndex: stored.viewIndex || 0, touched: stored.touched });
+      if (stored?.document) {
+        state.tab = stored.tab || state.tab;
+        return openDocument(stored.document, { examples: stored.examples, savedId: stored.savedId, selection: stored.selection });
       }
     } catch (_error) {
-      // Fall back to a new document below.
+      // Start from a new figure below.
     }
     return false;
   }
 
-  function newDocument() {
-    const first = state.registry.routines.find((item) => item.name === "trajectory") ||
-      state.registry.routines.find((item) => item.kind !== "evaluator");
-    openDocument({[first.kind]: first.name, data: {experiments: currentExperimentSources()}});
-    openPicker();
+  function newFigure() {
+    state.examplesMode = state.examplesMode || !state.experiments.length;
+    openDocument(model.figure({ plot: "curves", data: { experiments: currentExperimentSources() } }), { examples: state.examplesMode });
+    openPicker("plot");
   }
 
-  function experimentList() {
-    return state.examplesMode ? state.exampleExperiments : state.experiments;
+  function newTable() {
+    state.newTable = true;
+    openPicker("table");
+  }
+
+  function currentExperimentSources() {
+    if (state.examplesMode || !state.experiments.length) {
+      const first = state.exampleExperiments[0];
+      return state.examplesMode && first ? [{ path: first.path, label: first.label }] : [];
+    }
+    const selected = window.MLWizDashboard?.selectedPath?.() || "";
+    const paths = state.experiments.map((item) => item.path);
+    const path = paths.find((candidate) => selected === candidate || selected.startsWith(`${candidate}/`)) || paths[0];
+    return [{ path, label: path === "." ? "experiment" : path.split("/").pop() }];
   }
 
   // ------------------------------------------------------------------ //
   // Context: what the selected experiments contain
   // ------------------------------------------------------------------ //
-
-  function contextReady() {
-    return Boolean(state.context?.defaults && Object.keys(state.context.defaults).length);
-  }
-
-  function hyperparameterNames(filter = () => true) {
-    return (state.context.hyperparameters || []).filter(filter).map((item) => item.name);
-  }
-
-  function options(field) {
-    const ctx = state.context || emptyContext;
-    switch (field.derive) {
-      case "quantities": return ctx.quantities || [];
-      case "histories": return ctx.histories || [];
-      case "results": return ctx.results || [];
-      case "hyperparameters": return hyperparameterNames();
-      case "numeric_hyperparameters": return ctx.numeric_hyperparameters || [];
-      case "varying_hyperparameters": return ctx.varying_hyperparameters || [];
-      case "groupings": return ctx.groupings || groupBase;
-      case "splits": return ctx.splits || [];
-      case "result_metrics": return ctx.result_metrics || [];
-      case "config_metrics": return ctx.config_metrics || [];
-      case "outer_folds": return ctx.outer_folds || [];
-      case "configs": return ctx.configs || [];
-      default: return field.type === "list" && field.choices ? field.choices : null;
-    }
-  }
-
-  const isPattern = (value) => typeof value === "string" && /[*?[]/.test(value);
-
-  function itemValid(field, item, available) {
-    if (field.widget === "objectives") {
-      const [direction, ...rest] = String(item).split(":");
-      return ["max", "min"].includes(direction) && available.includes(rest.join(":"));
-    }
-    if (field.widget === "group_by" || field.widget === "group_by_single") {
-      return item === "none" || groupBase.includes(item) || available.includes(item);
-    }
-    if (field.derive === "quantities" || field.derive === "histories") {
-      return available.includes(item) || (isPattern(item) && available.some((candidate) => globMatch(item, candidate)));
-    }
-    return available.some((candidate) => String(candidate) === String(item));
-  }
-
-  function globMatch(pattern, text) {
-    const source = pattern.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
-    return new RegExp(`^${source}$`).test(text);
-  }
-
-  function valueValid(field, value) {
-    const available = options(field);
-    if (!available || !contextReady()) return true;
-    if (field.type === "list") return (value || []).every((item) => itemValid(field, item, available));
-    if (value === "" || value === null || value === undefined) return field.default === "" || field.optional;
-    return itemValid(field, value, available);
-  }
-
-  function derivedValue(field) {
-    if (!field.default_from || !contextReady()) return undefined;
-    let value = state.context.defaults[field.default_from];
-    if (value === null || value === undefined) return undefined;
-    if (field.type === "list" && !Array.isArray(value)) value = [value];
-    if (field.type !== "list" && Array.isArray(value)) value = value[0];
-    return value === undefined ? undefined : clone(value);
-  }
-
-  /**
-   * Fill untouched fields from the experiments and repair fields whose value
-   * the experiments do not contain. Returns the user-visible changes.
-   */
-  function reconcile({ quiet = false } = {}) {
-    const definition = routine(viewName(state.view));
-    if (!definition || !contextReady()) return [];
-    const changes = [];
-    let restored = false;
-    for (const field of definition.params) {
-      const preferred = state.preferred.get(field.name);
-      if (preferred !== undefined && valueValid(field, preferred)) {
-        state.view.options[field.name] = clone(preferred);
-        state.touched.add(field.name);
-        state.preferred.delete(field.name);
-        restored = true;
-        continue;
-      }
-      const current = state.view.options[field.name];
-      if (!state.touched.has(field.name)) {
-        const derived = derivedValue(field);
-        if (derived !== undefined && valueValid(field, derived) && !same(derived, current)) {
-          state.view.options[field.name] = derived;
-          continue;
-        }
-      }
-      if (valueValid(field, current)) continue;
-      let replacement = derivedValue(field);
-      if (replacement === undefined || !valueValid(field, replacement)) {
-        if (field.type === "list") {
-          const available = options(field);
-          replacement = (current || []).filter((item) => itemValid(field, item, available));
-        } else if (valueValid(field, field.default)) {
-          replacement = clone(field.default);
-        } else {
-          replacement = field.default === "" ? "" : clone(field.default);
-        }
-      }
-      if (!same(replacement, current)) {
-        state.view.options[field.name] = replacement;
-        if (state.touched.has(field.name)) {
-          changes.push(`${field.label}: ${display(current)} → ${display(replacement)}`);
-          // Restored automatically if later experiments contain it again.
-          state.preferred.set(field.name, clone(current));
-          state.touched.delete(field.name);
-        }
-      }
-    }
-    if (changes.length && !quiet) {
-      notice(`Adapted to the selected experiments (values they do not contain):\n${changes.join("\n")}`, "info");
-    } else if (restored && !state.preferred.size && !el("cp-notice").classList.contains("error")) {
-      notice("");
-    }
-    persist();
-    renderFields(definition);
-    renderHelp(definition);
-    updateDocumentPreview();
-    return changes;
-  }
 
   function display(value) {
     if (Array.isArray(value)) return value.length ? value.join(", ") : "(none)";
@@ -317,178 +211,221 @@
     return String(value);
   }
 
-  async function refreshContext() {
-    const active=state.view;
-    if (!active) return false;
-    if(active.table==="comparison") {
-      state.context=emptyContext;state.contextView=active;state.contextPending=false;return true;
-    }
-    const paths=active.data.experiments.map(source=>source.path).filter(Boolean);
-    const scope=active.options.scope || "final_runs", examples=state.examplesMode;
-    const key=JSON.stringify([examples,scope,active.data]);
-    if(key===state.contextKey && state.contextView===active)return !state.contextPending;
-    const request=++state.contextRequest;
-    state.contextKey=key;state.contextView=active;state.contextPending=true;
-    state.context=emptyContext;renderContextInfo();
-    const current=()=>state.view===active && state.contextRequest===request &&
-      key===JSON.stringify([state.examplesMode,active.options.scope || "final_runs",active.data]);
-    if(!paths.length && !hasStored(active.data)) {
-      state.contextPending=false;return true;
-    }
-    const query=new URLSearchParams({scope});
-    paths.forEach(path=>query.append("source",path));
-    if(examples)query.set("examples","1");
-    try {
-      const payload=hasStored(active.data)
-        ? await post("/api/analysis/input-context",{data:clone(active.data),scope,examples})
-        : await api(`/api/analysis/context?${query}`);
-      if(!current())return false;
-      if(payload.available_scopes?.length && !payload.available_scopes.includes(scope) &&
-         routine(viewName(active)).params.some(field=>field.name==="scope")) {
-        active.options.scope=payload.available_scopes[0];
-        state.touched.add("scope");state.contextKey="";state.contextPending=false;
-        return refreshContext();
+  /**
+   * Fill untouched options from the experiments and replace values the
+   * experiments do not contain. A replaced choice is restored if a later
+   * selection contains it again.
+   */
+  function reconcile() {
+    const definition = routine(model.name(state.view));
+    if (!definition || !fields.contextReady()) return [];
+    const options = state.view.options;
+    const changes = [];
+    for (const field of definition.params) {
+      const preferred = state.preferred.get(field.name);
+      if (preferred !== undefined && fields.valueValid(field, preferred)) {
+        options[field.name] = clone(preferred);
+        state.touched.add(field.name);
+        state.preferred.delete(field.name);
+        continue;
       }
-      // Stored row selection belongs to data, so it survives a change of plot type.
-      const legacy=(payload.data_filters || []).filter(column=>column.name in (active.options.where || {}));
-      if(legacy.length) {
-        active.data.where ||= {};
-        for(const column of legacy) {
-          if(!(column.name in active.data.where))active.data.where[column.name]=clone(active.options.where[column.name]);
-          delete active.options.where[column.name];
+      const current = options[field.name];
+      if (!state.touched.has(field.name)) {
+        const derived = fields.derivedValue(field);
+        if (derived !== undefined && fields.valueValid(field, derived)) {
+          options[field.name] = derived;
+          continue;
         }
-        state.contextKey="";state.contextPending=false;
-        return refreshContext();
       }
-      state.context=payload;
-    } catch(error) {
-      if(!current())return false;
-      state.context=emptyContext;notice(error);
-      state.contextPending=false;renderContextInfo();return false;
+      if (fields.valueValid(field, current)) continue;
+      let replacement = fields.derivedValue(field);
+      if (replacement === undefined || !fields.valueValid(field, replacement)) {
+        replacement = field.type === "list"
+          ? (current || []).filter((item) => fields.itemValid(field, item, fields.options(field)))
+          : clone(field.default);
+      }
+      if (same(replacement, current)) continue;
+      options[field.name] = replacement;
+      if (state.touched.has(field.name)) {
+        changes.push(`${field.label}: ${display(current)} → ${display(replacement)}`);
+        state.preferred.set(field.name, clone(current));
+        state.touched.delete(field.name);
+      }
     }
-    state.contextPending=false;renderContextInfo();return true;
+    if (changes.length) notice(`Changed because the selected experiments do not contain these values:\n${changes.join("\n")}`, "info");
+    persist();
+    renderFields();
+    renderHelp(definition);
+    updateDocumentPreview();
+    return changes;
   }
 
-  function refreshEditorContext({autoOnly=false}={}) {
-    const active=state.view;
-    return refreshContext().then(ready=>{
-      if(!ready || state.view!==active)return;
+  async function refreshContext() {
+    const active = state.view;
+    if (!active) return false;
+    if (active.table === "comparison") {
+      state.context = emptyContext;
+      state.contextView = active;
+      state.contextPending = false;
+      return true;
+    }
+    const paths = active.data.experiments.map((source) => source.path).filter(Boolean);
+    const scope = active.options.scope || "final_runs", examples = state.examplesMode;
+    const key = JSON.stringify([examples, scope, active.data]);
+    if (key === state.contextKey && state.contextView === active) return !state.contextPending;
+    const request = ++state.contextRequest;
+    state.contextKey = key;
+    state.contextView = active;
+    state.contextPending = true;
+    state.context = emptyContext;
+    data.renderContextInfo();
+    const current = () => state.view === active && state.contextRequest === request &&
+      key === JSON.stringify([state.examplesMode, active.options.scope || "final_runs", active.data]);
+    if (!paths.length && !model.stored(active.data)) {
+      state.contextPending = false;
+      return true;
+    }
+    const query = new URLSearchParams({ scope });
+    paths.forEach((path) => query.append("source", path));
+    if (examples) query.set("examples", "1");
+    try {
+      const payload = model.stored(active.data)
+        ? await post("/api/analysis/input-context", { data: clone(active.data), scope, examples })
+        : await api(`/api/analysis/context?${query}`);
+      if (!current()) return false;
+      if (payload.available_scopes?.length && !payload.available_scopes.includes(scope) &&
+          routine(model.name(active)).params.some((field) => field.name === "scope")) {
+        active.options.scope = payload.available_scopes[0];
+        state.touched.add("scope");
+        state.contextKey = "";
+        state.contextPending = false;
+        return refreshContext();
+      }
+      // Row filters of imported data belong to the data, so they survive a change of plot type.
+      const moved = (payload.data_filters || []).filter((column) => column.name in (active.options.where || {}));
+      if (moved.length) {
+        active.data.where ||= {};
+        for (const column of moved) {
+          if (!(column.name in active.data.where)) active.data.where[column.name] = clone(active.options.where[column.name]);
+          delete active.options.where[column.name];
+        }
+        state.contextKey = "";
+        state.contextPending = false;
+        return refreshContext();
+      }
+      state.context = payload;
+    } catch (error) {
+      if (!current()) return false;
+      state.context = emptyContext;
+      notice(error);
+      state.contextPending = false;
+      data.renderContextInfo();
+      return false;
+    }
+    state.contextPending = false;
+    data.renderContextInfo();
+    return true;
+  }
+
+  /** Read the context of the selection, adapt its options, and render ("auto" honours the checkbox). */
+  function refreshEditorContext({ render = true } = {}) {
+    const active = state.view;
+    if (!active) {
+      if (render === true) scheduleRender(0);
+      return Promise.resolve();
+    }
+    return refreshContext().then((ready) => {
+      if (!ready || state.view !== active) return;
       reconcile();
-      renderDataFilters();
-      if(!autoOnly || el("cp-auto").checked)scheduleRender(0);
+      data.renderFilters();
+      if (render === true || (render === "auto" && el("cp-auto").checked)) scheduleRender(0);
     });
   }
 
-  function renderContextInfo() {
-    const info = el("cp-context-info");
-    const ctx = state.context;
-    if (!ctx?.sources?.length) {
-      info.textContent = "";
-      return;
-    }
-    const parts = [
-      `${ctx.outer_folds.length} outer fold${ctx.outer_folds.length === 1 ? "" : "s"}`,
-      ctx.has_model_selection ? `${ctx.configs.length} configurations` : "no model selection",
-      `${ctx.runs} ${ctx.scope === "model_selection" ? "model-selection" : "final"} runs`,
-      `${ctx.varying_hyperparameters.length} varying hyperparameters`,
-    ];
-    const entries = Object.entries(ctx.data_splits || {});
-    const files = [...new Set(entries.filter(([, item]) => item.file).map(([, item]) => `${item.file}${item.origin === "resolved" ? " (matched by name)" : ""}`))];
-    const ambiguous = entries.filter(([, item]) => item.origin === "ambiguous").map(([label]) => label);
-    const missing = entries.filter(([, item]) => item.origin === "missing").length;
-    const splits = [
-      ...files,
-      ...(ambiguous.length ? [`several candidates for ${ambiguous.join(", ")}`] : []),
-      ...(missing ? [`not recorded for ${missing === entries.length ? "these experiments" : `${missing} experiment(s)`} (pass --splits-root to locate it)`] : []),
-    ];
-    info.textContent = `${parts.join(" · ")}\nData splits file: ${splits.join("; ")}`;
-    info.style.whiteSpace = "pre-wrap";
-  }
-
   // ------------------------------------------------------------------ //
-  // Switching routine and applying templates
+  // Changing the plot or table type
   // ------------------------------------------------------------------ //
 
   /**
-   * Change routine keeping what still makes sense: the experiments, the
-   * style and every data parameter the user chose that the new routine also
-   * has. Compatible axes and presentation settings stay with the view.
+   * Change the type of the selected plot (or table). Its data is kept;
+   * options come from ``template`` or, without one, the options the user
+   * set that the new type also has.
    */
   function switchRoutine(name, { template = null } = {}) {
     const next = routine(name);
-    if (!next) return;
-    if (state.figure && next.kind !== "plot") { notice("Choose a plot for this figure panel. Open tables separately."); return; }
+    const view = state.view;
+    if (!next || !view) return;
+    if ((next.kind === "table") !== Boolean(state.document.table)) return;
     clearTimeout(state.renderTimer);
     state.renderToken += 1;
-    const previous = routine(viewName(state.view));
-    const params = defaultsFor(next);
+    const previous = routine(model.name(view));
+    const options = {};
     const touched = new Set();
     const kept = [];
     if (template) {
       for (const [key, value] of Object.entries(template.options || {})) {
-        if (key in params && !["x_values", "series"].includes(key)) {
-          params[key] = clone(value);
-          touched.add(key);
-        }
+        if (next.params.some((field) => field.name === key)) { options[key] = clone(value); touched.add(key); }
       }
-    } else if (previous && state.view) {
+    } else if (previous) {
       for (const field of next.params) {
         const old = previous.params.find((item) => item.name === field.name);
-        const selectionField=["scope","outer_folds","configs","where","winner_only"].includes(field.name);
-        if (!old || (!selectionField && !state.touched.has(field.name)) || old.type !== field.type) continue;
-
-        const value = state.view.options[field.name];
-        if (field.choices && (Array.isArray(value) ? value : [value]).some(item => !field.choices.includes(item))) continue;
-        params[field.name] = clone(value);
+        const selection = ["scope", "outer_folds", "configs", "where"].includes(field.name);
+        if (!old || old.type !== field.type || (!selection && !state.touched.has(field.name))) continue;
+        const value = view.options[field.name];
+        if (field.choices && (Array.isArray(value) ? value : [value]).some((item) => !field.choices.includes(item))) continue;
+        options[field.name] = clone(value);
         touched.add(field.name);
-        kept.push(field.label);
+        if (!selection) kept.push(field.label);
       }
     }
-    const data = clone(template?.data || state.view?.data || {experiments: currentExperimentSources()});
-    state.view = {
-      [next.kind]: name,
-      name: template?.name ?? state.view?.name ?? "",
-      description: template?.description ?? state.view?.description ?? "",
-      visible: template?.visible ?? state.view?.visible ?? true,
-      show: clone(template?.show ?? state.view?.show ?? {}),
-      objects: clone(template?.objects ?? state.view?.objects ?? {}),
-      data,
-      options: params,
-      style: { ...(state.view?.style || state.registry.style_defaults), ...(template?.style || {}) },
-    };
+    const nextData = clone(state.examplesMode && template?.data ? template.data : view.data);
+    if (state.document.table) {
+      state.document = model.hydrate({ table: name, data: nextData, options, name: view.name, description: view.description }, state.registry);
+    } else {
+      const panel = model.hydrate(model.figure({ plot: name, data: nextData, options }), state.registry).panels[0];
+      if (view.show) panel.show = clone(view.show);
+      if (view.visible === false) panel.visible = false;
+      state.document.panels[state.selection] = panel;
+    }
     state.touched = touched;
     state.preferred = new Map();
-    if (!state.figure) state.savedId = null;
-    notice(kept.length ? `Kept from the previous plot: ${kept.join(", ")}. Other fields were filled from the experiments.` : "", "info");
-    renderForm();
     state.contextKey = "";
+    notice(kept.length ? `Kept from the previous plot: ${kept.join(", ")}.` : "", "info");
+    renderForm();
     refreshEditorContext();
   }
 
+  /** A template chosen in the picker. */
   function applyTemplate(item) {
+    const creatingTable = state.newTable;
     closePicker();
-    if (state.figure) {
-      gridEditor.replaceSelected(item.document, {keepData: !item.saved});
-      showSection("editor");
-      return;
-    }
-
-    if (item.saved) {
-      openDocument(item.document, { savedId: item.id });
-      showSection("editor");
-      return;
-    }
-    const hasExperiments = state.experiments.length > 0;
-    if (!hasExperiments || hasStored(item.document.data) || item.document.views) {
-      openDocument(item.document, { examples: true });
-    } else {
-      if (state.examplesMode) {
-        state.examplesMode = false;
-        state.view = state.view ? { ...state.view, sources: currentExperimentSources() } : null;
+    const name = templateName(item.document);
+    const template = item.document.table ? item.document : item.document.panels?.[0];
+    if (creatingTable) {
+      const table = clone(item.document);
+      state.examplesMode = state.examplesMode || !state.experiments.length;
+      if (!state.examplesMode || (!table.data?.experiments?.length && !model.stored(table.data))) {
+        table.data = { experiments: currentExperimentSources() };
       }
-      switchRoutine(item.routine, { template: item.document });
+      openDocument(table, { examples: state.examplesMode });
+    } else {
+      switchRoutine(name, { template: item.bare ? null : template });
     }
     showSection("editor");
+  }
+
+  /** Point every plot (or the table) of ``document`` at the experiment selected in the sidebar. */
+  function useOnCurrent(document) {
+    if (!state.experiments.length) {
+      notice("No experiment was found under the dashboard's results folder.");
+      return;
+    }
+    const next = clone(document);
+    const experiments = currentExperimentSources();
+    for (const item of next.panels || [next]) if (!model.stored(item.data)) item.data = { experiments: clone(experiments) };
+    openDocument(next, { examples: false });
+    showSection("editor");
+    notice("Now using your experiment. Metrics it does not log were replaced; check each plot before saving.", "info");
   }
 
   // ------------------------------------------------------------------ //
@@ -506,51 +443,45 @@
     if (section === "examples") renderGallery();
     if (section === "saved") {
       loadSaved();
-      reconnectBulkRender();
+      jobs.reconnect();
     }
-    if (section === "editor" && !state.view) {
-      if (!restore()) newDocument();
-    }
+    if (section === "editor" && !state.document && !restore()) newFigure();
   }
 
   // ------------------------------------------------------------------ //
-  // Template cards (Examples gallery and picker)
+  // Example cards (gallery and picker)
   // ------------------------------------------------------------------ //
 
-  function templateItems() {
-    const items = state.examples.map((example) => ({ ...example, definition: routine(example.routine) }));
-    const covered = new Set(items.map((item) => item.routine));
+  function kindLabel(document) {
+    if (document.table) return `Table · ${routine(document.table)?.title || document.table}`;
+    if (document.panels.length > 1) return `Figure · ${document.panels.length} plots`;
+    return `Plot · ${routine(document.panels[0].plot)?.title || document.panels[0].plot}`;
+  }
+
+  /** Examples plus, for the picker, one entry for every type without an example. */
+  function pickerItems(kind) {
+    const items = state.examples.filter((item) => templateName(item.document) && routine(templateName(item.document))?.kind === kind)
+      .map((item) => ({ ...item, definition: routine(templateName(item.document)) }));
+    const covered = new Set(items.map((item) => item.definition.name));
     for (const definition of state.registry.routines) {
-      if (definition.kind === "evaluator" || covered.has(definition.name)) continue;
+      if (definition.kind !== kind || covered.has(definition.name)) continue;
       items.push({
-        id: `${definition.name}:bare`,
-        routine: definition.name,
-        kind: definition.kind,
-        title: definition.title,
-        description: definition.description,
-        category: definition.category,
-        tier: definition.tier,
-        name: definition.title,
-        document: { [definition.kind]: definition.name },
-        bare: true,
-        definition,
+        id: `${definition.name}:bare`, kind, title: definition.title, name: definition.title,
+        description: definition.description, category: definition.category, bare: true, definition,
+        document: kind === "table" ? { table: definition.name } : model.figure({ plot: definition.name }),
       });
     }
     return items;
   }
 
-  function categoryOrder() {
-    return state.registry.categories || [];
-  }
-
-  function groupedByCategory(items) {
+  function grouped(items) {
     const groups = new Map();
     for (const item of items) {
       const category = item.category || item.definition?.category || "Other";
       if (!groups.has(category)) groups.set(category, []);
       groups.get(category).push(item);
     }
-    const order = categoryOrder();
+    const order = ["Figures", ...(state.registry.categories || [])];
     return [...groups.entries()].sort(([a], [b]) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
   }
 
@@ -561,18 +492,14 @@
     if (current) node.classList.add("cp-card-current");
     const thumb = make("div", "cp-thumb");
     const body = make("div", "cp-card-body");
-    const badge = make("span", `cp-badge cp-badge-${item.kind}`, `${item.kind} · ${item.title}`);
-    body.append(badge);
-    if (item.tier === "special") body.append(" ", make("span", "cp-badge cp-badge-special", "special"));
+    body.append(make("span", `cp-badge cp-badge-${item.kind}`, kindLabel(item.document)));
     body.append(make("strong", "", item.name || item.title));
-    body.append(make("p", "", item.definition?.help?.summary || item.description));
-    if (unmet.length) body.append(make("p", "cp-card-needs", `Needs: ${unmet.join(" ")}`));
+    body.append(make("p", "", item.description || item.definition?.help?.summary || ""));
+    if (unmet.length) body.append(make("p", "cp-card-needs", `Needs ${unmet.join(" ")}`));
     node.append(thumb, body);
     node.addEventListener("click", () => onClick(item));
-    if (item.saved && item.preview) {
-      showResult({ kind: "plot", format: "png", image: item.preview.image }, thumb, { thumbnail: true });
-    } else if (item.bare || item.saved) {
-      thumb.textContent = item.saved ? "Saved plot" : "No template preview";
+    if (item.bare) {
+      thumb.textContent = "No example yet";
       thumb.classList.add("cp-thumb-error");
     } else {
       queueThumbnail(item, thumb);
@@ -582,16 +509,13 @@
 
   function queueThumbnail(item, target) {
     const cached = state.thumbnails.get(item.id);
-    if (cached) {
-      showResult(cached, target, { thumbnail: true });
-      return;
-    }
+    if (cached) return showResult(cached, target, { thumbnail: true });
     target.innerHTML = '<span class="cp-spinner"></span>';
     state.thumbnailQueue.push([item, target]);
     pumpThumbnails();
   }
 
-  async function pumpThumbnails() {
+  function pumpThumbnails() {
     while (state.thumbnailsRunning < 2 && state.thumbnailQueue.length) {
       const [item, target] = state.thumbnailQueue.shift();
       state.thumbnailsRunning += 1;
@@ -618,7 +542,7 @@
     const gallery = el("cp-gallery");
     if (gallery.dataset.ready === "1") return;
     gallery.replaceChildren();
-    for (const [category, items] of groupedByCategory(templateItems().filter((item) => !item.bare))) {
+    for (const [category, items] of grouped(state.examples)) {
       gallery.append(make("h3", "cp-category", category));
       const grid = make("div", "cp-gallery");
       for (const item of items) grid.append(card(item, { onClick: openExample }));
@@ -629,22 +553,22 @@
 
   async function openExample(example) {
     state.pendingExample = example;
-    el("cp-example-routine").textContent = `${example.kind} · ${example.title}`;
+    el("cp-example-kind").textContent = kindLabel(example.document);
     el("cp-example-title").textContent = example.name || example.title;
     el("cp-example-description").textContent = example.description;
     const preview = el("cp-example-preview");
     preview.innerHTML = '<span class="cp-spinner"></span>';
     el("cp-example-dialog").showModal();
     try {
-      const result = await post("/api/analysis/render", { document: example.document, examples: true, format: "svg" });
-      showResult(result, preview);
+      showResult(await post("/api/analysis/render", { document: example.document, examples: true, format: "svg" }), preview);
     } catch (error) {
       preview.textContent = errorText(error);
     }
   }
 
-  async function openPicker() {
-    await loadSaved();
+  function openPicker(kind = state.document?.table ? "table" : "plot") {
+    state.pickerKind = kind;
+    el("cp-picker-title").textContent = kind === "table" ? "Choose a table" : "Choose a plot";
     el("cp-picker-search").value = "";
     renderPicker();
     el("cp-picker").showModal();
@@ -658,136 +582,114 @@
   function renderPicker() {
     const body = el("cp-picker-body");
     body.replaceChildren();
-    for (const button of document.querySelectorAll("#cp-picker [data-tier]")) {
-      button.classList.toggle("active", button.dataset.tier === state.pickerTier);
-    }
     const query = el("cp-picker-search").value.trim().toLowerCase();
-    const matches = (item) => !query || [item.name, item.title, item.description, item.routine, item.category, item.definition?.help?.summary]
+    const matches = (item) => !query || [item.name, item.title, item.description, item.category, item.definition?.help?.summary]
       .filter(Boolean).join(" ").toLowerCase().includes(query);
     const requirements = state.examplesMode ? {} : state.context?.requirements || {};
-    const note = el("cp-picker-note");
-    if (state.pickerTier === "saved") {
-      note.textContent = "Specs saved in this dashboard's workspace; they open exactly as saved.";
-      const items = state.saved.map((record) => ({
-        id: record.id,
-        saved: true,
-        preview: record.preview,
-        routine: viewName(record.document) || record.document.plot || record.document.table || "figure",
-        kind: viewKind(record.document) || (record.document.table ? "table" : "plot"),
-        title: record.document.views ? "Combined figure" : (routine(viewName(record.document) || record.document.plot || record.document.table)?.title || "Saved view"),
-        name: record.document.name || record.id,
-        description: (record.document.data?.experiments || []).map((source) => source.label || source.path).join(", "),
-        document: record.document,
-      })).filter(matches);
-      const grid = make("div", "cp-gallery");
-      for (const item of items) grid.append(card(item, { onClick: applyTemplate }));
-      body.append(items.length ? grid : make("p", "cp-empty", "Nothing saved yet."));
-      return;
-    }
-    note.textContent = state.pickerTier === "special"
-      ? "Routines from project plugins and command-line evaluators. They may need artifacts beyond the standard MLWiz results."
-      : state.examplesMode || !state.view?.data.experiments?.length
-        ? "Templates are shown on synthetic data."
-        : `Faded templates need something the selected experiments (${state.view.data.experiments.map((s) => s.label || s.path).join(", ")}) do not contain.`;
-    const items = templateItems().filter((item) => item.tier === state.pickerTier && matches(item));
-    for (const [category, group] of groupedByCategory(items)) {
+    const sources = state.view?.data.experiments || [];
+    el("cp-picker-note").textContent = state.examplesMode || !sources.length
+      ? "Previews use synthetic experiments."
+      : `Faded entries need something ${sources.map((s) => s.label || s.path).join(", ")} does not log.`;
+    const currentName = state.newTable ? null : model.name(state.view);
+    for (const [category, group] of grouped(pickerItems(state.pickerKind).filter(matches))) {
       body.append(make("h3", "cp-category", category));
       const grid = make("div", "cp-gallery");
       for (const item of group) {
-        grid.append(card(item, { onClick: applyTemplate, unmet: requirements[item.routine] || [], current: item.routine === viewName(state.view) }));
+        grid.append(card(item, { onClick: applyTemplate, unmet: requirements[item.definition.name] || [], current: item.definition.name === currentName }));
       }
       body.append(grid);
     }
-    if (state.pickerTier === "special") {
-      const evaluators = (state.registry.evaluators || []).filter(matches);
-      if (evaluators.length) {
-        body.append(make("h3", "cp-category", "Evaluators (command line)"));
-        const grid = make("div", "cp-gallery");
-        for (const evaluator of evaluators) {
-          const node = make("div", "cp-card");
-          const content = make("div", "cp-card-body");
-          content.append(make("span", "cp-badge cp-badge-special", "evaluator"), make("strong", "", evaluator.title), make("p", "", evaluator.description));
-          content.append(make("code", "cp-command", evaluator.command));
-          node.append(content);
-          grid.append(node);
-        }
-        body.append(grid);
-      }
-    }
-    if (!body.children.length) body.append(make("p", "cp-empty", query ? "No template matches the search." : "No routines in this group. Project routines appear here when the dashboard starts with --plugins."));
-  }
-
-  function currentExperimentSources() {
-    const dashboard = window.MLWizDashboard;
-    const selected = dashboard?.selectedPath?.() || "";
-    const experiments = state.experiments.map((item) => item.path);
-    let path = experiments.find((candidate) => selected === candidate || selected.startsWith(`${candidate}/`));
-    if (!path) path = experiments[0];
-    if (!path) return [];
-    const label = path === "." ? "experiment" : path.split("/").pop();
-    return [{ path, label }];
-  }
-
-  function useOnCurrent(document) {
-    if (!state.experiments.length) {
-      notice("No experiment found under the dashboard root.");
-      return;
-    }
-    if (document.views) {
-      const document = clone(document);
-      const experiments = currentExperimentSources();
-      document.data = { experiments };
-      for (const view of document.views) view.data = { experiments };
-      openDocument(document);
-      showSection("editor");
-      notice("Every panel now uses the current experiment. Check quantities and grouping before saving.", "info");
-      return;
-    }
-    state.examplesMode = false;
-    const nativeView = clone(document);
-    nativeView.data = {experiments: currentExperimentSources()};
-    switchRoutine(viewName(nativeView), {template: nativeView});
-    if (hasStored(document.data)) notice("Select your stored measurements in Data.", "info");
-    showSection("editor");
+    if (!body.children.length) body.append(make("p", "cp-empty", "Nothing matches the search."));
   }
 
   // ------------------------------------------------------------------ //
-  // Form
+  // Inspector
   // ------------------------------------------------------------------ //
+
+  const TABS = {
+    figure: [["figure", "Figure"]],
+    plot: [["data", "Data"], ["plot", "Plot"], ["appearance", "Appearance"]],
+    table: [["data", "Data"], ["plot", "Table"]],
+  };
+
+  function renderTabs(kind) {
+    const tabs = TABS[kind];
+    if (!tabs.some(([key]) => key === state.tab)) state.tab = tabs[0][0];
+    const bar = el("cp-tabs");
+    bar.replaceChildren();
+    bar.hidden = tabs.length === 1;
+    for (const [key, label] of tabs) {
+      const button = make("button", key === state.tab ? "active" : "", label);
+      button.type = "button";
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", String(key === state.tab));
+      button.addEventListener("click", () => { state.tab = key; persist(); renderTabs(kind); });
+      bar.append(button);
+    }
+    for (const key of ["data", "plot", "appearance", "figure"]) el(`cp-tab-${key}`).hidden = key !== state.tab;
+  }
 
   function renderForm() {
-    const definition = routine(viewName(state.view));
-    if(el("cp-view-type-title"))el("cp-view-type-title").textContent=definition.kind==="table" ? "Table" : "Plot";
-    el("cp-choose").textContent=definition.kind==="table" ? "Choose table…" : "Choose plot…";
-    if(el("cp-publication-style"))el("cp-publication-style").hidden=definition.kind==="table";
-    renderFigureControls();
-    el("cp-panel-data-title").textContent="Data";
-    el("cp-panel-data-help").textContent="Choose a measurement source, then filter the rows for this plot.";
-    el("cp-routine-title").textContent = definition.title;
-    el("cp-routine-meta").textContent = [definition.kind, definition.category, definition.tier === "special" ? `special · ${definition.origin}` : ""].filter(Boolean).join(" · ");
-    el("cp-routine-description").textContent = definition.description;
-    el("cp-name").parentElement.hidden=!!state.figure;
-    if(el("cp-description"))el("cp-description").parentElement.hidden=!!state.figure;
-    el("cp-name").value = state.view.name;
-    if (el("cp-description")) el("cp-description").value = state.view.description || "";
+    const document = state.document;
+    const view = state.view;
+    outline.render();
     el("cp-example-banner").hidden = !state.examplesMode;
-    renderHelp(definition);
-    el("cp-panel-data").hidden=viewName(state.view)==="comparison";
-    if(viewName(state.view)!=="comparison"){renderInputs();renderSources();}
-    tableBuilder.render();
-    renderFields(definition);
-    renderStyle();
-    tableEditor.render();
-    renderDownloads(definition.kind);
+    renderDownloads(document.table ? "table" : "plot");
     updateDocumentPreview();
+    if (!view) {
+      el("cp-inspector-kind").textContent = "Figure";
+      el("cp-inspector-title").textContent = document.name || "Untitled figure";
+      renderTabs("figure");
+      outline.renderFigure();
+      appearance.renderFigure();
+      return;
+    }
+    appearance.restoreHome();
+    const definition = routine(model.name(view));
+    const kind = definition.kind;
+    el("cp-inspector-kind").textContent = kind === "table" ? "Table" : `Plot ${state.selection + 1} of ${document.panels.length}`;
+    el("cp-inspector-title").textContent = definition.title;
+    renderTabs(kind);
+    el("cp-routine-title").textContent = definition.title;
+    el("cp-routine-meta").textContent = definition.tier === "special" ? `${definition.category} · from ${definition.origin}` : definition.category;
+    el("cp-routine-description").textContent = definition.description;
+    el("cp-choose").textContent = kind === "table" ? "Change table…" : "Change plot…";
+    renderHelp(definition);
+    data.render();
+    tableBuilder.render();
+    tableEditor.render();
+    renderFields();
   }
 
-  const gridEditor = window.MLWizAnalysisGrid.create({
-    state, el, make, model, currentDocument, openDocument, changed, openPicker, switchRoutine, notice
-  });
-  const tableBuilder=window.MLWizAnalysisTableBuilder?.create({state,el,make,currentDocument,openDocument,changed,post,api,notice}) || {render(){},receive(){}};
-  const tableEditor=window.MLWizAnalysisTables?.create({state,el,make,currentDocument,changed}) || {render(){},receive(){}};
-  function renderFigureControls() { gridEditor.render(); }
+  /** Re-render the option controls of the selection. */
+  function renderFields() {
+    const view = state.view;
+    if (!view) return;
+    const definition = routine(model.name(view));
+    if (definition.name === "comparison") {
+      for (const id of ["cp-fields-data", "cp-fields-plot"]) el(id).replaceChildren();
+      return;
+    }
+    fields.sections(el("cp-fields-data"), definition, ["runs"]);
+    if (definition.kind === "table") {
+      fields.sections(el("cp-fields-plot"), definition, ["data", "axes", "appearance"]);
+      const naming = make("fieldset", "cp-group");
+      naming.append(make("legend", "", "Name"));
+      for (const [key, label] of [["name", "Name"], ["description", "Description"]]) {
+        const control = document.createElement(key === "name" ? "input" : "textarea");
+        control.setAttribute("aria-label", `Table ${key}`);
+        control.value = view[key] || "";
+        control.addEventListener("change", () => { view[key] = control.value; changed("draw"); });
+        const wrapper = make("label", "cp-field cp-wide");
+        wrapper.append(make("span", "", label), control);
+        naming.append(wrapper);
+      }
+      el("cp-fields-plot").prepend(naming);
+    } else {
+      fields.sections(el("cp-fields-plot"), definition, ["data"]);
+      appearance.render();
+    }
+  }
 
   function renderHelp(definition) {
     const help = definition.help || {};
@@ -801,618 +703,59 @@
       for (const item of items) list.append(make("li", "", item));
       body.append(list);
     }
+    el("cp-help").hidden = !body.children.length;
     const unmet = state.examplesMode ? [] : state.context?.requirements?.[definition.name] || [];
     el("cp-unmet").replaceChildren(...unmet.map((reason) => make("li", "", reason)));
   }
 
-  async function renderInputs() {
-    const target = el("cp-input-controls");
-    const active = state.view, examples = state.examplesMode;
-    try {
-      const result = await api("/api/analysis/inputs" + (examples ? "?examples=1" : ""));
-      if (state.view !== active || examples !== state.examplesMode) return;
-      target.replaceChildren();
-      state.inputCatalog=result.inputs || [];
-      gridEditor.updateDataSummary();
-      const label = make("label","cp-field");
-      label.append(make("span", "", "Measurement source"));
-      const search=document.createElement("input");
-      search.type="search";search.placeholder="Search sources or measurements";
-      search.setAttribute("aria-label","Search measurement sources");
-      const searchLabel=make("label","cp-field");searchLabel.append(make("span","","Find a source"),search);
-      target.append(searchLabel);
-      const select = document.createElement("select");
-      select.append(new Option("Experiment results", ""));
-      const entries = (result.inputs || []).filter(item=>(item.schema.kind==="records")===(viewName(active)==="records")).filter(item=>!item.superseded_by || item.data.artifact===active.data.artifact).filter((item,index,all) =>
-        all.findIndex((other) => same(other.data,item.data)) === index);
-      const selected = entries.findIndex((item) =>
-        item.data.artifact === active.data.artifact && item.data.evaluation === active.data.evaluation &&
-        same(item.data.parameters || {},active.data.parameters || {}));
-      const title=item=>item.provenance?.title || item.provenance?.label || item.data.artifact || item.data.evaluation;
-      function fillDatasets() {
-        select.replaceChildren(new Option("Experiment results",""));
-        const terms=search.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-        entries.forEach((item,index)=>{
-          const text=[title(item),item.data.artifact,item.data.evaluation,item.provenance?.description,
-            ...Object.entries(item.schema.quantities || {}).flatMap(([key,meta])=>[key,meta.label])].join(" ").toLocaleLowerCase();
-          if(index===selected || terms.every(term=>text.includes(term)))select.append(new Option(
-            (item.data.artifact ? "Recorded data · " : "Evaluator output · ")+title(item),String(index)));
-        });
-        if(hasStored(active.data) && selected<0)select.append(new Option("Stored data unavailable","missing"));
-        select.value=hasStored(active.data) ? (selected<0 ? "missing" : String(selected)) : "";
-      }
-      search.addEventListener("input",fillDatasets);fillDatasets();
-      select.setAttribute("aria-label","Measurement source");
-      select.addEventListener("change", () => {
-        if (state.view !== active) return;
-        if (select.value === "missing") return;
-        const entry = entries[Number(select.value)];
-        active.data = select.value === "" ? {experiments: currentExperimentSources()} : clone(entry.data);
-        active.data.experiments ||= [];
-        if(active.table && active.presentation) {
-          for(const name of ["columns","labels","formats","where","pivot","sort","group_by","search"])
-            delete active.presentation[name];
-        }
-        // A new source gets fresh data bindings; shared mark and venue styling stays.
-        resetDataBindings(["where","configs","outer_folds","xmin","xmax","ymin","ymax","xlabel","ylabel","xticks","yticks","reference_lines","point_labels","series_styles"]);
-        const definition=routine(viewName(active));
-        if(definition.params.some(field=>field.name==="spread"))active.options.spread=entry?.schema.kind==="summary" ? "stored" : clone(definition.params.find(field=>field.name==="spread").default);
-        if(definition.params.some(field=>field.name==="level"))active.options.level=entry?.schema.kind==="summary" ? "config" : "run";
-        if(entry?.schema.kind==="summary" && definition.params.some(field=>field.name==="show_runs"))active.options.show_runs=false;
-        delete active.objects;
-        if (active.data.evaluation) {
-          const experiment = experimentList().find((item) => item.path.split("/").pop() === entry.source?.split("/").pop());
-          active.data.experiments = experiment ? [{path:experiment.path,label:experiment.label}] : currentExperimentSources();
-        }
-        state.contextKey = "";
-        renderInputs(); renderSources(); changed("data",{context:true});
-      });
-      label.append(select); target.append(label);
-      const entry = entries[selected];
-      if (entry && Object.keys(entry.schema.coordinates || {}).length) {
-        const coordinate = make("label","cp-field");
-        coordinate.append(make("span","","Coordinate"));
-        const control = document.createElement("select");
-        for (const [name,meta] of Object.entries(entry.schema.coordinates)) control.append(new Option(meta.label || name,name));
-        control.setAttribute("aria-label","Coordinate for this plot");
-        control.value = active.data.coordinate || Object.keys(entry.schema.coordinates)[0];
-        control.addEventListener("change",() => {if(state.view!==active)return;active.data.coordinate=control.value; changed("data",{context:true});});
-        coordinate.append(control); target.append(coordinate);
-      }
-      if (entry) {
-        const filters=make("div","cp-data-filters");filters.id="cp-data-filters";
-        target.append(filters);renderDataFilters();
-      }
-      if (entry) target.append(make("p","cp-help",entry.schema.kind === "summary" ?
-        "Stored means and uncertainty are preserved." : "Stored observations use standard views. Opening a view never runs an evaluator."));
-    } catch (error) { if (state.view === active) notice(error); }
-  }
-
-  function renderDataFilters() {
-    const target=el("cp-data-filters"), active=state.view;
-    if(!target || !active || state.contextView!==active)return;
-    target.replaceChildren();
-    const columns=state.context.data_filters || [];
-    if(!columns.length)return;
-    target.append(make("strong","","Filter measurements"),
-      make("p","cp-help","Choose rows within this source, such as a benchmark dataset or cohort. Only this plot is affected."));
-    const mapping={};
-    // Show older saved routine filters too, so no existing binding is invisible.
-    for(const column of columns)if(column.name in (active.options.where || {}))mapping[column.name]=clone(active.options.where[column.name]);
-    Object.assign(mapping,active.data.where || {});
-    const write=next=>{
-      if(state.view!==active)return;
-      active.data.where=clone(next);
-      for(const column of columns)if(column.name in (active.options.where || {}))delete active.options.where[column.name];
-      if(!Object.keys(active.data.where).length)delete active.data.where;
-      changed("data",{context:true});renderDataFilters();gridEditor.updateDataSummary();
-    };
-    for(const [name,wanted] of Object.entries(mapping)) {
-      const column=columns.find(item=>item.name===name);
-      const row=make("label","cp-data-filter");
-      row.append(make("span","",column?.label || name));
-      const select=document.createElement("select");
-      select.setAttribute("aria-label","Data filter: "+name);
-      select.multiple=Array.isArray(wanted);if(select.multiple)select.size=4;
-      if(!select.multiple)select.append(new Option("All values","__all__"));
-      const selected=Array.isArray(wanted) ? wanted : [wanted];
-      const values=[...(column?.values || [])];
-      for(const value of selected)if(!values.some(item=>same(item,value)))values.push(value);
-      for(const value of values) {
-        const option=new Option(String(value),JSON.stringify(value));
-        option.selected=selected.some(item=>same(item,value));select.append(option);
-      }
-      select.addEventListener("change",()=>{
-        const next={...mapping};
-        if(select.multiple) {
-          const values=Array.from(select.selectedOptions).map(option=>JSON.parse(option.value));
-          if(values.length)next[name]=values;else delete next[name];
-        } else if(select.value==="__all__")delete next[name];
-        else next[name]=JSON.parse(select.value);
-        write(next);
-      });
-      const multiple=make("button","cp-small",select.multiple ? "Choose one" : "Choose several");
-      multiple.type="button";multiple.addEventListener("click",()=>write({...mapping,[name]:select.multiple ? selected[0] : selected}));
-      const remove=make("button","cp-small","Remove filter");
-      remove.type="button";remove.addEventListener("click",()=>{const next={...mapping};delete next[name];write(next);});
-      row.append(select,multiple,remove);target.append(row);
-    }
-    const add=document.createElement("select");
-    add.setAttribute("aria-label","Add data filter");
-    add.append(new Option("Add a data filter…",""));
-    for(const column of columns)if(!(column.name in mapping))add.append(new Option(column.label,column.name));
-    add.addEventListener("change",()=>{
-      const column=columns.find(item=>item.name===add.value);
-      if(column)write({...mapping,[column.name]:column.values[0]});
-    });
-    target.append(add);
-  }
-
-  function renderSources() {
-    const container = el("cp-sources");
-    container.replaceChildren();
-    const experiments = experimentList();
-    el("cp-add-source").hidden=viewName(state.view)==="records";
-    state.view.data.experiments.forEach((source, index) => {
-      const row = make("div", "cp-source-row");
-      const select = document.createElement("select");
-      for (const experiment of experiments) select.append(new Option(experiment.path, experiment.path));
-      if (source.path && !experiments.some((experiment) => experiment.path === source.path)) {
-        select.append(new Option(`${source.path} (missing)`, source.path));
-      }
-      select.value = source.path;
-      select.addEventListener("change", () => {
-        source.path = select.value;
-        if (!source.label || experiments.some((experiment) => experiment.label === source.label)) {
-          source.label = experiments.find((experiment) => experiment.path === select.value)?.label || "";
-          renderSources();
-        }
-        changed("data", { context: true });
-      });
-      const label = document.createElement("input");
-      label.type = "text";
-      label.placeholder = "Label in legend";
-      label.value = source.label;
-      label.addEventListener("change", () => {
-        source.label = label.value;
-        changed("data");
-        renderFields(routine(viewName(state.view)));
-      });
-      const remove = make("button", "cp-icon", "×");
-      remove.type = "button";
-      remove.title = "Remove experiment";
-      remove.addEventListener("click", () => {
-        state.view.data.experiments.splice(index, 1);
-        renderSources();
-        changed("data", { context: true });
-      });
-      row.append(select, label, remove);
-      container.append(row);
-    });
-  }
-
-  function sourceLabels() {
-    return state.view.data.experiments.map((source) => source.label || (source.path || "").split("/").pop());
-  }
-
-  function renderFields(definition) {
-    const container = el("cp-dynamic-sections");
-    const openState = new Map([...container.querySelectorAll("details[data-section]")].map((node) => [node.dataset.section, node.open]));
-    container.replaceChildren();
-    if(definition.name==="comparison")return;
-    for (const entry of definition.layout || []) {
-      const fields = definition.params.filter((field) => (field.section || "data") === entry.section);
-      if (!fields.length) continue;
-      const customized = fields.some((field) => !same(state.view.options[field.name], field.default));
-      const group = entry.collapsed ? make("details", "cp-group") : make("fieldset", "cp-group");
-      group.dataset.section = entry.section;
-      if (entry.collapsed) {
-        group.open = openState.get(entry.section) ?? customized;
-        group.append(make("summary", "", customized ? `${entry.title} (customized)` : entry.title));
-      } else {
-        group.append(make("legend", "", entry.title));
-      }
-      const grid = make("div", entry.section === "axes" ? "cp-fields cp-axes-grid" : "cp-fields");
-      for (const field of fields) grid.append(fieldControl(field));
-      group.append(grid);
-      container.append(group);
+  function resetOptions(names) {
+    const definition = routine(model.name(state.view));
+    for (const name of names) {
+      const field = definition.params.find((item) => item.name === name);
+      if (!field) continue;
+      state.view.options[name] = clone(field.default);
+      state.touched.delete(name);
+      state.preferred.delete(name);
     }
   }
 
-  function labelled(field, control, wide = false) {
-    const label = make("label", wide ? "cp-field cp-wide" : "cp-field");
-    const title = make("span", "", field.label);
-    if (field.default_from && !state.touched.has(field.name) && contextReady()) {
-      title.textContent = `${field.label} · from experiments`;
-      title.classList.add("cp-derived");
-    }
-    label.title = field.help || "";
-    label.append(title, control);
-    if (field.help && wide) label.append(make("small", "", field.help));
-    return label;
-  }
-
-  function resetDataBindings(names) {
-    const definition=routine(viewName(state.view));
-    for(const name of names) {
-      const field=definition.params.find(field=>field.name===name);
-      if(field){state.view.options[name]=clone(field.default);state.touched.delete(name);state.preferred.delete(name);}
-    }
-  }
-
+  /** Set an option of the selection; axis settings tied to a replaced metric restart from their defaults. */
   function setParam(field, value) {
-    if(!same(state.view.options[field.name],value)) {
-      const valueQuantity=["quantities","quantity","y_quantity"].includes(field.name);
-      const axis=field.name==="x_quantity" ? (state.view.options.horizontal ? "y" : "x")
-        : valueQuantity ? (state.view.options.horizontal ? "x" : "y") : null;
-      if(axis) {
-        resetDataBindings([axis+"min",axis+"max",axis+"label",axis+"ticks","reference_lines","point_labels"]);
-        for(const [key,style] of Object.entries(state.view.objects || {})) {
-          if(key.endsWith("/"+axis+"label")){delete style.text;if(!Object.keys(style).length)delete state.view.objects[key];}
+    const view = state.view;
+    if (!same(view.options[field.name], value)) {
+      const valueMetric = ["quantities", "quantity", "y_quantity"].includes(field.name);
+      const axis = field.name === "x_quantity" ? (view.options.horizontal ? "y" : "x")
+        : valueMetric ? (view.options.horizontal ? "x" : "y") : null;
+      if (axis) {
+        resetOptions([`${axis}min`, `${axis}max`, `${axis}label`, `${axis}ticks`, "reference_lines", "point_labels"]);
+        for (const [key, style] of Object.entries(view.objects || {})) {
+          if (!key.endsWith(`/${axis}label`)) continue;
+          delete style.text;
+          if (!Object.keys(style).length) delete view.objects[key];
         }
       }
     }
-    state.view.options[field.name] = value;
+    view.options[field.name] = value;
     state.touched.add(field.name);
     state.preferred.delete(field.name);
     changed(field.stage, { context: field.name === "scope" });
   }
 
-  function addOption(select, value, label = null) {
-    select.append(new Option(label ?? String(value), String(value)));
-  }
-
-  function quantityGroups(values) {
-    const info = new Map((state.context.quantity_info || []).map((item) => [item.id, item]));
-    const groups = new Map();
-    for (const value of values) {
-      const namespace = info.get(value)?.namespace || String(value).split(":")[0];
-      const label = namespaceLabels[namespace] || namespace;
-      if (!groups.has(label)) groups.set(label, []);
-      groups.get(label).push(value);
-    }
-    return groups;
-  }
-
-  function fillSelect(select, field, values, { placeholder = null } = {}) {
-    if (placeholder !== null) addOption(select, "", placeholder);
-    if (field.derive === "quantities" || field.derive === "histories" || field.derive === "results") {
-      for (const [label, items] of quantityGroups(values)) {
-        const group = document.createElement("optgroup");
-        group.label = label;
-        for (const item of items) group.append(new Option(item, item));
-        select.append(group);
-      }
-    } else {
-      for (const value of values) addOption(select, value);
-    }
-  }
-
-  function selectControl(field, value) {
-    const select = document.createElement("select");
-    let values = options(field) || [];
-    if (field.widget === "group_by_single") values = ["none", ...values.filter((item) => item !== "none")];
-    const optional = (field.default === "" || field.optional) && field.widget !== "hyperparameter";
-    const placeholder = optional ? "(automatic)" : !value || !values.map(String).includes(String(value)) ? "choose…" : null;
-    fillSelect(select, field, values, { placeholder });
-    const quantity = field.derive === "quantities" || field.derive === "histories";
-    if (value !== "" && value !== null && value !== undefined && !values.map(String).includes(String(value))) {
-      addOption(select, value, isPattern(value) ? `${value} (pattern)` : `${value} (not in these experiments)`);
-    }
-    if (quantity) addOption(select, "__custom__", "Type a quantity or pattern…");
-    select.value = value === null || value === undefined ? "" : String(value);
-    select.addEventListener("change", () => {
-      let next = select.value;
-      if (next === "__custom__") {
-        next = window.prompt("Quantity id or wildcard pattern (e.g. width:width_*):", value || "") ?? value;
-        renderFields(routine(viewName(state.view)));
-      }
-      if (field.type === "int") next = Number(next);
-      setParam(field, next);
-    });
-    return select;
-  }
-
-  function fieldControl(field) {
-    const value = state.view.options[field.name];
-    if (field.widget === "series_styles") {
-      const grouping=state.view.options.group_by || state.view.options.color_by || [];
-      const labels=grouping.length===1 && grouping[0]==="source" ? state.context.sources || [] : [];
-      const wrapper=make("div","cp-field cp-wide");
-      wrapper.append(make("span","",field.label),window.MLWizAnalysisSeries.control({
-        value,labels,onChange:next=>setParam(field,next),make
-      }));
-      return wrapper;
-    }
-    if (field.type === "bool") {
-      const input = document.createElement("input");
-      input.type = "checkbox";
-      input.checked = Boolean(value);
-      input.addEventListener("change", () => setParam(field, input.checked));
-      const label = labelled(field, input);
-      label.classList.add("cp-check");
-      return label;
-    }
-    if (field.choices && field.type === "list") return labelled(field, chipsControl(field, [...(value || [])]), true);
-    if (field.choices) {
-      const select = document.createElement("select");
-      let choices = field.choices;
-      const available = options(field);
-      if (available?.length) choices = choices.filter((choice) => available.includes(choice) || choice === value);
-      for (const choice of choices) addOption(select, choice);
-      select.value = String(value);
-      select.addEventListener("change", () => setParam(field, field.type === "int" ? Number(select.value) : select.value));
-      return labelled(field, select);
-    }
-    if (field.widget === "objectives") return labelled(field, objectivesControl(field, value || []), true);
-    if (field.widget === "where") return labelled(field, whereControl(field, value || {}), true);
-    if (field.widget === "sources_map") return labelled(field, sourcesMapControl(field, value || {}), true);
-    if (field.type === "list" && (field.derive || field.widget === "quantities" || field.widget === "group_by")) {
-      return labelled(field, chipsControl(field, [...(value || [])]), true);
-    }
-    if (field.type !== "list" && field.derive && options(field)) {
-      const wide = ["quantity", "hyperparameter"].includes(field.widget);
-      return labelled(field, selectControl(field, value), wide);
-    }
-    if (field.type === "list") {
-      const input = document.createElement("input");
-      input.type = "text";
-      input.placeholder = "comma-separated, empty for all";
-      input.value = (value || []).join(", ");
-      input.addEventListener("change", () => {
-        const items = input.value.split(",").map((item) => item.trim()).filter(Boolean);
-        setParam(field, field.item_type === "int" ? items.map(Number).filter(Number.isFinite) : items);
-      });
-      return labelled(field, input);
-    }
-    if (field.type === "dict") {
-      const area = document.createElement("textarea");
-      area.rows = 3;
-      area.value = JSON.stringify(value || {}, null, 1);
-      area.addEventListener("change", () => {
-        try {
-          setParam(field, JSON.parse(area.value || "{}"));
-          area.classList.remove("cp-invalid");
-        } catch (_error) {
-          area.classList.add("cp-invalid");
-        }
-      });
-      return labelled(field, area, true);
-    }
-    const input = document.createElement("input");
-    input.type = field.type === "int" || field.type === "float" ? "number" : "text";
-    if (field.type === "float") input.step = "any";
-    input.value = value ?? "";
-    input.placeholder = field.optional ? "auto" : "";
-    input.addEventListener(field.stage === "draw" ? "input" : "change", () => {
-      if (input.type === "number") {
-        if (input.value === "") {
-          if (field.optional) setParam(field, null);
-          return;
-        }
-        const number = Number(input.value);
-        if (Number.isFinite(number)) setParam(field, field.type === "int" ? Math.round(number) : number);
-      } else {
-        setParam(field, input.value);
-      }
-    });
-    return labelled(field, input);
-  }
-
-  function chipsControl(field, values) {
-    const wrapper = make("div", "cp-chips");
-    const isInt = field.item_type === "int";
-    const draw = () => {
-      wrapper.replaceChildren();
-      values.forEach((item, index) => {
-        const chip = make("span", "cp-chip", String(item));
-        const remove = make("button", "", "×");
-        remove.type = "button";
-        remove.addEventListener("click", () => {
-          values.splice(index, 1);
-          setParam(field, [...values]);
-          draw();
-        });
-        chip.append(remove);
-        wrapper.append(chip);
-      });
-      const available = (options(field) || (field.widget === "group_by" ? groupBase : [])).filter((item) => !values.map(String).includes(String(item)));
-      const select = document.createElement("select");
-      fillSelect(select, field, available, { placeholder: field.widget === "group_by" ? "+ add grouping" : "+ add" });
-      if (field.derive === "quantities" || field.derive === "histories" || field.widget === "quantities") addOption(select, "__custom__", "Type a quantity or pattern…");
-      select.addEventListener("change", () => {
-        let item = select.value;
-        if (item === "__custom__") item = (window.prompt("Quantity id or wildcard pattern (e.g. width:width_*):", "") || "").trim();
-        if (item && !values.map(String).includes(item)) {
-          values.push(isInt ? Number(item) : item);
-          setParam(field, [...values]);
-        }
-        draw();
-      });
-      wrapper.append(select);
-    };
-    draw();
-    return wrapper;
-  }
-
-  function objectivesControl(field, values) {
-    const wrapper = make("div", "cp-objectives");
-    const quantities = options(field) || [];
-    const write = () => setParam(field, values.filter((item) => item.split(":").slice(1).join(":")));
-    values.forEach((item, index) => {
-      const [direction, ...rest] = item.split(":");
-      const quantity = rest.join(":");
-      const row = make("div", "cp-objective-row");
-      const sense = document.createElement("select");
-      addOption(sense, "max", "max ↑");
-      addOption(sense, "min", "min ↓");
-      sense.value = direction;
-      sense.addEventListener("change", () => {
-        values[index] = `${sense.value}:${quantity}`;
-        write();
-      });
-      const select = document.createElement("select");
-      fillSelect(select, { derive: "quantities" }, quantities);
-      if (quantity && !quantities.includes(quantity)) addOption(select, quantity, `${quantity} (not in these experiments)`);
-      select.value = quantity;
-      select.addEventListener("change", () => {
-        values[index] = `${sense.value}:${select.value}`;
-        write();
-      });
-      const remove = make("button", "cp-icon", "×");
-      remove.type = "button";
-      remove.addEventListener("click", () => {
-        values.splice(index, 1);
-        write();
-        renderFields(routine(viewName(state.view)));
-      });
-      row.append(sense, select, remove);
-      wrapper.append(row);
-    });
-    const add = document.createElement("select");
-    fillSelect(add, { derive: "quantities" }, quantities.filter((q) => !values.some((item) => item.endsWith(`:${q}`))), { placeholder: "+ add objective" });
-    add.addEventListener("change", () => {
-      if (!add.value) return;
-      const lowered = add.value.toLowerCase();
-      const direction = /loss|error|param|time|elapsed|width|depth|flops/.test(lowered) ? "min" : "max";
-      values.push(`${direction}:${add.value}`);
-      write();
-      renderFields(routine(viewName(state.view)));
-    });
-    wrapper.append(add);
-    return wrapper;
-  }
-
-  function whereControl(field, mapping) {
-    const wrapper = make("div", "cp-objectives");
-    const hyperparameters = state.context.hyperparameters || [];
-    const write = (next) => setParam(field, { ...next });
-    for (const [name, wanted] of Object.entries(mapping)) {
-      const row = make("div", "cp-objective-row");
-      row.style.gridTemplateColumns = "minmax(0, 1fr) minmax(0, 1fr) 28px";
-      row.append(make("span", "cp-chip", name));
-      const values = hyperparameters.find((item) => item.name === name)?.values || [];
-      const select = document.createElement("select");
-      for (const value of values) addOption(select, JSON.stringify(value), String(value));
-      if (!values.some((value) => same(value, wanted))) addOption(select, JSON.stringify(wanted), `${wanted} (not found)`);
-      select.value = JSON.stringify(wanted);
-      select.addEventListener("change", () => write({ ...mapping, [name]: JSON.parse(select.value) }));
-      const remove = make("button", "cp-icon", "×");
-      remove.type = "button";
-      remove.addEventListener("click", () => {
-        const next = { ...mapping };
-        delete next[name];
-        write(next);
-        renderFields(routine(viewName(state.view)));
-      });
-      row.append(select, remove);
-      wrapper.append(row);
-    }
-    const add = document.createElement("select");
-    addOption(add, "", "+ keep only runs where…");
-    for (const item of hyperparameters.filter((h) => h.varying && !(h.name in mapping))) addOption(add, item.name);
-    add.addEventListener("change", () => {
-      const item = hyperparameters.find((h) => h.name === add.value);
-      if (!item) return;
-      write({ ...mapping, [item.name]: item.values[0] });
-      renderFields(routine(viewName(state.view)));
-    });
-    wrapper.append(add);
-    return wrapper;
-  }
-
-  function sourcesMapControl(field, mapping) {
-    const wrapper = make("div", "cp-map");
-    const numeric = field.name.startsWith("x");
-    for (const label of sourceLabels()) {
-      const row = document.createElement("label");
-      const name = make("span", "", label);
-      const input = document.createElement("input");
-      input.type = numeric ? "number" : "text";
-      if (numeric) input.step = "any";
-      input.value = mapping[label] ?? "";
-      input.addEventListener("change", () => {
-        const next = { ...mapping };
-        if (input.value === "") delete next[label];
-        else next[label] = numeric ? Number(input.value) : input.value;
-        Object.assign(mapping, next);
-        for (const key of Object.keys(mapping)) if (!(key in next)) delete mapping[key];
-        setParam(field, { ...next });
-      });
-      row.append(name, input);
-      wrapper.append(row);
-    }
-    return wrapper;
-  }
-
-  function renderStyle() {
-    const container = el("cp-fields-style");
-    container.replaceChildren();
-    const style = state.view.style;
-    const fields = [
-      { name: "bundle", label: "venue", choices: state.registry.bundles },
-      { name: "palette", label: "palette", choices: state.registry.palettes },
-      { name: "width", label: "width", choices: ["half", "full"] },
-      { name: "height", label: "height scale", type: "float" },
-      { name: "latex", label: "LaTeX text", type: "bool" },
-      { name: "grid", label: "grid", type: "bool" },
-    ];
-    for (const field of fields) {
-      let control;
-      if (field.choices) {
-        control = document.createElement("select");
-        for (const choice of field.choices) {
-          const label = field.name === "palette" && choice === "okabe_ito"
-            ? "Okabe–Ito (colorblind default)" : choice;
-          addOption(control, choice, label);
-        }
-        control.value = style[field.name];
-        control.addEventListener("change", () => {
-          style[field.name] = control.value;
-          changed("draw");
-        });
-      } else if (field.type === "bool") {
-        control = document.createElement("input");
-        control.type = "checkbox";
-        control.checked = Boolean(style[field.name]);
-        control.addEventListener("change", () => {
-          style[field.name] = control.checked;
-          changed("draw");
-        });
-      } else {
-        control = document.createElement("input");
-        control.type = "number";
-        control.step = "0.1";
-        control.min = "0.2";
-        control.max = "5";
-        control.value = style[field.name];
-        control.addEventListener("change", () => {
-          style[field.name] = Number(control.value) || 1;
-          changed("draw");
-        });
-      }
-      const label = labelled({ name: field.name, label: field.label, help: "" }, control);
-      if (field.type === "bool") label.classList.add("cp-check");
-      container.append(label);
-    }
-  }
-
   function renderDownloads(kind) {
-    const container = el("cp-downloads");
-    container.replaceChildren();
     const formats = kind === "table"
-      ? [["png","PNG"],["svg","SVG"],["pdf","PDF"],["html","HTML"],["latex", "LaTeX"], ["markdown", "Markdown"], ["csv", "CSV data"], ["table-csv","CSV table"], ["json", "Spec"], ["script", "Python"]]
-      : [["pdf", "PDF"], ["png", "PNG"], ["svg", "SVG"], ["csv", "CSV data"], ["json", "Spec"], ["script", "Python"]];
-    for (const [format, label] of formats) {
+      ? [["png", "PNG"], ["svg", "SVG"], ["pdf", "PDF"], ["latex", "LaTeX"], ["markdown", "Markdown"], ["html", "HTML"],
+        ["table-csv", "Table (CSV)"], ["csv", "Data (CSV)"], ["json", "Document (JSON)"], ["script", "Python script"]]
+      : [["pdf", "PDF"], ["png", "PNG"], ["svg", "SVG"], ["csv", "Data (CSV)"], ["json", "Document (JSON)"], ["script", "Python script"]];
+    el("cp-downloads").replaceChildren(...formats.map(([format, label]) => {
       const button = make("button", "", label);
       button.type = "button";
       button.addEventListener("click", () => download(format));
-      container.append(button);
-    }
+      return button;
+    }));
   }
 
   function updateDocumentPreview() {
-    el("cp-spec-json").textContent = JSON.stringify(currentDocument(), null, 2);
+    el("cp-document-json").textContent = JSON.stringify(currentDocument(), null, 2);
   }
 
   function changed(stage, { context = false } = {}) {
@@ -1420,11 +763,10 @@
     el("cp-preview").classList.remove("cp-busy");
     persist();
     updateDocumentPreview();
-    gridEditor.updateDataSummary();
-    if (context) {
-      refreshEditorContext({autoOnly:true});
-      return;
-    }
+    outline.render();
+    if (state.selection === "figure") el("cp-inspector-title").textContent = state.document.name || "Untitled figure";
+    if (!state.document.table) appearance.renderOverrides();
+    if (context) return refreshEditorContext({ render: "auto" });
     if (el("cp-auto").checked) scheduleRender(stage === "draw" ? 250 : 600);
   }
 
@@ -1438,58 +780,87 @@
   }
 
   function dataState(info) {
-    if (!info || !info.stored) return "";
-    const when = new Date(info.stored * 1000).toLocaleString();
-    if (info.computed) return ` · data fetched from the experiments and stored ${when}`;
-    return ` · stored data from ${when}${info.outdated ? " (results changed since; Refresh data to update)" : ""}`;
+    if (!info?.stored) return "";
+    if (info.computed) return " · read from the experiments";
+    return ` · using data read on ${new Date(info.stored * 1000).toLocaleString()}`;
+  }
+
+  /** The out-of-date banner: which plots read results that have changed since. */
+  function showStale() {
+    const stale = state.outdated;
+    el("cp-stale").hidden = !stale.length;
+    if (!stale.length) return;
+    const panels = state.document?.panels;
+    const which = !panels || panels.length === 1 ? "this data"
+      : `the data of plot${stale.length === 1 ? "" : "s"} ${stale.map((index) => index + 1).join(", ")}`;
+    el("cp-stale-text").textContent = `Results changed since ${which} was read.`;
   }
 
   const waitForRender = () => new Promise((resolve) => setTimeout(resolve, 500));
   const jobRunning = (job) => ["running", "cancelling"].includes(job.status);
 
+  /** Open the series or object style dialog for a clicked part of the preview. */
+  function editSeries(object, isCurrent) {
+    const panel = state.document?.panels?.[object.panel];
+    const supported = panel && routine(panel.plot)?.params.some((field) => field.name === "series_styles");
+    if (!object.series || !supported) return false;
+    const interaction = window.MLWizAnalysisInteraction;
+    interaction.editDialog(interaction.seriesObject(object, panel.options.series_styles), {
+      isCurrent,
+      apply: (target, patch, reset) => openDocument(interaction.patchSeries(currentDocument(), target, patch, reset),
+        { examples: state.examplesMode, savedId: state.savedId, selection: object.panel }),
+    });
+    return true;
+  }
+
   function showResult(result, target, { thumbnail = false, snapshot = null } = {}) {
-    if(result.kind==="table" && snapshot){tableEditor.receive(result,snapshot);tableBuilder.receive(result,snapshot);}
-    target.replaceChildren();
-    if(thumbnail && result.preview) {
-      const image=document.createElement("img");image.alt="Rendered table preview";image.src=result.preview;
-      target.append(image);return;
+    if (result.kind === "table" && snapshot) {
+      tableEditor.receive(result, snapshot);
+      tableBuilder.receive(result, snapshot);
     }
-    if (result.kind === "plot") {
-      if (snapshot && window.MLWizAnalysisInteraction?.mount({
-        target,result,isCurrent:()=>same(currentDocument(),snapshot),notice,
-        apply:(object,patch,reset)=>{
-          const next=window.MLWizAnalysisInteraction.patchDocument(currentDocument(),object,patch,reset);
-          state.objectUndo={before:clone(snapshot),after:clone(next)};
-          openDocument(next,{examples:state.examplesMode,savedId:state.savedId,viewIndex:object.view_index ?? state.viewIndex});
-        }
-      })) return;
+    target.replaceChildren();
+    if (thumbnail && result.preview) {
       const image = document.createElement("img");
-      image.alt = "Rendered figure";
-      image.src = result.format === "png"
-        ? result.image
-        : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.image)}`;
+      image.alt = "Table preview";
+      image.src = result.preview;
       target.append(image);
-    } else {
+      return;
+    }
+    if (result.kind !== "plot") {
       const wrapper = make("div", thumbnail ? "cp-table cp-table-thumb" : "cp-table");
       wrapper.innerHTML = result.html;
       target.append(wrapper);
+      return;
     }
+    const interaction = window.MLWizAnalysisInteraction;
+    const isCurrent = () => same(currentDocument(), snapshot);
+    if (snapshot && interaction?.mount({
+      target, result, isCurrent, notice,
+      edit: (object) => editSeries(object, isCurrent),
+      apply: (object, patch, reset) => openDocument(interaction.patchDocument(currentDocument(), object, patch, reset),
+        { examples: state.examplesMode, savedId: state.savedId, selection: object.panel ?? "figure" }),
+    })) return;
+    const image = document.createElement("img");
+    image.alt = "Figure preview";
+    image.src = result.format === "png" ? result.image : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.image)}`;
+    target.append(image);
   }
 
   async function renderPreview(force = false, refresh = false) {
-    if (!state.view) return;
+    if (!state.document) return;
     const token = ++state.renderToken;
     const document = currentDocument();
     const status = el("cp-status");
-    if (!document.views && document.table!=="comparison" && !document.data.experiments?.length && !hasStored(document.data)) {
-      status.textContent = "Add an experiment to render.";
+    const items = document.panels || [document];
+    if (document.table !== "comparison" && items.some((item) => !item.data?.experiments?.length && !model.stored(item.data))) {
+      status.textContent = items.length > 1 ? "Every plot needs an experiment before rendering." : "Add an experiment to render.";
       return;
     }
-    status.textContent = refresh ? "Fetching data from the experiments…" : "Rendering…";
+    status.textContent = refresh ? "Reading the experiments…" : "Rendering…";
     el("cp-preview").classList.add("cp-busy");
     try {
       let { job } = await post("/api/analysis/jobs/start", {
-        mode: "editor", document: document, examples: state.examplesMode, reuse: !force, refresh,
+        mode: "editor", document, examples: state.examplesMode, reuse: !force, refresh,
       });
       while (jobRunning(job)) {
         if (token !== state.renderToken) return;
@@ -1497,19 +868,31 @@
         ({ job } = await api(`/api/analysis/jobs?id=${encodeURIComponent(job.id)}`));
       }
       if (token !== state.renderToken) return;
-      if (!job.result) throw new Error(job.errors.map((e) => e.message).join("\n") || "Render cancelled.");
-      showResult(job.result, el("cp-preview"), {snapshot: document});
-      el("cp-warnings").replaceChildren(...job.result.warnings.map((message) => make("li", "", message)));
-      status.textContent = `${job.result.rows.toLocaleString()} data rows · Rendered${dataState(job.result.data_info)}`;
+      if (!job.result) throw new Error(job.errors.map((e) => e.message).join("\n") || "Rendering was cancelled.");
+      const result = job.result;
+      state.objects = result.objects || [];
+      state.outdated = result.panels
+        ? result.panels.map((info, index) => info.outdated ? index : -1).filter((index) => index >= 0)
+        : result.data_info?.outdated ? [0] : [];
+      showStale();
+      showResult(result, el("cp-preview"), { snapshot: document });
+      el("cp-warnings").replaceChildren(...result.warnings.map((message) => make("li", "", message)));
+      status.textContent = `${result.rows.toLocaleString()} data rows${dataState(result.data_info)}`;
+      outline.render();
+      if (state.view && !state.document.table) appearance.renderOverrides();
       if (el("cp-notice").classList.contains("error")) notice("");
     } catch (error) {
       if (token !== state.renderToken) return;
-      status.textContent = "Render failed: see the reasons above";
+      status.textContent = "Could not render; see the message above.";
       el("cp-warnings").replaceChildren();
       notice(error);
     } finally {
       if (token === state.renderToken) el("cp-preview").classList.remove("cp-busy");
     }
+  }
+
+  function reloadOutdated() {
+    scheduleRender(0, true, state.document.table ? true : [...state.outdated]);
   }
 
   async function download(format) {
@@ -1518,7 +901,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ document: currentDocument(), examples: state.examplesMode,
-          format:format==="table-csv" ? "csv" : format, ...(format==="table-csv" ? {data:false} : {}) }),
+          format: format === "table-csv" ? "csv" : format, ...(format === "table-csv" ? { data: false } : {}) }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
@@ -1541,13 +924,9 @@
   // Saved items
   // ------------------------------------------------------------------ //
 
-  const {cancelRenderAll, watchBulkRender, updateBulkButtons, renderAllSaved, reconnectBulkRender} =
-    window.MLWizAnalysisJobs.create({state, el, post, api, make, same, notice, errorText, renderSaved, loadSaved});
-
   async function loadSaved() {
     try {
-      const payload = await api("/api/analysis/items");
-      state.saved = payload.items;
+      state.saved = (await api("/api/analysis/items")).items;
       el("cp-saved-count").textContent = String(state.saved.length);
       renderSaved();
     } catch (error) {
@@ -1556,101 +935,90 @@
   }
 
   function savedSearchText(document) {
-    const data = document.data || {};
-    const options = document.options || {};
     return [
-      document.name, document.description, document.plot, document.table,
-      data.artifact, data.evaluation,
-      ...(data.experiments || []).map(source => typeof source === "string" ? source : [source.label, source.path].join(" ")),
-      options.x_quantity, options.y_quantity, ...(options.quantities || []),
-      ...(document.views || []).map(savedSearchText),
+      document.name, document.description, document.table, kindLabel(document),
+      ...(document.panels || [document]).flatMap((item) => {
+        const options = item.options || {};
+        return [item.plot, item.data?.artifact, item.data?.evaluation, options.x_quantity, options.y_quantity, options.quantity, ...(options.quantities || [])];
+      }),
+      ...model.sources(document),
     ].filter(Boolean).join(" ").toLocaleLowerCase();
   }
 
   function renderSaved() {
-    updateBulkButtons();
+    jobs.updateButtons();
     const list = el("cp-saved-list");
     const query = el("cp-saved-search").value.trim().toLocaleLowerCase();
     const terms = query.split(/\s+/).filter(Boolean);
-    const matches = state.saved.filter(record => {
-      const text = record.id.toLocaleLowerCase() + " " + savedSearchText(record.document);
-      return terms.every(term => text.includes(term));
+    const matches = state.saved.filter((record) => {
+      const text = `${record.id.toLocaleLowerCase()} ${savedSearchText(record.document)}`;
+      return terms.every((term) => text.includes(term));
     });
     el("cp-saved-results").textContent = query
-      ? `${matches.length} of ${state.saved.length} saved items match`
-      : `${state.saved.length} saved item${state.saved.length === 1 ? "" : "s"}`;
+      ? `${matches.length} of ${state.saved.length} match`
+      : `${state.saved.length} saved`;
     list.replaceChildren();
     if (!state.saved.length) {
-      list.append(make("p", "cp-empty", "Nothing saved yet. Render something in the editor and press Save."));
+      list.append(make("p", "cp-empty", "Nothing saved yet. Build a figure or table in the editor and press Save."));
       return;
     }
-    const groupKind = record => record.document.views ? "plot" : viewKind(record.document);
-    for (const [kind, title] of [["plot", "Plots"], ["table", "Tables"]]) {
-      const total = state.saved.filter(record => groupKind(record) === kind).length;
+    for (const [kind, title] of [["plot", "Figures"], ["table", "Tables"]]) {
+      const total = state.saved.filter((record) => model.kind(record.document) === kind).length;
       if (!total) continue;
-      const records = matches.filter(record => groupKind(record) === kind);
+      const records = matches.filter((record) => model.kind(record.document) === kind);
       const group = make("details", "cp-saved-group");
       group.open = query ? records.length > 0 : state.savedGroups[kind];
       group.addEventListener("toggle", () => {
-        // Ignore queued events from groups replaced during a preview refresh.
         if (!query && Array.from(list.children).includes(group)) state.savedGroups[kind] = group.open;
       });
-      group.append(make("summary", "", `${title} (${query ? records.length + " of " : ""}${total})`));
+      group.append(make("summary", "", `${title} (${query ? `${records.length} of ` : ""}${total})`));
       const rows = make("div", "cp-saved-group-items");
       for (const record of records) rows.append(savedRow(record));
-      if (!records.length) rows.append(make("p", "cp-empty", "No matching " + title.toLowerCase() + "."));
+      if (!records.length) rows.append(make("p", "cp-empty", `No matching ${title.toLowerCase()}.`));
       group.append(rows);
       list.append(group);
     }
-    if (!matches.length) list.append(make("p", "cp-empty", "No saved items match your search."));
+    if (!matches.length) list.append(make("p", "cp-empty", "Nothing saved matches the search."));
   }
 
   function savedRow(record) {
     const row = make("div", "cp-saved-row");
     const preview = make("div", "cp-saved-preview");
+    const title = record.document.name || record.id;
     if (record.preview) {
       const image = document.createElement("img");
       image.src = record.preview.image;
-      image.alt = `Preview of ${record.document.name || record.id}`;
+      image.alt = `Preview of ${title}`;
       image.loading = "lazy";
-      preview.title = `Last rendered ${new Date(record.preview.rendered * 1000).toLocaleString()}`;
+      preview.title = `Rendered ${new Date(record.preview.rendered * 1000).toLocaleString()}`;
       preview.append(image);
     } else {
-      preview.append(make("span", "", (viewKind(record.document) === "table" || record.document.table) ? "Table" : "Not rendered yet"));
+      preview.append(make("span", "", "No preview yet"));
     }
     const info = document.createElement("div");
-    const sources = (record.document.data?.experiments || []).map((source) => source.label || source.path || source).join(", ");
-    info.append(
-      make("strong", "", record.document.name || record.id),
-      make("small", "", `${record.document.views ? "Figure" : viewKind(record.document) || (record.document.table ? "table" : "plot")} · ${viewName(record.document) || record.document.plot || record.document.table || (record.document.views.length + " panels")} · ${sources} · updated ${new Date(record.updated * 1000).toLocaleString()}`),
-    );
-    const open = make("button", "", "Open");
-    open.type = "button";
-    open.addEventListener("click", () => {
-      openDocument(record.document, { savedId: record.id });
-      showSection("editor");
-    });
-    const duplicate = make("button", "", "Duplicate");
-    duplicate.type = "button";
-    duplicate.addEventListener("click", () => {
-      openDocument({ ...record.document, name: `${record.document.name || record.id} (copy)` });
-      showSection("editor");
-    });
-    const remove = make("button", "cp-danger", "Delete");
-    remove.type = "button";
-    remove.addEventListener("click", async () => {
-      if (!confirm(`Delete '${record.document.name || record.id}' from the workspace?`)) return;
-      await post("/api/analysis/items/delete", { id: record.id });
-      if (state.savedId === record.id) state.savedId = null;
-      loadSaved();
-    });
-    row.append(preview, info, open, duplicate, remove);
+    info.append(make("strong", "", title),
+      make("small", "", `${kindLabel(record.document)} · ${model.sources(record.document).join(", ")} · saved ${new Date(record.updated * 1000).toLocaleString()}`));
+    const action = (text, handler, className = "") => {
+      const button = make("button", className, text);
+      button.type = "button";
+      button.addEventListener("click", handler);
+      return button;
+    };
+    row.append(preview, info,
+      action("Open", () => { openDocument(record.document, { savedId: record.id }); showSection("editor"); }),
+      action("Duplicate", () => { openDocument({ ...record.document, name: `${title} (copy)` }); showSection("editor"); }),
+      action("Delete", async () => {
+        if (!confirm(`Delete '${title}'?`)) return;
+        await post("/api/analysis/items/delete", { id: record.id });
+        if (state.savedId === record.id) state.savedId = null;
+        loadSaved();
+      }, "cp-danger"));
     return row;
   }
 
   async function save(asNew) {
     if (state.examplesMode) {
-      notice("Examples run on synthetic data. Use 'Use on current experiment' before saving.", "info");
+      notice("Examples use synthetic experiments. Press 'Use my experiment' before saving.", "info");
       return;
     }
     try {
@@ -1665,59 +1033,39 @@
   }
 
   // ------------------------------------------------------------------ //
-  // Startup
+  // Modules and startup
   // ------------------------------------------------------------------ //
 
+  const editor = {
+    state, el, make, clone, same, api, post, notice, routine, currentDocument, openDocument, select, changed,
+    setParam, renderForm, renderFields, openPicker, experimentList, currentExperimentSources,
+  };
+  const fields = window.MLWizAnalysisFields.create(editor);
+  editor.fields = fields;
+  const data = window.MLWizAnalysisData.create(editor);
+  const outline = window.MLWizAnalysisOutline.create(editor);
+  const appearance = window.MLWizAnalysisAppearance.create(editor);
+  const tableBuilder = window.MLWizAnalysisTableBuilder?.create({ state, el, make, currentDocument, openDocument, changed, post, api, notice }) || { render() {}, receive() {} };
+  const tableEditor = window.MLWizAnalysisTables?.create({ state, el, make, currentDocument, changed }) || { render() {}, receive() {} };
+  const jobs = window.MLWizAnalysisJobs.create({ state, el, post, api, make, same, notice, errorText, renderSaved, loadSaved });
+
   function bind() {
-    for (const name of ["examples", "editor", "saved"]) {
-      el(`cp-section-${name}`).addEventListener("click", () => showSection(name));
-    }
-    el("cp-choose").addEventListener("click", openPicker);
-    for (const button of document.querySelectorAll("#cp-picker [data-tier]")) {
-      button.addEventListener("click", () => {
-        state.pickerTier = button.dataset.tier;
-        renderPicker();
-      });
-    }
+    for (const name of ["examples", "editor", "saved"]) el(`cp-section-${name}`).addEventListener("click", () => showSection(name));
+    el("cp-new-figure").addEventListener("click", newFigure);
+    el("cp-new-table").addEventListener("click", newTable);
+    el("cp-choose").addEventListener("click", () => openPicker());
+    el("cp-picker").addEventListener("close", () => { state.newTable = false; });
     el("cp-picker-search").addEventListener("input", renderPicker);
     el("cp-saved-search").addEventListener("input", renderSaved);
-    el("cp-name").addEventListener("change", () => {
-      state.view.name = el("cp-name").value;
-      changed("draw");
-    });
-    el("cp-description").addEventListener("change", () => {
-      state.view.description = el("cp-description").value;
-      changed("draw");
-    });
-    el("cp-add-source").addEventListener("click", () => {
-      const used = new Set(state.view.data.experiments.map((source) => source.path));
-      const next = experimentList().find((experiment) => !used.has(experiment.path)) || experimentList()[0];
-      state.view.data.experiments.push({ path: next?.path || "", label: next?.label || "" });
-      renderSources();
-      changed("data", { context: true });
-    });
-    el("cp-undo-object-style").addEventListener("click",()=>{
-      if(!state.objectUndo){notice("No object style edit to undo.","info");return;}
-      const undo=state.objectUndo;
-      if(!same(currentDocument(),undo.after)){notice("The figure changed after that style edit. Use Reset clicked-object styles to clear styling on the current figure.","info");return;}
-      state.objectUndo=null;
-      openDocument(undo.before,{examples:state.examplesMode,savedId:state.savedId,viewIndex:state.viewIndex});
-    });
-    el("cp-reset-object-styles").addEventListener("click",()=>{
-      if(!state.document)return;
-      const before=currentDocument(),next=clone(before);
-      delete next.objects;for(const view of next.views || [])delete view.objects;
-      state.objectUndo={before,after:clone(next)};
-      openDocument(next,{examples:state.examplesMode,savedId:state.savedId,viewIndex:state.viewIndex});
-    });
+    el("cp-add-source").addEventListener("click", data.addSource);
     el("cp-render").addEventListener("click", () => scheduleRender(0, true));
-    el("cp-refresh-data").addEventListener("click", () => scheduleRender(0, true, true));
-    el("cp-render-all").addEventListener("click", () => renderAllSaved(false));
-    el("cp-render-missing").addEventListener("click", () => renderAllSaved(true));
-    el("cp-cancel-render-all").addEventListener("click", cancelRenderAll);
+    el("cp-refresh-data").addEventListener("click", () => scheduleRender(0, true, state.document.table ? true : [state.selection]));
+    el("cp-reload").addEventListener("click", reloadOutdated);
+    el("cp-update-previews").addEventListener("click", jobs.updatePreviews);
+    el("cp-cancel-update").addEventListener("click", jobs.cancel);
     el("cp-save").addEventListener("click", () => save(false));
     el("cp-save-new").addEventListener("click", () => save(true));
-    el("cp-copy-spec").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(currentDocument(), null, 2)));
+    el("cp-copy-document").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(currentDocument(), null, 2)));
     el("cp-use-current").addEventListener("click", () => useOnCurrent(currentDocument()));
     el("cp-example-open").addEventListener("click", () => {
       el("cp-example-dialog").close();
@@ -1729,11 +1077,12 @@
       useOnCurrent(state.pendingExample.document);
     });
     el("cp-form").addEventListener("submit", (event) => event.preventDefault());
+    outline.bind();
   }
 
   async function initialize() {
     if (state.initialized) {
-      if (state.section === "saved") return reconnectBulkRender();
+      if (state.section === "saved") return jobs.reconnect();
       return;
     }
     state.initialized = true;
@@ -1749,16 +1098,14 @@
       state.registry = registry;
       state.experiments = experiments.experiments;
       state.examples = examples.examples;
-      state.exampleExperiments = exampleExperiments.experiments.map((item) => {
-        const source = state.examples.flatMap((example) => example.document.data?.experiments || []).find((s) => s.path === item.path);
-        return { ...item, label: source?.label || item.label };
-      });
+      const labels = new Map(state.examples.flatMap((example) => model.sources(example.document).length
+        ? (example.document.panels || [example.document]).flatMap((item) => item.data?.experiments || []) : [])
+        .map((source) => [source.path, source.label]));
+      state.exampleExperiments = exampleExperiments.experiments.map((item) => ({ ...item, label: labels.get(item.path) || item.label }));
       state.saved = saved.items;
       el("cp-saved-count").textContent = String(state.saved.length);
-      el("cp-workspace").textContent = `Workspace · ${registry.workspace}`;
-      if (!registry.plotting_available) {
-        notice("matplotlib is not installed on the server: install it with pip install 'mlwiz[plots]'.");
-      }
+      el("cp-workspace").textContent = `Saved in ${registry.workspace}`;
+      if (!registry.plotting_available) notice("matplotlib is not installed on the server. Install it with pip install 'mlwiz[plots]'.");
       try {
         const section = localStorage.getItem(storageKey + "-section");
         if (["examples", "editor", "saved"].includes(section)) state.section = section;
@@ -1770,8 +1117,5 @@
     }
   }
 
-  window.MLWizCustomPlots = {
-    activate: initialize,
-    state,
-  };
+  window.MLWizCustomPlots = { activate: initialize, state };
 })();
