@@ -19,8 +19,10 @@ import pickle
 import re
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 import torch
 
@@ -46,10 +48,51 @@ READ_ERRORS = (
 )
 
 
+_READS: ContextVar[Optional[set[str]]] = ContextVar("mlwiz_reads", default=None)
+
+
+@contextmanager
+def tracked_reads() -> Iterator[set[str]]:
+    """Collect the files and folders read inside the block.
+
+    A plot's stored data is out of date exactly when one of these paths
+    changes: a history grows, a run finishes or a new run folder appears.
+    """
+    paths: set[str] = set()
+    token = _READS.set(paths)
+    try:
+        yield paths
+    finally:
+        _READS.reset(token)
+
+
+def track(path: Path) -> None:
+    """Record ``path`` as read by the active :func:`tracked_reads` block."""
+    paths = _READS.get()
+    if paths is not None:
+        paths.add(str(path))
+
+
+def signatures(paths: Iterable[str]) -> dict[str, Optional[list[int]]]:
+    """Modification time and size of each path (``None`` while it is absent)."""
+    output = {}
+    for path in sorted(paths):
+        signature = file_signature(Path(path))
+        output[path] = None if signature is None else list(signature)
+    return output
+
+
+def changed_paths(stored: dict[str, Optional[list[int]]]) -> list[str]:
+    """Paths whose signature differs from ``stored`` (see :func:`signatures`)."""
+    current = signatures(stored)
+    return [path for path, signature in stored.items() if current[path] != signature]
+
+
 def numbered_directories(
     folder: Path, pattern: re.Pattern[str]
 ) -> list[tuple[int, Path]]:
     """Return matching direct child directories sorted by numeric suffix."""
+    track(folder)
     if not folder.is_dir():
         return []
     matches = []
@@ -82,6 +125,7 @@ def json_safe(value: Any) -> Any:
 
 def read_json(path: Path) -> Optional[Any]:
     """Read a JSON artifact, returning ``None`` while it is absent or partial."""
+    track(path)
     try:
         with path.open("r", encoding="utf-8") as stream:
             return json_safe(json.load(stream))
@@ -331,6 +375,7 @@ class _SignatureCache:
         self._lock = threading.Lock()
 
     def get(self, path: Path, loader):
+        track(path)
         signature = file_signature(path)
         with self._lock:
             entry = self._entries.get(path)
@@ -407,6 +452,7 @@ def checkpoint_summary(run_folder: Path) -> Optional[dict[str, Any]]:
     Returns ``None`` when the checkpoint is absent or unreadable.
     """
     checkpoint = Path(run_folder) / BEST_CHECKPOINT_FILENAME
+    track(checkpoint)
     if not checkpoint.is_file():
         return None
     try:
@@ -539,6 +585,7 @@ def run_results(run_folder: Path) -> Optional[dict[str, float]]:
     when no readable result file exists.
     """
     run_folder = Path(run_folder)
+    track(run_folder)
     candidates = sorted(run_folder.glob("run_*_results.dill"))
     if not candidates:
         return None
@@ -551,6 +598,7 @@ def run_results(run_folder: Path) -> Optional[dict[str, float]]:
 def logged_elapsed_seconds(run_folder: Path) -> Optional[float]:
     """Return the elapsed time printed at the end of a run's experiment log."""
     log_file = Path(run_folder) / "experiment.log"
+    track(log_file)
     try:
         text = log_file.read_text(encoding="utf-8", errors="replace")
     except OSError:

@@ -1,4 +1,9 @@
-"""Server-owned render execution, independent of dashboard requests and editor state."""
+"""Render jobs owned by the server, so they outlive dashboard requests.
+
+``editor`` jobs render the document being edited; ``bulk`` jobs update the
+previews of saved items (all of them, or with ``update_only`` those without a
+preview or whose data was read from files that changed since).
+"""
 
 from __future__ import annotations
 import copy
@@ -47,12 +52,20 @@ class RenderJobs:
             if mode == "editor"
             else [r["document"] for r in self.workspace.list_items()]
         )
-        if mode == "bulk" and payload.get("missing_only"):
-            items = [
-                document
-                for document in items
-                if self.workspace.get_preview(document) is None
-            ]
+        refreshes = [payload.get("refresh", False)] * len(items)
+        if mode == "bulk" and payload.get("update_only"):
+            from mlwiz.analysis import render
+
+            pending = []
+            for document in items:
+                try:
+                    stale = render.outdated(document, self.root_for(payload), self.workspace)
+                except ValueError:
+                    stale = []
+                if stale or self.workspace.get_preview(document) is None:
+                    pending.append((document, stale))
+            items = [document for document, _ in pending]
+            refreshes = [stale for _, stale in pending]
         revision = ""
         if mode == "editor":
             documents.validate(items[0], self.root_for(payload))
@@ -92,7 +105,8 @@ class RenderJobs:
                 mode=mode,
                 items=items,
                 examples=examples,
-                refresh=bool(payload.get("refresh")),
+                refresh=payload.get("refresh", False),
+                refreshes=refreshes,
                 input_revision=revision,
                 status="running",
                 completed=0,
@@ -107,22 +121,17 @@ class RenderJobs:
         return self.read(job["id"])
 
     def _run_render_job(self, job: dict[str, Any]) -> None:
-        for document in job["items"]:
+        for document, refresh in zip(job["items"], job["refreshes"]):
             with self._jobs_lock:
                 if job["status"] == "cancelling":
                     break
-                job["current"] = (
-                    document.get("name")
-                    or document.get("plot")
-                    or document.get("table")
-                    or "Figure"
-                )
+                job["current"] = document.get("name") or document.get("table") or "Figure"
             try:
                 result = self.execute(
                     {
                         "document": document,
                         "examples": job["examples"],
-                        "refresh": job.get("refresh", False),
+                        "refresh": refresh,
                         "format": "svg" if job["mode"] == "editor" else "png",
                     }
                 )

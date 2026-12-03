@@ -45,6 +45,10 @@ def _post(url, payload, raw=False):
         return (body, response.headers.get("Content-Type")) if raw else json.loads(body)
 
 
+def figure(panel, **extra):
+    return {**extra, "panels": [panel]}
+
+
 def _error(url, payload):
     with pytest.raises(HTTPError) as error:
         _post(url, payload)
@@ -57,7 +61,7 @@ def test_registry_experiments_and_context(server):
     names = {
         routine["name"] for routine in _get(f"{base}/api/analysis/registry")["routines"]
     }
-    assert {"trajectory", "scatter", "summary", "significance"} <= names
+    assert {"curves", "scatter", "summary", "significance"} <= names
     experiments = [
         item["path"] for item in _get(f"{base}/api/analysis/experiments")["experiments"]
     ]
@@ -74,11 +78,13 @@ def test_render_plot_and_table(server):
     plot = _post(
         f"{base}/api/analysis/render",
         {
-            "document": {
-                "plot": "trajectory",
-                "data": {"experiments": ["fixed_mlp"]},
-                "options": {"ymin": 40},
-            }
+            "document": figure(
+                {
+                    "plot": "curves",
+                    "data": {"experiments": ["fixed_mlp"]},
+                    "options": {"ymin": 40},
+                }
+            )
         },
     )
     assert plot["kind"] == "plot" and plot["image"].startswith("<?xml")
@@ -97,19 +103,24 @@ def test_render_plot_and_table(server):
 def test_render_rejects_unsafe_requests(server):
     base, _ = server
     url = f"{base}/api/analysis/render"
-    assert "No routine" in _error(url, {"document": {"plot": "os.system"}})
+    unknown = _error(url, {"document": figure({"plot": "os.system"})})
+    assert unknown.startswith("panels[0]") and "No plot or table named" in unknown
+    assert "old format" in _error(url, {"document": {"plot": "curves"}})
     assert "Unknown parameter" in _error(
         url,
         {
-            "document": {
-                "plot": "trajectory",
-                "data": {"experiments": ["fixed_mlp"]},
-                "options": {"evil": 1},
-            }
+            "document": figure(
+                {
+                    "plot": "curves",
+                    "data": {"experiments": ["fixed_mlp"]},
+                    "options": {"evil": 1},
+                }
+            )
         },
     )
     assert "outside" in _error(
-        url, {"document": {"plot": "trajectory", "data": {"experiments": ["../../.."]}}}
+        url,
+        {"document": figure({"plot": "curves", "data": {"experiments": ["../../.."]}})},
     )
 
 
@@ -119,11 +130,13 @@ def test_render_explains_what_is_missing(server):
     empty = _post(
         url,
         {
-            "document": {
-                "plot": "trajectory",
-                "data": {"experiments": ["fixed_mlp"]},
-                "options": {"quantities": ["scores:validation_main_scor"]},
-            }
+            "document": figure(
+                {
+                    "plot": "curves",
+                    "data": {"experiments": ["fixed_mlp"]},
+                    "options": {"quantities": ["scores:validation_main_scor"]},
+                }
+            )
         },
     )
     assert empty["rows"] == 0
@@ -136,16 +149,18 @@ def test_render_explains_what_is_missing(server):
         _post(
             url,
             {
-                "document": {
-                    "plot": "pareto_frontier",
-                    "data": {"experiments": ["fixed_mlp"]},
-                    "options": {
-                        "objectives": [
-                            "max:result:test_main_score",
-                            "min:derived:parameter_count",
-                        ]
-                    },
-                }
+                "document": figure(
+                    {
+                        "plot": "scatter",
+                        "data": {"experiments": ["fixed_mlp"]},
+                        "options": {
+                            "objectives": [
+                                "max:result:test_main_score",
+                                "min:derived:parameter_count",
+                            ]
+                        },
+                    }
+                )
             },
         )
     payload = json.loads(error.value.read())
@@ -157,11 +172,10 @@ def test_specs_persist_in_workspace_not_results(server):
     record = _post(
         f"{base}/api/analysis/items",
         {
-            "document": {
-                "plot": "scatter",
-                "name": "Accuracy vs size",
-                "data": {"experiments": ["fixed_mlp"]},
-            }
+            "document": figure(
+                {"plot": "scatter", "data": {"experiments": ["fixed_mlp"]}},
+                name="Accuracy vs size",
+            )
         },
     )
     assert record["id"] == "accuracy-vs-size"
@@ -179,7 +193,7 @@ def test_downloads_and_examples(server):
     body, content_type = _post(
         f"{base}/api/analysis/download",
         {
-            "document": {"plot": "scatter", "data": {"experiments": ["fixed_mlp"]}},
+            "document": figure({"plot": "scatter", "data": {"experiments": ["fixed_mlp"]}}),
             "format": "pdf",
         },
         raw=True,
@@ -188,7 +202,7 @@ def test_downloads_and_examples(server):
     script, _ = _post(
         f"{base}/api/analysis/download",
         {
-            "document": {"plot": "scatter", "data": {"experiments": ["fixed_mlp"]}},
+            "document": figure({"plot": "scatter", "data": {"experiments": ["fixed_mlp"]}}),
             "format": "script",
         },
         raw=True,
@@ -197,11 +211,8 @@ def test_downloads_and_examples(server):
     examples = _get(f"{base}/api/analysis/examples")["examples"]
     from mlwiz.analysis.documents import views
 
-    assert examples and all(
-        example["document"].get("views")
-        or views(example["document"])[0].definition.name == example["routine"]
-        for example in examples
-    )
+    assert examples and all(views(example["document"]) for example in examples)
+    assert not any(example["id"].startswith("inputs:") for example in examples)
     preview = _post(
         f"{base}/api/analysis/render",
         {"document": examples[0]["document"], "examples": True, "format": "png"},
@@ -214,11 +225,9 @@ def test_saved_plot_preview_follows_successful_render(server, monkeypatch):
     from mlwiz.analysis import render
 
     base, tmp_path = server
-    spec = {
-        "plot": "trajectory",
-        "name": "Rendered plot",
-        "data": {"experiments": ["fixed_mlp"]},
-    }
+    spec = figure(
+        {"plot": "curves", "data": {"experiments": ["fixed_mlp"]}}, name="Rendered plot"
+    )
     record = _post(f"{base}/api/analysis/items", {"document": spec})
     assert _get(f"{base}/api/analysis/items")["items"][0]["preview"] is None
 
@@ -234,21 +243,19 @@ def test_saved_plot_preview_follows_successful_render(server, monkeypatch):
     def unexpected_render(*args, **kwargs):
         pytest.fail("Listing saved plots must not render them")
 
-    monkeypatch.setattr(render, "render_plot", unexpected_render)
+    monkeypatch.setattr(render, "render", unexpected_render)
     assert service.list_items()[0]["preview"] == saved["preview"]
 
-    edited = dict(record["document"], options={"ymin": 50})
+    edited = figure(dict(record["document"]["panels"][0], options={"ymin": 50}), name=record["document"]["name"])
     _post(f"{base}/api/analysis/items", {"id": record["id"], "document": edited})
     assert _get(f"{base}/api/analysis/items")["items"][0]["preview"] is None
 
 
 def test_render_before_save_can_supply_saved_preview(server):
     base, _ = server
-    spec = {
-        "plot": "trajectory",
-        "name": "Render then save",
-        "data": {"experiments": ["fixed_mlp"]},
-    }
+    spec = figure(
+        {"plot": "curves", "data": {"experiments": ["fixed_mlp"]}}, name="Render then save"
+    )
     _post(f"{base}/api/analysis/render", {"document": spec, "format": "png"})
     _post(f"{base}/api/analysis/items", {"document": spec})
     assert _get(f"{base}/api/analysis/items")["items"][0]["preview"][
@@ -258,12 +265,14 @@ def test_render_before_save_can_supply_saved_preview(server):
 
 def test_empty_render_does_not_create_preview(server):
     base, _ = server
-    spec = {
-        "plot": "trajectory",
-        "name": "No data",
-        "data": {"experiments": ["fixed_mlp"]},
-        "options": {"quantities": ["absent:quantity"]},
-    }
+    spec = figure(
+        {
+            "plot": "curves",
+            "data": {"experiments": ["fixed_mlp"]},
+            "options": {"quantities": ["absent:quantity"]},
+        },
+        name="No data",
+    )
     _post(f"{base}/api/analysis/render", {"document": spec})
     _post(f"{base}/api/analysis/items", {"document": spec})
     assert _get(f"{base}/api/analysis/items")["items"][0]["preview"] is None
@@ -273,11 +282,9 @@ def test_editor_render_jobs_reconnect_and_reuse_results(server):
     import time
 
     base, _ = server
-    spec = {
-        "plot": "trajectory",
-        "name": "Persistent editor",
-        "data": {"experiments": ["fixed_mlp"]},
-    }
+    spec = figure(
+        {"plot": "curves", "data": {"experiments": ["fixed_mlp"]}}, name="Persistent editor"
+    )
     job = _post(
         f"{base}/api/analysis/jobs/start", {"mode": "editor", "document": spec}
     )["job"]
@@ -309,11 +316,10 @@ def test_server_owned_bulk_queue_survives_clients_and_cancels(tmp_path, monkeypa
     for name in ("A", "B"):
         service.save_item(
             {
-                "document": {
-                    "plot": "trajectory",
-                    "name": name,
-                    "data": {"experiments": ["fixed_mlp"]},
-                }
+                "document": figure(
+                    {"plot": "curves", "data": {"experiments": ["fixed_mlp"]}},
+                    name=name,
+                )
             }
         )
     entered, finish = threading.Event(), threading.Event()
@@ -351,41 +357,37 @@ def test_saved_sparse_recipe_finds_editor_preview_with_expanded_defaults(server)
     base, tmp_path = server
     root = tmp_path / "results"
     workspace = Workspace(root, tmp_path / "workspace")
-    recipe = {
-        "plot": "trajectory",
-        "name": "Imported recipe",
-        "description": "Recipe metadata not sent by the editor",
-        "data": {"experiments": ["fixed_mlp"]},
-        "options": {},
-        "style": {"bundle": "iclr2024"},
-    }
+    recipe = figure(
+        {"plot": "curves", "data": {"experiments": ["fixed_mlp"]}, "options": {}},
+        name="Imported recipe",
+        description="Recipe metadata not sent by the editor",
+        style={"bundle": "iclr2024"},
+    )
     workspace.save_item(recipe, "imported")
-    editor = dict(recipe)
-    editor.pop("description")
-    editor["data"] = {"experiments": [{"path": "fixed_mlp", "label": ""}]}
+    editor = figure(
+        {"plot": "curves", "data": {"experiments": [{"path": "fixed_mlp", "label": ""}]}},
+        name="Imported recipe",
+        style={"bundle": "iclr2024"},
+    )
     expanded = documents.parse(editor, root).raw
     _post(f"{base}/api/analysis/render", {"document": expanded})
     saved = _get(f"{base}/api/analysis/items")["items"][0]
     assert saved["preview"]["image"].startswith("data:image/png;base64,")
     # Real appearance changes must still invalidate the preview.
-    changed = dict(recipe, options={"ymin": 42})
+    changed = dict(recipe, panels=[dict(recipe["panels"][0], options={"ymin": 42})])
     workspace.save_item(changed, "imported")
     assert _get(f"{base}/api/analysis/items")["items"][0]["preview"] is None
 
 
-def test_missing_only_queue_skips_existing_previews_and_includes_tables(server):
+def test_update_only_queue_skips_existing_previews_and_includes_tables(server):
     import time
     from mlwiz.analysis.workspace import Workspace
 
     base, tmp_path = server
     workspace = Workspace(tmp_path / "results", tmp_path / "workspace")
-    ready = {
-        "plot": "trajectory",
-        "name": "Already rendered",
-        "data": {"experiments": ["fixed_mlp"]},
-        "options": {"ymin": 40},
-    }
-    missing = dict(ready, name="Missing", options={"ymin": 50})
+    panel = {"plot": "curves", "data": {"experiments": ["fixed_mlp"]}}
+    ready = figure(dict(panel, options={"ymin": 40}), name="Already rendered")
+    missing = figure(dict(panel, options={"ymin": 50}), name="Missing")
     workspace.save_item(ready, "ready")
     workspace.save_item(missing, "missing")
     workspace.save_item(
@@ -394,7 +396,7 @@ def test_missing_only_queue_skips_existing_previews_and_includes_tables(server):
     )
     _post(f"{base}/api/analysis/render", {"document": ready})
     job = _post(
-        f"{base}/api/analysis/jobs/start", {"mode": "bulk", "missing_only": True}
+        f"{base}/api/analysis/jobs/start", {"mode": "bulk", "update_only": True}
     )["job"]
     assert job["total"] == 2
     assert {s["name"] for s in job["items"]} == {"Missing","Table"}
@@ -405,7 +407,7 @@ def test_missing_only_queue_skips_existing_previews_and_includes_tables(server):
         job = _get(f"{base}/api/analysis/jobs?id={job['id']}")["job"]
     assert job["succeeded"] == 2
     again = _post(
-        f"{base}/api/analysis/jobs/start", {"mode": "bulk", "missing_only": True}
+        f"{base}/api/analysis/jobs/start", {"mode": "bulk", "update_only": True}
     )["job"]
     assert again["total"] == 0
 
@@ -420,12 +422,14 @@ def test_cancelled_queue_can_resume_only_unrendered_plots(tmp_path, monkeypatch)
     )
     for number in (40, 50):
         service.workspace.save_item(
-            {
-                "plot": "trajectory",
-                "name": str(number),
-                "data": {"experiments": ["fixed_mlp"]},
-                "options": {"ymin": number},
-            },
+            figure(
+                {
+                    "plot": "curves",
+                    "data": {"experiments": ["fixed_mlp"]},
+                    "options": {"ymin": number},
+                },
+                name=str(number),
+            ),
             str(number),
         )
     entered, finish = threading.Event(), threading.Event()
@@ -451,7 +455,7 @@ def test_cancelled_queue_can_resume_only_unrendered_plots(tmp_path, monkeypatch)
         assert time.monotonic() < deadline
         time.sleep(0.01)
     first = calls[0]
-    resumed = service.start_render_job({"mode": "bulk", "missing_only": True})["job"]
+    resumed = service.start_render_job({"mode": "bulk", "update_only": True})["job"]
     assert resumed["total"] == 1
     assert resumed["items"][0]["name"] != first
     deadline = time.monotonic() + 5
@@ -468,20 +472,21 @@ def test_preview_identity_ignores_descriptions_and_explicit_defaults(server):
     base, tmp_path = server
     root = tmp_path / "results"
     workspace = Workspace(root, tmp_path / "workspace")
-    recipe = {
-        "plot": "trajectory",
-        "name": "Imported",
-        "data": {"experiments": ["fixed_mlp"]},
-    }
+    recipe = figure(
+        {"plot": "curves", "data": {"experiments": ["fixed_mlp"]}}, name="Imported"
+    )
     workspace.save_item(recipe, "imported")
-    expanded = {
-        "plot": "trajectory",
-        "name": "Renamed",
-        "description": "More context",
-        "data": {"experiments": [{"path": "fixed_mlp", "label": ""}]},
-        "options": registry.params_to_dict(documents.parse(recipe, root).options),
-        "style": documents.parse(recipe, root).style,
-    }
+    view = documents.views(recipe, root)[0]
+    expanded = figure(
+        {
+            "plot": "curves",
+            "data": {"experiments": [{"path": "fixed_mlp", "label": ""}]},
+            "options": registry.params_to_dict(view.options),
+        },
+        name="Renamed",
+        description="More context",
+        style=documents.parse(recipe, root).style,
+    )
     path = workspace._preview_path(expanded)
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"image": "data:image/png;base64,abc", "rendered": 123}))
@@ -491,31 +496,37 @@ def test_preview_identity_ignores_descriptions_and_explicit_defaults(server):
     assert path == workspace._preview_path(recipe)
 
 
-def test_stored_input_http_catalog_context_and_examples(server):
+def test_stored_input_http_catalog_context_and_render(server):
+    from mlwiz.analysis import input_examples
+
     base, _ = server
     catalog = _get(f"{base}/api/analysis/inputs?examples=1")["inputs"]
     assert len(catalog) == 4
     assert _get(f"{base}/api/analysis/inputs")["inputs"] == []
-    examples = _get(f"{base}/api/analysis/examples")["examples"]
-    item = next(item for item in examples if item["id"] == "inputs:sweep")
+    document = input_examples.templates()[0]["document"]
     context = _post(
-        f"{base}/api/analysis/input-context", {**item["document"], "examples": True}
+        f"{base}/api/analysis/input-context",
+        {"data": document["panels"][0]["data"], "examples": True},
     )
     assert "fraction" in context["input_schema"]["coordinates"]
-    result = _get(f"{base}/api/analysis/thumbnail?id=inputs:sweep")
+    result = _post(
+        f"{base}/api/analysis/render",
+        {"document": document, "examples": True, "format": "png"},
+    )
     assert result["rows"] == 64
     assert result["image"].startswith("data:image/png;base64,")
 
 
 def test_composed_document_save_render_and_download(server):
     base, _ = server
+    data = {"experiments": ["fixed_mlp"]}
     document = {
         "name": "Combined comparison",
-        "data": {"experiments": ["fixed_mlp"]},
-        "views": [{"plot": "trajectory"}, {"plot": "scatter"}],
+        "columns": 2,
+        "panels": [{"plot": "curves", "data": data}, {"plot": "scatter", "data": data}],
     }
     record = _post(f"{base}/api/analysis/items", {"document": document})
-    assert record["document"]["views"] == document["views"]
+    assert [panel["plot"] for panel in record["document"]["panels"]] == ["curves", "scatter"]
     result = _post(
         f"{base}/api/analysis/render", {"document": document, "format": "png"}
     )
@@ -541,8 +552,8 @@ def test_previews_distinguish_stored_inputs(server):
 
     base, folder = server
     workspace = Workspace(folder / "results", folder / "workspace")
-    a = {"plot": "scatter", "data": {"artifact": "first"}}
-    b = {"plot": "scatter", "data": {"artifact": "second"}}
+    a = figure({"plot": "scatter", "data": {"artifact": "first"}})
+    b = figure({"plot": "scatter", "data": {"artifact": "second"}})
     workspace.save_preview(a, "data:image/png;base64,abc")
     assert workspace.get_preview(a)
     assert workspace.get_preview(b) is None

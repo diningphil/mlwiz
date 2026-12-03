@@ -3,7 +3,9 @@
 Examples::
 
     mlwiz-plot list
+    mlwiz-plot schema                 # document structure; mlwiz-plot schema curves for one plot
     mlwiz-plot render document.json --root RESULTS -o figure.pdf --data figure.csv
+    mlwiz-plot split document.json --root RESULTS --panel 0 --by hp:optimizer.args.lr
     mlwiz-plot evaluate my_evaluator --root RESULTS --source MLP/exp --params '{"batch": 1}'
     mlwiz-table document.json --root RESULTS --format latex -o table.tex
 """
@@ -25,7 +27,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--plugins",
         default="",
-        help="Comma-separated modules that register project routines.",
+        help="Comma-separated modules that register project plots, tables or evaluators.",
     )
     parser.add_argument(
         "--project-root",
@@ -41,12 +43,19 @@ def _setup(args) -> None:
     registry.load_plugins([m for m in args.plugins.split(",") if m.strip()])
 
 
-def _read_document(path: str) -> dict:
+def _read_document(path: str, root: Optional[Path] = None) -> dict:
+    """Read a YAML/JSON document, upgrading the old format with a warning."""
     text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
     payload = documents.loads(text)
     if isinstance(payload, dict) and "document" in payload:
         payload = payload["document"]
-    return payload
+    resolve = (lambda d, i, by: documents.split_values(d, i, by, root)) if root else None
+    migrated, notes = documents.migrate(payload, resolve)
+    if migrated is not payload:
+        print(f"warning: {path} uses the old document format; converted it (save the output of 'mlwiz-plot migrate').", file=sys.stderr)
+        for note in notes:
+            print(f"warning: {note}", file=sys.stderr)
+    return migrated
 
 
 def _workspace(args, root: Path) -> Optional[Workspace]:
@@ -68,7 +77,24 @@ def _list(args) -> int:
 
 
 def _schema(args) -> int:
-    print(json.dumps(registry.get(args.name).describe(), indent=2, default=str))
+    if args.name:
+        print(json.dumps(registry.get(args.name).describe(), indent=2, default=str))
+        return 0
+    print(json.dumps(documents.schema(), indent=2, default=str))
+    return 0
+
+
+def _migrate(args) -> int:
+    root = Path(args.root).expanduser().resolve()
+    print(json.dumps(_read_document(args.document, root), indent=2))
+    return 0
+
+
+def _split(args) -> int:
+    root = Path(args.root).expanduser().resolve()
+    payload = _read_document(args.document, root)
+    values = json.loads(args.values) if args.values else documents.split_values(payload, args.panel, args.by, root)
+    print(json.dumps(documents.split_panel(payload, args.panel, args.by, values), indent=2))
     return 0
 
 
@@ -84,7 +110,7 @@ def _docs(args) -> int:
 
 def _render_plot(args) -> int:
     root = Path(args.root).expanduser().resolve()
-    payload = _read_document(args.document)
+    payload = _read_document(args.document, root)
     if documents.kind(payload) != "plot":
         raise ValueError("Use mlwiz-table for a table document.")
     result = render.render(payload, root=root, workspace=_workspace(args, root))
@@ -102,7 +128,7 @@ def _render_plot(args) -> int:
 
 def _script(args) -> int:
     root = Path(args.root).expanduser().resolve()
-    payload = _read_document(args.document)
+    payload = _read_document(args.document, root)
     documents.validate(payload, root)
     plugins = [m for m in args.plugins.split(",") if m.strip()]
     exporter = documents.python_script
@@ -185,11 +211,11 @@ def _examples(args) -> int:
 def plot_main(argv: Optional[list[str]] = None) -> int:
     """Entry point of ``mlwiz-plot``."""
     parser = argparse.ArgumentParser(
-        prog="mlwiz-plot", description="Render MLWiz analysis items and run evaluators."
+        prog="mlwiz-plot", description="Render MLWiz figures, inspect documents and run evaluators."
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    listing = commands.add_parser("list", help="List registered routines.")
+    listing = commands.add_parser("list", help="List registered plots, tables and evaluators.")
     listing.add_argument("--kind", choices=registry.KINDS)
     listing.add_argument(
         "-v", "--verbose", action="store_true", help="Show parameters."
@@ -198,24 +224,46 @@ def plot_main(argv: Optional[list[str]] = None) -> int:
     listing.set_defaults(handler=_list)
 
     schema = commands.add_parser(
-        "schema", help="Print one routine's parameter schema as JSON."
+        "schema",
+        help="Print the document structure as JSON, or the options of one plot or table.",
     )
-    schema.add_argument("name")
+    schema.add_argument("name", nargs="?", default="")
     _common(schema)
     schema.set_defaults(handler=_schema)
 
+    migrate = commands.add_parser(
+        "migrate", help="Print a document saved by an older MLWiz in the current format."
+    )
+    migrate.add_argument("document")
+    migrate.add_argument("--root", default=".")
+    _common(migrate)
+    migrate.set_defaults(handler=_migrate)
+
+    split = commands.add_parser(
+        "split", help="Print a figure with one panel split into a panel per value of a grouping."
+    )
+    split.add_argument("document")
+    split.add_argument("--root", default=".")
+    split.add_argument("--panel", type=int, default=0, help="Index of the panel to split.")
+    split.add_argument(
+        "--by", required=True, help="quantity, source, outer_fold, config or hp:<dotted.name>."
+    )
+    split.add_argument("--values", default="", help="JSON list of values (default: read from the experiments).")
+    _common(split)
+    split.set_defaults(handler=_split)
+
     docs = commands.add_parser(
         "docs",
-        help="Print the routine reference (help, requirements, parameters) as reStructuredText.",
+        help="Print the reference of plots and tables (help, requirements, options) as reStructuredText.",
     )
     docs.add_argument(
-        "--builtins", action="store_true", help="Only MLWiz routines, not plugins."
+        "--builtins", action="store_true", help="Only those shipped with MLWiz, not plugins."
     )
     _common(docs)
     docs.set_defaults(handler=_docs)
 
     rendering = commands.add_parser(
-        "render", help="Render a plot document (JSON file, '-' for stdin)."
+        "render", help="Render a figure document (YAML or JSON file, '-' for stdin)."
     )
     rendering.add_argument("document")
     rendering.add_argument(
@@ -272,7 +320,7 @@ def plot_main(argv: Optional[list[str]] = None) -> int:
 
     imported = commands.add_parser(
         "import-input",
-        help="Validate and import a CSV for existing plot/table routines.",
+        help="Validate and import a CSV so plots and tables can show it.",
     )
     imported.add_argument("csv")
     imported.add_argument("--name", required=True)
@@ -318,7 +366,7 @@ def table_main(argv: Optional[list[str]] = None) -> int:
     _setup(args)
     try:
         root = Path(args.root).expanduser().resolve()
-        payload = _read_document(args.document)
+        payload = _read_document(args.document, root)
         if documents.kind(payload) != "table":
             raise ValueError("mlwiz-table needs a table document.")
         result = render.render(payload, root=root, workspace=_workspace(args, root))

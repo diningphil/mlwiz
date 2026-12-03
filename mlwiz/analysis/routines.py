@@ -1,12 +1,19 @@
-"""Plot and table routines shipped with MLWiz.
+"""Plots and tables shipped with MLWiz.
 
-Each routine is a ``data`` function built only from
+Plots: ``curves`` (histories over training), ``distribution`` (one value
+across runs), ``sweep`` (a value against a hyperparameter, including data
+scaling), ``scatter`` (two values, with an optional Pareto frontier) and
+``heatmap`` (two hyperparameters). Tables: ``summary``, ``comparison``,
+``configuration_ranking``, ``pareto_front``, ``significance`` and ``records``.
+
+Each one is a ``data`` function built only from
 :mod:`mlwiz.analysis.extract` and :mod:`mlwiz.analysis.aggregate`, plus a
-``draw`` (plots) or ``format`` (tables) function. To add a routine, copy the
-closest one, keep its data function if possible, and register it with
-``templates`` (so it appears in the dashboard's template picker), a
-``category``, a ``help`` text and, for parameters the experiments determine,
-``derive`` / ``default_from`` so the form fills itself.
+``draw`` (plots) or ``format`` (tables) function. Every plot draws a single
+panel with :func:`~mlwiz.analysis.render.new_figure`; figures combine panels.
+To add one, copy the closest, keep its data function if possible, and register
+it with ``templates`` (examples on the synthetic experiments), a ``category``,
+``help`` and, for parameters the experiments determine, ``derive`` /
+``default_from`` so the form fills itself.
 
 Grouping names used by ``group_by`` style parameters: ``source``,
 ``config``, ``run``, ``outer_fold``, ``quantity`` and ``hp:<dotted.name>``.
@@ -37,7 +44,6 @@ from mlwiz.analysis.render import (
     finish_legend,
     mark_bold,
     new_figure,
-    outer_labels,
     readable,
     series_styles,
 )
@@ -241,84 +247,80 @@ def _restrict(
 
 
 # --------------------------------------------------------------------------- #
-# Plot: training trajectories
+# Plot: curves over training
 # --------------------------------------------------------------------------- #
 
 
+def _varying(frame: pd.DataFrame, columns: list[str]) -> list[str]:
+    """``columns`` that take more than one value (all of them when none varies)."""
+    varying = [c for c in columns if c in frame and frame[c].nunique(dropna=False) > 1]
+    return varying or columns
+
+
 @dataclass
-class TrajectoryParams(MarkParams, AxesParams, SelectionParams):
+class CurvesParams(MarkParams, AxesParams, SelectionParams):
     quantities: list[str] = param(
         ["scores:validation_main_score"],
-        "Histories to plot (wildcards allowed, e.g. width:width_*).",
+        "Logged histories to draw; wildcards such as width:width_* pick several.",
         widget="quantities",
         derive="histories",
         default_from="history_quantities",
     )
     group_by: list[str] = param(
         ["source"],
-        "One curve per combination of these.",
+        "One curve per combination of these; several quantities are always separate curves.",
         widget="group_by",
         label="curves by",
         derive="groupings",
     )
-    panel_by: str = param(
-        "quantity",
-        "One panel per value of this (none: single panel).",
-        widget="group_by_single",
-        label="panels by",
-        derive="groupings",
-    )
     unit: str = param("epoch", "x-axis unit.", choices=["epoch", "step"])
-    smoothing: int = param(1, "Centered moving-average window in epochs (1: none).")
+    smoothing: int = param(1, "Moving-average window in epochs (1: none).")
     spread: str = param(
         "std",
-        "Spread across independent observations; stored preserves a supplied summary exactly.",
+        "Band around the mean across runs; stored keeps the spread of imported summaries.",
         choices=SPREAD_CHOICES + ["stored"],
         stage="draw",
         section="appearance",
     )
     show_runs: bool = param(
         False,
-        "Also draw every run as a thin line.",
+        "Also draw every run thinly.",
         stage="draw",
         section="appearance",
         label="show runs",
     )
     run_labels: bool = param(
         False,
-        "Include individual observation identities in the legend.",
+        "Name every run in the legend.",
         stage="draw",
         section="appearance",
-        label="individual observation labels",
+        label="run labels",
     )
     run_mark: str = param(
         "line",
-        "How individual observations are drawn when Show runs is enabled.",
+        "How single runs are drawn when show runs is on.",
         choices=["line", "points", "bar"],
         stage="draw",
         section="appearance",
-        label="individual observation marks",
+        label="run mark",
     )
     max_points: int = param(
         500,
-        "Downsample each curve to at most this many points.",
+        "Draw at most this many points per curve.",
         stage="draw",
         section="appearance",
         label="max points",
     )
-    columns: int = param(
-        3, "Maximum panels per row.", stage="draw", section="appearance"
-    )
-    sharey: bool = param(
-        False,
-        "Share the y axis across panels.",
-        stage="draw",
-        section="appearance",
-        label="share y",
-    )
 
 
-def trajectory_data(ctx: Context, p: TrajectoryParams) -> pd.DataFrame:
+def _curve_columns(p: CurvesParams) -> list[str]:
+    columns = aggregate.group_label_columns(p.group_by)
+    if len(p.quantities) > 1 or any(set(q) & set("*?[") for q in p.quantities):
+        columns = list(dict.fromkeys(columns + ["quantity"]))
+    return columns
+
+
+def curves_data(ctx: Context, p: CurvesParams) -> pd.DataFrame:
     if ctx.input_schema.get("kind") == "summary":
         if p.smoothing != 1:
             raise ValueError(
@@ -329,7 +331,7 @@ def trajectory_data(ctx: Context, p: TrajectoryParams) -> pd.DataFrame:
         frame = summary_series(
             ctx.measurements, p.quantities, scope=p.scope, **_run_filter(p)
         )
-        return _restrict(frame, ctx, p, _needed_hp_columns(p.group_by, p.panel_by))
+        return _restrict(frame, ctx, p, _needed_hp_columns(p.group_by))
     frame = ctx.read(
         extract.load_series,
         quantities=p.quantities,
@@ -337,7 +339,7 @@ def trajectory_data(ctx: Context, p: TrajectoryParams) -> pd.DataFrame:
         **_run_filter(p),
         unit=p.unit,
     )
-    hp = _needed_hp_columns(p.group_by, p.panel_by)
+    hp = _needed_hp_columns(p.group_by)
     frame = _restrict(frame, ctx, p, hp)
     by = list(
         dict.fromkeys(
@@ -351,72 +353,37 @@ def trajectory_data(ctx: Context, p: TrajectoryParams) -> pd.DataFrame:
     return aggregate.smooth(frame, p.smoothing, by=by)
 
 
-def _panel_column(p) -> Optional[str]:
-    if p.panel_by in ("", "none"):
-        return None
-    return aggregate.group_label_columns([p.panel_by])[0]
-
-
-def _panels(frame: pd.DataFrame, column: Optional[str], ctx: Context) -> list:
-    if column is None or frame.empty:
-        return [None]
-    values = list(dict.fromkeys(frame[column].tolist()))
-    if column == "source":
-        order = _source_order(ctx)
-        values.sort(key=lambda v: order.index(v) if v in order else len(order))
-    return values
-
-
-def _grid(
-    ctx: Context, count: int, columns: int, sharey: bool = False, sharex: bool = False
-):
-    ncols = max(1, min(count, columns))
-    nrows = math.ceil(count / ncols)
-    figure, axes = new_figure(
-        ctx, nrows, ncols, sharey=sharey, sharex=sharex, squeeze=False
-    )
-    flat = list(axes.ravel())
-    for ax in flat[count:]:
-        ax.set_visible(False)
-    return figure, flat[:count]
-
-
 @register_plot(
-    "trajectory",
-    params=TrajectoryParams,
-    data=trajectory_data,
-    title="Curves and profiles",
-    description="Logged histories or stored curves and profiles, with shared line, point and bar controls, explicit uncertainty and per-series appearance.",
+    "curves",
+    params=CurvesParams,
+    data=curves_data,
+    title="Curves over training",
+    description="Logged histories over epochs: the mean across runs with a band for the spread.",
     category="Training curves",
     requires={"histories": True},
-    layout=[("data", "Curves"), "runs", "axes", "appearance"],
     help=routine_help(
-        "How logged quantities evolve during training: the mean over runs with a band for the spread.",
-        requires=[
-            "Per-epoch histories, or typed stored observations/summaries with a numeric coordinate."
-        ],
+        "How logged quantities change during training: the mean across runs, with a band for the spread.",
+        requires=["Histories in metrics_data.torch (or imported curves with a numeric coordinate)."],
         how_to=[
-            "Pick the experiments; the quantity list only offers histories they contain.",
-            "Add one or more quantities; wildcards such as width:width_* select several at once.",
-            "Choose what makes a curve (curves by) and what makes a panel (panels by).",
-            _RUNS_HELP,
+            "Choose experiments; the quantity list offers only the histories they logged.",
+            "Several quantities become separate curves; to give each its own panel, use Split into panels.",
+            "Choose what makes a curve under curves by, for example a hyperparameter.",
         ],
         pitfalls=[
-            "Runs that stop early make the mean of later epochs rely on fewer runs; enable 'show runs' to check.",
-            "Model-selection scope mixes every configuration unless you group by a hyperparameter or keep the selected one.",
+            "Runs that stop early make later epochs average fewer runs; turn on show runs to check.",
+            "Model-selection runs mix every configuration unless you group or filter by hyperparameter.",
         ],
     ),
     templates=lambda: [
         {
-            "name": "Validation accuracy and total width over training",
-            "data": {"experiments": example_sources(2)},
-            "options": {
-                "quantities": ["scores:validation_main_score", "width:total_width"],
-                "group_by": ["source"],
-                "panel_by": "quantity",
-                "spread": "std",
-            },
-            "style": {"width": "full"},
+            "name": "Validation accuracy over training",
+            "data": {"experiments": example_sources(3)},
+            "options": {"quantities": ["scores:validation_main_score"]},
+        },
+        {
+            "name": "Layer widths of the adaptive MLP",
+            "data": {"experiments": example_sources(2)[1:]},
+            "options": {"quantities": ["width:width_1", "width:width_2"], "group_by": []},
         },
         {
             "name": "Learning curves per learning rate",
@@ -425,112 +392,73 @@ def _grid(
                 "scope": "model_selection",
                 "quantities": ["scores:validation_main_score"],
                 "group_by": ["hp:optimizer.args.lr"],
-                "panel_by": "none",
             },
         },
     ],
 )
-def trajectory(frame: pd.DataFrame, p: TrajectoryParams, ctx: Context):
-    panel_column = _panel_column(p)
-    panels = _panels(frame, panel_column, ctx)
-    figure, axes = _grid(ctx, len(panels), p.columns, sharey=p.sharey)
-    curves = aggregate.group_label_columns(p.group_by)
-    styles = {}
-    for ax, panel in zip(axes, panels):
-        data = frame if panel is None else frame[frame[panel_column] == panel]
-        data = aggregate.downsample(data, p.max_points, by=curves)
-        groups = _sorted_groups(data, curves, _source_order(ctx))
-        for key in groups:
-            styles.setdefault(key, None)
-        palette = series_styles(len(styles), ctx.style)
-        rendered = []
-        for key in groups:
-            style = palette[list(styles).index(key)]
-            subset = _select(data, curves, key) if curves else data
-            label = _label(dict(zip(curves, key)), curves)
-            if p.series_styles.get(label, {}).get("visible") is False:
-                continue
-            supplied = ctx.input_schema.get("kind") == "summary"
-            if p.show_runs:
-                if supplied:
-                    raise ValueError(
-                        "Individual runs are unavailable in a supplied summary."
-                    )
-                individual = []
-                runs = list(subset.groupby(extract.RUN_KEYS, dropna=False, sort=False))
-                run_styles = series_styles(len(runs), ctx.style)
-                for index, (_, run) in enumerate(runs):
-                    raw = run.assign(
-                        mean=run["value"], lower=run["value"], upper=run["value"]
-                    )
-                    run_id = run["run"].iloc[0]
-                    label_run = f"Run {run_id}" if p.run_labels else f"_run {index + 1}"
-                    if p.run_labels and pd.notna(run["config"].iloc[0]):
-                        label_run = (
-                            f"Configuration {run['config'].iloc[0]} · " + label_run
-                        )
-                    individual.append(
-                        {"data": raw, "label": label_run, "style": run_styles[index]}
-                    )
-                draw_series(
-                    ax,
-                    individual,
-                    replace(
-                        p,
-                        mark=p.run_mark,
-                        uncertainty="none",
-                        opacity=0.35,
-                        line_width=0.4,
-                    ),
-                )
+def curves(frame: pd.DataFrame, p: CurvesParams, ctx: Context):
+    figure, ax = new_figure(ctx)
+    columns = _curve_columns(p)
+    data = aggregate.downsample(frame, p.max_points, by=columns)
+    groups = _sorted_groups(data, columns, _source_order(ctx)) if not data.empty else []
+    shown = _varying(data, columns)
+    palette = series_styles(len(groups), ctx.style)
+    supplied = ctx.input_schema.get("kind") == "summary"
+    rendered = []
+    for key, style in zip(groups, palette):
+        subset = _select(data, columns, key) if columns else data
+        values = dict(zip(columns, key))
+        label = _label(values, shown)
+        if p.series_styles.get(label, {}).get("visible") is False:
+            continue
+        if p.show_runs:
             if supplied:
-                from mlwiz.analysis.inputs import stored_series_summary
-
-                summary = stored_series_summary(
-                    subset,
-                    p.spread,
-                    coordinates=list(ctx.input_schema.get("coordinates", {})),
-                )
-            else:
-                summary = aggregate.summarize_series(subset, by=[], spread=p.spread)
-            if not summary.empty:
-                rendered.append({"data": summary, "label": label, "style": style})
-        draw_series(ax, rendered, p)
-        auto_title = (
-            ""
-            if panel is None
-            else (
-                readable(panel)
-                if panel_column == "quantity"
-                else _group_text(panel_column, panel)
+                raise ValueError("Single runs are not available in an imported summary.")
+            runs = list(subset.groupby(extract.RUN_KEYS, dropna=False, sort=False))
+            run_styles = series_styles(len(runs), ctx.style)
+            individual = []
+            for index, (_, run) in enumerate(runs):
+                raw = run.assign(mean=run["value"], lower=run["value"], upper=run["value"])
+                name = f"Run {run['run'].iloc[0]}" if p.run_labels else f"_run {index + 1}"
+                if p.run_labels and pd.notna(run["config"].iloc[0]):
+                    name = f"Configuration {run['config'].iloc[0]} · " + name
+                individual.append({"data": raw, "label": name, "style": run_styles[index]})
+            draw_series(
+                ax,
+                individual,
+                replace(p, mark=p.run_mark, uncertainty="none", opacity=0.35, line_width=0.4),
             )
-        )
-        ylabel = (
-            readable(p.quantities[0])
-            if panel_column != "quantity" and len(p.quantities) == 1
-            else ""
-        )
-        coordinate = ctx.input_schema.get("coordinates", {}).get(ctx.input_x, {})
-        xlabel = coordinate.get("label", ctx.input_x) if ctx.input_x else p.unit
-        if coordinate.get("unit"):
-            xlabel += f" ({coordinate['unit']})"
-        if ctx.input_schema and len(p.quantities) == 1:
-            ylabel = ctx.quantity_label(p.quantities[0])
+        if supplied:
+            from mlwiz.analysis.inputs import stored_series_summary
+
+            summary = stored_series_summary(
+                subset, p.spread, coordinates=list(ctx.input_schema.get("coordinates", {}))
+            )
+        else:
+            summary = aggregate.summarize_series(subset, by=[], spread=p.spread)
+        if not summary.empty:
+            rendered.append({"data": summary, "label": label, "style": style})
+    draw_series(ax, rendered, p)
+    quantities = list(dict.fromkeys(data["quantity"])) if "quantity" in data else []
+    ylabel = ctx.quantity_label(quantities[0]) if len(quantities) == 1 else ""
+    coordinate = ctx.input_schema.get("coordinates", {}).get(ctx.input_x, {})
+    xlabel = coordinate.get("label", ctx.input_x) if ctx.input_x else p.unit
+    if coordinate.get("unit"):
+        xlabel += f" ({coordinate['unit']})"
+    if p.horizontal:
+        xlabel, ylabel = ylabel, xlabel
+    apply_axes(ax, p, xlabel=xlabel, ylabel=ylabel)
+    ticks = coordinate.get("ticks", {})
+    if ticks and not (p.yticks if p.horizontal else p.xticks):
+        positions = [float(value) for value in ticks]
+        limits = ax.get_ylim() if p.horizontal else ax.get_xlim()
         if p.horizontal:
-            xlabel, ylabel = ylabel, xlabel
-        apply_axes(ax, p, xlabel=xlabel, ylabel=ylabel, title=auto_title)
-        ticks = coordinate.get("ticks", {})
-        if ticks and not (p.yticks if p.horizontal else p.xticks):
-            positions = [float(value) for value in ticks]
-            limits = ax.get_ylim() if p.horizontal else ax.get_xlim()
-            if p.horizontal:
-                ax.set_yticks(positions, list(ticks.values()))
-                ax.set_ylim(*limits)
-            else:
-                ax.set_xticks(positions, list(ticks.values()))
-                ax.set_xlim(*limits)
-    outer_labels(axes, min(p.columns, len(axes)) or 1)
-    finish_legend(figure, axes, p)
+            ax.set_yticks(positions, list(ticks.values()))
+            ax.set_ylim(*limits)
+        else:
+            ax.set_xticks(positions, list(ticks.values()))
+            ax.set_xlim(*limits)
+    finish_legend(figure, [ax], p)
     return figure
 
 
@@ -540,10 +468,10 @@ def trajectory(frame: pd.DataFrame, p: TrajectoryParams, ctx: Context):
 
 
 @dataclass
-class EndpointParams(AxesParams, SelectionParams):
+class DistributionParams(AxesParams, SelectionParams):
     quantity: str = param(
-        "result:test_main_score",
-        "Value per run (history at the chosen epoch, result:*, derived:*).",
+        "scores:test_main_score",
+        "Value of each run: a history read at one epoch, a result, a derived value or a hyperparameter.",
         widget="quantity",
         derive="quantities",
         default_from="endpoint_quantity",
@@ -558,7 +486,7 @@ class EndpointParams(AxesParams, SelectionParams):
     )
     kind: str = param(
         "box",
-        "Distribution display.",
+        "How each distribution is drawn.",
         choices=["box", "violin", "strip", "histogram", "bar"],
         stage="draw",
         section="appearance",
@@ -566,7 +494,7 @@ class EndpointParams(AxesParams, SelectionParams):
     bins: int = param(20, "Histogram bins.", stage="draw", section="appearance")
     spread: str = param(
         "std",
-        "Error bar for kind=bar.",
+        "Error bar of kind bar.",
         choices=SPREAD_CHOICES,
         stage="draw",
         section="appearance",
@@ -576,7 +504,7 @@ class EndpointParams(AxesParams, SelectionParams):
     )
 
 
-def endpoint_data(ctx: Context, p: EndpointParams) -> pd.DataFrame:
+def distribution_data(ctx: Context, p: DistributionParams) -> pd.DataFrame:
     frame = ctx.read(
         extract.endpoint_values,
         quantities=[p.quantity],
@@ -589,44 +517,37 @@ def endpoint_data(ctx: Context, p: EndpointParams) -> pd.DataFrame:
 
 
 @register_plot(
-    "endpoint_distribution",
-    params=EndpointParams,
-    data=endpoint_data,
-    title="Endpoint distribution",
-    description="Distribution across runs of one value at the best (or last) epoch, a final result or a derived property such as the parameter count.",
+    "distribution",
+    params=DistributionParams,
+    data=distribution_data,
+    title="Distribution across runs",
+    description="One value of every run as a box, violin, strip, histogram or bar with error bars, one per group.",
     category="Final performance",
     help=routine_help(
-        "How one value is distributed across runs: box, violin, strip, histogram or bar with error bars.",
-        requires=[
-            "Any quantity: a history read at one epoch, a stored result (result:*), a derived value (derived:*) or a hyperparameter (hp:*)."
-        ],
+        "How one value is distributed across runs, side by side per experiment or hyperparameter value.",
+        requires=["Any quantity of the runs: a history read at one epoch, a result, a derived value or a hyperparameter."],
         how_to=[
-            "Pick the experiments and the quantity; test results are proposed first.",
-            "For histories, choose the epoch under 'read histories at' (best checkpoint by default).",
-            "Group by experiment or by a hyperparameter to compare distributions side by side.",
+            "Choose experiments and the quantity; histories are read at the epoch under read histories at (the best epoch by default).",
+            "Group by experiment or hyperparameter to compare groups; kind bar shows the mean with error bars.",
         ],
         pitfalls=[
-            "Final runs differ only in their seed; with one outer fold they measure training noise, not generalization across splits."
+            "Final runs of one outer fold differ only in their seed: they measure training noise, not generalization across splits."
         ],
     ),
     templates=lambda: [
         {
-            "name": "Test accuracy of the final runs",
+            "name": "Test accuracy at the best epoch",
             "data": {"experiments": example_sources(3)},
-            "options": {"quantity": "result:test_main_score", "kind": "box"},
+            "options": {"quantity": "scores:test_main_score", "kind": "box"},
         },
         {
-            "name": "Parameters of the selected models",
+            "name": "Final total width of every run",
             "data": {"experiments": example_sources(3)},
-            "options": {
-                "quantity": "result:test_Parameters_score",
-                "kind": "strip",
-                "horizontal": True,
-            },
+            "options": {"quantity": "width:total_width", "at": "last", "kind": "strip", "horizontal": True},
         },
     ],
 )
-def endpoint_distribution(frame: pd.DataFrame, p: EndpointParams, ctx: Context):
+def distribution(frame: pd.DataFrame, p: DistributionParams, ctx: Context):
     figure, ax = new_figure(ctx)
     groups_by = aggregate.group_label_columns(p.group_by)
     groups = (
@@ -722,22 +643,22 @@ def endpoint_distribution(frame: pd.DataFrame, p: EndpointParams, ctx: Context):
 
 
 # --------------------------------------------------------------------------- #
-# Plot: metric against a hyperparameter
+# Plot: a value against a hyperparameter (sweeps and data scaling)
 # --------------------------------------------------------------------------- #
 
 
 @dataclass
-class HyperparameterParams(AxesParams, SelectionParams):
+class SweepParams(AxesParams, SelectionParams):
     hyperparameter: str = param(
         "",
-        "Hyperparameter on the x axis (dotted path).",
+        "Hyperparameter on the x axis, e.g. optimizer.args.lr or data_fraction.",
         widget="hyperparameter",
         derive="varying_hyperparameters",
         default_from="first_hyperparameter",
     )
     quantity: str = param(
         "scores:validation_main_score",
-        "Value per run on the y axis.",
+        "Value of each run on the y axis.",
         widget="quantity",
         derive="quantities",
         default_from="endpoint_quantity",
@@ -759,7 +680,7 @@ class HyperparameterParams(AxesParams, SelectionParams):
     )
     categorical: bool = param(
         False,
-        "Treat hyperparameter values as categories.",
+        "Space hyperparameter values evenly, as categories.",
         stage="draw",
         section="appearance",
     )
@@ -770,9 +691,23 @@ class HyperparameterParams(AxesParams, SelectionParams):
         section="appearance",
         label="show runs",
     )
+    multiplier: float = param(
+        1.0,
+        "Multiply x values, e.g. by the training-set size to turn data fractions into examples.",
+        stage="draw",
+        section="axes",
+        label="x multiplier",
+    )
+    fit: str = param(
+        "none",
+        "Fit and draw y = c · x^b per line (scaling exponents).",
+        choices=["none", "power_law"],
+        stage="draw",
+        section="appearance",
+    )
 
 
-def hyperparameter_data(ctx: Context, p: HyperparameterParams) -> pd.DataFrame:
+def sweep_data(ctx: Context, p: SweepParams) -> pd.DataFrame:
     if not p.hyperparameter:
         raise ValueError("Choose a hyperparameter for the x axis.")
     frame = ctx.read(
@@ -790,25 +725,27 @@ def hyperparameter_data(ctx: Context, p: HyperparameterParams) -> pd.DataFrame:
 
 
 @register_plot(
-    "metric_vs_hyperparameter",
-    params=HyperparameterParams,
-    data=hyperparameter_data,
-    title="Metric against a hyperparameter",
-    description="Mean value across runs against one hyperparameter, one line per experiment or second hyperparameter.",
-    category="Model selection",
+    "sweep",
+    params=SweepParams,
+    data=sweep_data,
+    title="Value against a hyperparameter",
+    description="The mean across runs at each value of one hyperparameter, one line per group; covers search grids and data scaling.",
+    category="Hyperparameters",
     requires={"varying_hyperparameters": 1},
     help=routine_help(
-        "How a value changes with one hyperparameter: the mean over runs at each hyperparameter value, with error bars.",
+        "How a value changes with one hyperparameter: the mean across runs at each value, with error bars.",
         requires=[
-            "A hyperparameter that varies across the selected runs (usually model-selection runs)."
+            "A hyperparameter that varies across the selected runs: model-selection runs of one experiment, "
+            "or final runs of several experiments that differ in it (for example data_fraction)."
         ],
         how_to=[
-            "Use model-selection runs to see the search grid; final runs only contain the selected configurations.",
-            "The x-axis list only offers hyperparameters that vary in the selected runs.",
-            "Group lines by a second hyperparameter to see interactions.",
+            "The x-axis list offers only hyperparameters that vary in the selected runs.",
+            "Put a second hyperparameter under lines by to see interactions.",
+            "For data scaling, use a log x scale, set x multiplier to the training-set size and fit a power law.",
         ],
         pitfalls=[
-            "Averaging over hyperparameters you do not group by hides interactions; add them to 'lines by' or filter them under Runs."
+            "Hyperparameters you neither group nor filter by are averaged over.",
+            "Final runs contain only the selected configurations; use model-selection runs to see the whole grid.",
         ],
     ),
     templates=lambda: [
@@ -822,28 +759,45 @@ def hyperparameter_data(ctx: Context, p: HyperparameterParams) -> pd.DataFrame:
                 "group_by": ["source", "hp:hidden_units"],
                 "xscale": "log",
             },
-        }
+        },
+        {
+            "name": "Test accuracy against the amount of training data",
+            "data": {"experiments": scaling_sources()},
+            "options": {
+                "hyperparameter": "data_fraction",
+                "quantity": "scores:test_main_score",
+                "group_by": ["hp:model"],
+                "fit": "power_law",
+                "xscale": "log",
+                "xlabel": "fraction of training data",
+            },
+        },
     ],
 )
-def metric_vs_hyperparameter(
-    frame: pd.DataFrame, p: HyperparameterParams, ctx: Context
-):
+def sweep(frame: pd.DataFrame, p: SweepParams, ctx: Context):
     figure, ax = new_figure(ctx)
-    _hyperparameter_lines(ax, frame, p, ctx)
+    numeric = _hyperparameter_lines(ax, frame, p, ctx)
     apply_axes(
         ax,
         p,
         xlabel=readable("hp:" + p.hyperparameter),
         ylabel=ctx.quantity_label(p.quantity),
     )
+    amounts = sorted(
+        pd.to_numeric(frame.get("x", pd.Series(dtype=float)), errors="coerce").dropna().unique()
+        * p.multiplier
+    )
+    if numeric and p.xscale == "log" and 1 < len(amounts) <= 10 and not p.xticks:
+        from matplotlib.ticker import NullFormatter
+
+        ax.set_xticks(amounts, [f"{value:g}" for value in amounts])
+        ax.xaxis.set_minor_formatter(NullFormatter())
     finish_legend(figure, [ax], p)
     return figure
 
 
-def _hyperparameter_lines(
-    ax, frame: pd.DataFrame, p, ctx: Context, multiplier: float = 1.0, fit: str = "none"
-) -> None:
-    """Mean ± spread of ``value`` against ``x``, one line per ``group_by`` combination."""
+def _hyperparameter_lines(ax, frame: pd.DataFrame, p: SweepParams, ctx: Context) -> bool:
+    """Mean ± spread of ``value`` against ``x``, one line per ``group_by`` combination; returns whether x is numeric."""
     lines = aggregate.group_label_columns(p.group_by)
     groups = _sorted_groups(frame, lines, _source_order(ctx)) if not frame.empty else []
     styles = series_styles(len(groups), ctx.style)
@@ -858,16 +812,17 @@ def _hyperparameter_lines(
         if not frame.empty and not numeric
         else []
     )
+    shown = _varying(frame, lines)
     for key, style in zip(groups, styles):
         subset = _select(frame, lines, key) if lines else frame
         x = (
-            subset["x"].astype(float) * multiplier
+            subset["x"].astype(float) * p.multiplier
             if numeric
             else subset["x"].map(str).map(categories.index)
         )
         subset = subset.assign(_x=x.to_numpy())
         summary = aggregate.summarize(subset, ["_x"], spread=p.spread).sort_values("_x")
-        label = _label(dict(zip(lines, key)), lines)
+        label = _label(dict(zip(lines, key)), shown)
         if p.show_runs:
             ax.scatter(
                 subset["_x"],
@@ -888,7 +843,7 @@ def _hyperparameter_lines(
             markersize=4,
             label=label,
         )
-        if fit == "power_law" and numeric:
+        if p.fit == "power_law" and numeric:
             _draw_power_law(
                 ax,
                 summary["_x"].to_numpy(float),
@@ -897,10 +852,11 @@ def _hyperparameter_lines(
             )
     if categories:
         ax.set_xticks(range(len(categories)), categories)
+    return bool(numeric)
 
 
 def _draw_power_law(ax, x: np.ndarray, y: np.ndarray, color: str) -> None:
-    """Least-squares fit of ``y = c * x**b`` in log-log space, drawn dashed."""
+    """Least-squares fit of ``y = c * x**b`` in log-log space, drawn dotted."""
     keep = (x > 0) & (y > 0) & np.isfinite(x) & np.isfinite(y)
     if keep.sum() < 2:
         return
@@ -914,9 +870,8 @@ def _draw_power_law(ax, x: np.ndarray, y: np.ndarray, color: str) -> None:
         linewidth=1.0,
         label="_fit",
     )
-    text = rf"$\propto x^{{{slope:.2f}}}$"
     ax.annotate(
-        text,
+        rf"$\propto x^{{{slope:.2f}}}$",
         (grid[-1], np.exp(intercept) * grid[-1] ** slope),
         textcoords="offset points",
         xytext=(3, 0),
@@ -927,378 +882,7 @@ def _draw_power_law(ax, x: np.ndarray, y: np.ndarray, color: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Plot: data scaling
-# --------------------------------------------------------------------------- #
-
-
-@dataclass
-class ScalingParams(HyperparameterParams):
-    hyperparameter: str = param(
-        "",
-        "Numeric hyperparameter holding the amount of training data of each run (a fraction or a count).",
-        widget="hyperparameter",
-        label="data amount",
-        derive="numeric_hyperparameters",
-        default_from="data_hyperparameter",
-    )
-    quantity: str = param(
-        "result:test_main_score",
-        "Value per run on the y axis.",
-        widget="quantity",
-        derive="quantities",
-        default_from="test_result",
-    )
-    group_by: list[str] = param(
-        [],
-        "One line per combination of these (for example the model).",
-        widget="group_by",
-        label="lines by",
-        derive="groupings",
-        default_from="series_grouping",
-    )
-    multiplier: float = param(
-        1.0,
-        "Multiply the data amount by this, e.g. the training-set size to turn fractions into examples.",
-        stage="draw",
-        section="axes",
-        label="x multiplier",
-    )
-    fit: str = param(
-        "none",
-        "Fit and draw y = c · x^b per line.",
-        choices=["none", "power_law"],
-        stage="draw",
-        section="appearance",
-    )
-    xscale: str = param(
-        "log",
-        "x-axis scale.",
-        choices=["linear", "log", "symlog", "logit"],
-        stage="draw",
-        section="axes",
-        label="x scale",
-    )
-
-
-@register_plot(
-    "data_scaling",
-    params=ScalingParams,
-    data=hyperparameter_data,
-    title="Data scaling",
-    description="A value against the amount of training data, read from a hyperparameter of each run, with one line per model.",
-    category="Scaling",
-    requires={"numeric_hyperparameters": 1},
-    layout=[("data", "Data amount and value"), "runs", "axes", "appearance"],
-    help=routine_help(
-        "How performance (or any value) scales with the amount of training data each run used.",
-        requires=[
-            "A numeric hyperparameter that sets the amount of training data per run, e.g. data_fraction: [0.1, 0.25, 0.5, 1.0] "
-            "read by your dataset or data provider. Record it in the configuration so every run carries its value.",
-            "Either one experiment per amount (final runs) or one experiment whose search grid varies the amount (model-selection runs).",
-        ],
-        how_to=[
-            "Select every experiment of the scaling study, for every model.",
-            "The data-amount field proposes numeric hyperparameters whose name suggests data (data, fraction, size, samples, ...).",
-            "Lines are grouped by a varying categorical hyperparameter such as the model when there is one; change 'lines by' otherwise.",
-            "Set 'x multiplier' to the training-set size to show examples instead of fractions; enable the power-law fit for scaling exponents.",
-        ],
-        pitfalls=[
-            "If the amount is selected during model selection, final runs only contain the winning amount; use separate experiments per amount instead.",
-            "The test set must stay the same across amounts, otherwise the points are not comparable.",
-        ],
-    ),
-    templates=lambda: [
-        {
-            "name": "Test accuracy against the fraction of training data",
-            "data": {"experiments": scaling_sources()},
-            "options": {
-                "hyperparameter": "data_fraction",
-                "quantity": "result:test_main_score",
-                "group_by": ["hp:model"],
-                "fit": "power_law",
-                "xlabel": "fraction of training data",
-            },
-        }
-    ],
-)
-def data_scaling(frame: pd.DataFrame, p: ScalingParams, ctx: Context):
-    figure, ax = new_figure(ctx)
-    _hyperparameter_lines(ax, frame, p, ctx, multiplier=p.multiplier, fit=p.fit)
-    apply_axes(
-        ax,
-        p,
-        xlabel=readable("hp:" + p.hyperparameter),
-        ylabel=ctx.quantity_label(p.quantity),
-    )
-    amounts = sorted(
-        pd.to_numeric(frame.get("x", pd.Series(dtype=float)), errors="coerce")
-        .dropna()
-        .unique()
-        * p.multiplier
-    )
-    if p.xscale == "log" and 1 < len(amounts) <= 10:
-        from matplotlib.ticker import NullFormatter
-
-        ax.set_xticks(amounts, [f"{value:g}" for value in amounts])
-        ax.xaxis.set_minor_formatter(NullFormatter())
-    finish_legend(figure, [ax], p)
-    return figure
-
-
-# --------------------------------------------------------------------------- #
-# Plot: scatter of two values (with Pareto front)
-# --------------------------------------------------------------------------- #
-
-
-@dataclass
-class ScatterParams(MarkParams, AxesParams, SelectionParams):
-    mark: str = param(
-        "points",
-        "Draw points, a connected curve or bars.",
-        choices=["points", "line", "bar"],
-        stage="draw",
-        section="appearance",
-    )
-    uncertainty: str = param(
-        "bars",
-        "Display stored or configuration spread.",
-        choices=["bars", "band", "none"],
-        stage="draw",
-        section="appearance",
-    )
-    mean_overlay: bool = param(
-        False,
-        "Overlay the mean and sample SD of each colour group on individual observations.",
-        stage="draw",
-        section="appearance",
-        label="mean and sample SD",
-    )
-    x_quantity: str = param(
-        "derived:parameter_count",
-        "Value on the x axis.",
-        widget="quantity",
-        label="x quantity",
-        derive="quantities",
-        default_from="size_quantity",
-    )
-    y_quantity: str = param(
-        "result:test_main_score",
-        "Value on the y axis.",
-        widget="quantity",
-        label="y quantity",
-        derive="quantities",
-        default_from="endpoint_quantity",
-    )
-    at: str = _at_param()
-    color_by: list[str] = param(
-        ["source"],
-        "One colour per combination of these.",
-        widget="group_by",
-        label="colour by",
-        derive="groupings",
-    )
-    level: str = param(
-        "run",
-        "Plot every run or the mean of each configuration.",
-        choices=["run", "config"],
-        default_from="point_level",
-    )
-    pareto: str = param(
-        "none",
-        "Highlight the Pareto front (x direction, y direction).",
-        choices=["none", "min-max", "max-max", "min-min", "max-min"],
-        stage="draw",
-        section="appearance",
-    )
-    pareto_per_group: bool = param(
-        False,
-        "Compute one Pareto front per colour group.",
-        stage="draw",
-        section="appearance",
-        label="front per group",
-    )
-    error_bars: bool = param(
-        True,
-        "level=config: draw std error bars.",
-        stage="draw",
-        section="appearance",
-        label="error bars",
-    )
-
-
-def scatter_data(ctx: Context, p: ScatterParams) -> pd.DataFrame:
-    supplied = ctx.input_schema.get("kind") == "summary"
-    if supplied:
-        if p.level != "config":
-            raise ValueError(
-                "Configuration summaries cannot show individual training runs; choose one point per configuration."
-            )
-        from mlwiz.analysis.inputs import configuration_summaries
-
-        wide = configuration_summaries(
-            ctx.measurements,
-            [p.x_quantity, p.y_quantity],
-            scope=p.scope,
-            **_run_filter(p),
-        )
-    else:
-        frame = ctx.read(
-            extract.endpoint_values,
-            quantities=[p.x_quantity, p.y_quantity],
-            scope=p.scope,
-            at=p.at,
-            **_run_filter(p),
-        )
-        if frame.empty:
-            return frame
-        wide = _wide_values(frame, [p.x_quantity, p.y_quantity], ctx.observation_keys)
-    rename = {p.x_quantity: "x", p.y_quantity: "y"}
-    if p.x_quantity == p.y_quantity:
-        wide["y"] = wide[p.x_quantity]
-    wide = wide.rename(columns=rename)
-    for column in ("x", "y"):
-        if column not in wide:
-            wide[column] = np.nan
-    wide = _restrict(wide, ctx, p, _needed_hp_columns(p.color_by))
-    wide = wide.dropna(subset=["x", "y"])
-    if p.level == "config" and not supplied:
-        keys = (
-            ["source", "outer_fold", "config"]
-            + list(ctx.input_schema.get("coordinates", {}))
-            + list(ctx.input_schema.get("groups", {}))
-            + [
-                c
-                for c in aggregate.group_label_columns(p.color_by)
-                if c not in ("source", "outer_fold", "config", "run")
-            ]
-        )
-        keys = list(dict.fromkeys(keys))
-        grouped = wide.groupby(keys, dropna=False)
-        wide = grouped.agg(
-            x=("x", "mean"),
-            y=("y", "mean"),
-            x_std=("x", lambda s: s.std(ddof=0)),
-            y_std=("y", lambda s: s.std(ddof=0)),
-            n=("y", "size"),
-        ).reset_index()
-    return wide
-
-
-@register_plot(
-    "scatter",
-    params=ScatterParams,
-    data=scatter_data,
-    title="Scatter and Pareto front",
-    description="Two per-run (or per-configuration) values against each other, for example accuracy against parameters, with an optional Pareto front.",
-    category="Comparisons",
-    help=routine_help(
-        "Two values of each run (or each configuration's mean) against each other.",
-        requires=[
-            "Two quantities of the same runs, for example a score and a parameter-count metric."
-        ],
-        how_to=[
-            "Choose the x and y quantities; any history (read at one epoch), result, derived value or hp:* works.",
-            "Use level=config to show one point per configuration with error bars.",
-            "For trade-offs between more than two objectives, use the Pareto frontier plot instead.",
-        ],
-    ),
-    templates=lambda: [
-        {
-            "name": "Accuracy against model size",
-            "data": {"experiments": example_sources(3)},
-            "options": {
-                "x_quantity": "result:test_Parameters_score",
-                "y_quantity": "result:test_main_score",
-                "xscale": "log",
-            },
-        },
-        {
-            "name": "Accuracy against parameters across configurations",
-            "data": {"experiments": example_sources(2)},
-            "options": {
-                "scope": "model_selection",
-                "level": "config",
-                "x_quantity": "derived:parameter_count",
-                "y_quantity": "scores:validation_main_score",
-                "pareto": "min-max",
-            },
-        },
-    ],
-)
-def scatter(frame: pd.DataFrame, p: ScatterParams, ctx: Context):
-    figure, ax = new_figure(ctx)
-    colors = aggregate.group_label_columns(p.color_by)
-    groups = (
-        _sorted_groups(frame, colors, _source_order(ctx)) if not frame.empty else []
-    )
-    styles = series_styles(len(groups), ctx.style, lines=False)
-    for key, style in zip(groups, styles):
-        subset = _select(frame, colors, key) if colors else frame
-        label = _label(dict(zip(colors, key)), colors)
-        from mlwiz.analysis.marks import draw_points
-
-        if not draw_points(
-            ax, subset, p, style, label, error_bars=p.level == "config" and p.error_bars
-        ):
-            continue
-        if p.mean_overlay and not subset.empty:
-            if ctx.input_schema.get("kind") == "summary":
-                raise ValueError(
-                    "A mean overlay needs individual observations, not means of summaries."
-                )
-            sx = aggregate.summarize(
-                subset.rename(columns={"x": "value"}), [], spread="sample_std"
-            ).iloc[0]
-            sy = aggregate.summarize(
-                subset.rename(columns={"y": "value"}), [], spread="sample_std"
-            ).iloc[0]
-            xmean, ymean = sx["mean"], sy["mean"]
-            if p.value_floor is not None:
-                ymean = max(ymean, p.value_floor)
-            ax.errorbar(
-                [ymean if p.horizontal else xmean],
-                [xmean if p.horizontal else ymean],
-                xerr=[sy["spread"] if p.horizontal else sx["spread"]],
-                yerr=[sx["spread"] if p.horizontal else sy["spread"]],
-                color=style["color"],
-                fmt="o",
-                markersize=5,
-                capsize=2,
-                label="_mean",
-            )
-        if p.pareto != "none" and p.pareto_per_group:
-            _draw_front(ax, subset, p.pareto, style["color"])
-    if p.pareto != "none" and not p.pareto_per_group and not frame.empty:
-        _draw_front(ax, frame, p.pareto, "black", label="Pareto front")
-    xlabel, ylabel = ctx.quantity_label(p.x_quantity), ctx.quantity_label(p.y_quantity)
-    if p.horizontal:
-        xlabel, ylabel = ylabel, xlabel
-    apply_axes(ax, p, xlabel=xlabel, ylabel=ylabel)
-    finish_legend(figure, [ax], p)
-    return figure
-
-
-def _draw_front(
-    ax, frame: pd.DataFrame, directions: str, color: str, label: str = "_front"
-) -> None:
-    x_direction, y_direction = directions.split("-")
-    ranks = aggregate.pareto_rank(frame, {"x": x_direction, "y": y_direction})
-    front = frame[ranks == 1].sort_values("x")
-    if not front.empty:
-        ax.step(
-            front["x"],
-            front["y"],
-            where="post" if (x_direction == "min") == (y_direction == "max") else "pre",
-            color=color,
-            linewidth=1.0,
-            linestyle="--",
-            label=label,
-            zorder=2,
-        )
-
-
-# --------------------------------------------------------------------------- #
-# Plot and table: Pareto frontier over user-chosen objectives
+# Plot: two values against each other, with an optional Pareto frontier
 # --------------------------------------------------------------------------- #
 
 
@@ -1313,7 +897,7 @@ def parse_objectives(objectives: list[str]) -> dict[str, str]:
             )
         parsed[quantity] = direction
     if len(parsed) < 2:
-        raise ValueError("Choose at least two objectives for a Pareto frontier.")
+        raise ValueError("A Pareto frontier needs at least two objectives.")
     return parsed
 
 
@@ -1337,58 +921,57 @@ def _wide_values(frame: pd.DataFrame, quantities: list[str], keys=None) -> pd.Da
 
 
 @dataclass
-class ParetoSelection(SelectionParams):
-    scope: str = param(
-        "model_selection",
-        "Final runs of risk assessment or model-selection runs.",
-        choices=SCOPE_CHOICES,
-        label="runs",
+class PointSelection(SelectionParams):
+    """Which points to show: runs or configuration means, and the frontier objectives."""
+
+    at: str = _at_param()
+    level: str = param(
+        "run",
+        "One point per run, or per configuration (the mean of its runs).",
+        choices=["run", "config"],
+        default_from="point_level",
     )
     objectives: list[str] = param(
         [],
-        "Objectives as max:<quantity> or min:<quantity>; a point is on the frontier when no other point is at least as good in every objective and better in one.",
+        "Pareto objectives as max:<quantity> or min:<quantity> (empty: no frontier). "
+        "A point is on the frontier when no other point is at least as good in every objective and better in one.",
         widget="objectives",
         derive="quantities",
-        default_from="objectives",
-    )
-    at: str = _at_param()
-    level: str = param(
-        "config",
-        "One point per configuration (mean over its runs) or per run.",
-        choices=["config", "run"],
     )
     front_by: list[str] = param(
         [],
-        "Compute one frontier per combination of these (empty: one frontier over all points).",
+        "One frontier per combination of these (empty: one frontier over all points).",
         widget="group_by",
         label="one frontier per",
         derive="groupings",
     )
 
 
-def _pareto_frame(
-    ctx: Context, p: ParetoSelection, extra: list[str], hp_columns: list[str]
+def _points(
+    ctx: Context, p: PointSelection, quantities: list[str], hp_columns: list[str]
 ) -> pd.DataFrame:
-    objectives = parse_objectives(p.objectives)
-    available = (
-        {extract.quantity_split(q) for q in ctx.input_schema["quantities"]}
-        if ctx.input_schema
-        else {
-            extract.quantity_split(q)
-            for source in ctx.require_sources()
-            for q in extract.list_quantities(source, p.scope)
-        }
-    )
-    for quantity in objectives:
-        extract.check_selection(
-            extract.quantity_split(quantity), available, quantity, "A Pareto objective"
+    """One row per run (or configuration) with a column per quantity and, given objectives, ``pareto_rank``."""
+    objectives = parse_objectives(p.objectives) if p.objectives else {}
+    if objectives:
+        available = (
+            {extract.quantity_split(q) for q in ctx.input_schema["quantities"]}
+            if ctx.input_schema
+            else {
+                extract.quantity_split(q)
+                for source in ctx.require_sources()
+                for q in extract.list_quantities(source, p.scope)
+            }
         )
-    quantities = list(dict.fromkeys(list(objectives) + [q for q in extra if q]))
+        for quantity in objectives:
+            extract.check_selection(
+                extract.quantity_split(quantity), available, quantity, "A Pareto objective"
+            )
+    quantities = list(dict.fromkeys(list(objectives) + [q for q in quantities if q]))
     supplied = ctx.input_schema.get("kind") == "summary"
     if supplied:
         if p.level != "config":
             raise ValueError(
-                "Configuration summaries cannot show individual training runs."
+                "Imported configuration summaries have no single runs; choose one point per configuration."
             )
         from mlwiz.analysis.inputs import configuration_summaries
 
@@ -1407,49 +990,67 @@ def _pareto_frame(
     columns = list(dict.fromkeys(hp_columns + _needed_hp_columns(p.front_by)))
     wide = _attach_hyperparameters(wide, ctx, p.scope, columns)
     wide = _restrict(wide, ctx, p, [])
-    wide = wide.dropna(subset=list(objectives))
+    wide = wide.dropna(subset=quantities)
     if p.level == "config" and not wide.empty and not supplied:
-        keys = ["source", "outer_fold", "config"] + [
-            c
-            for c in wide.columns
-            if c.startswith(extract.HP_PREFIX) or c == "is_winner"
-        ]
+        keys = list(
+            dict.fromkeys(
+                ["source", "outer_fold", "config"]
+                + list(ctx.input_schema.get("coordinates", {}))
+                + list(ctx.input_schema.get("groups", {}))
+                + [c for c in wide.columns if c.startswith(extract.HP_PREFIX) or c == "is_winner"]
+            )
+        )
         grouped = wide.groupby(keys, dropna=False)
         means = grouped[quantities].mean()
         stds = grouped[quantities].std(ddof=0).add_suffix(" std")
         wide = means.join(stds).join(grouped.size().rename("n")).reset_index()
-    front_columns = aggregate.group_label_columns(p.front_by)
-    wide["pareto_rank"] = np.nan
-    if not wide.empty:
-        groups = (
-            [((), wide)]
-            if not front_columns
-            else wide.groupby(front_columns, dropna=False)
-        )
-        for _, subset in groups:
-            wide.loc[subset.index, "pareto_rank"] = aggregate.pareto_rank(
-                subset, objectives
+    if objectives:
+        front_columns = aggregate.group_label_columns(p.front_by)
+        wide["pareto_rank"] = np.nan
+        if not wide.empty:
+            groups = (
+                [((), wide)]
+                if not front_columns
+                else wide.groupby(front_columns, dropna=False)
             )
+            for _, subset in groups:
+                wide.loc[subset.index, "pareto_rank"] = aggregate.pareto_rank(
+                    subset, objectives
+                )
     return wide
 
 
 @dataclass
-class ParetoParams(AxesParams, ParetoSelection):
+class ScatterParams(MarkParams, AxesParams, PointSelection):
+    mark: str = param(
+        "points",
+        "Draw points, a connected curve or bars.",
+        choices=["points", "line", "bar"],
+        stage="draw",
+        section="appearance",
+    )
+    uncertainty: str = param(
+        "bars",
+        "How the spread of configuration means is drawn.",
+        choices=["bars", "band", "none"],
+        stage="draw",
+        section="appearance",
+    )
     x_quantity: str = param(
-        "",
+        "derived:parameter_count",
         "Value on the x axis (empty: the first objective).",
         widget="quantity",
         label="x quantity",
         derive="quantities",
-        section="axes",
+        default_from="size_quantity",
     )
     y_quantity: str = param(
-        "",
+        "scores:validation_main_score",
         "Value on the y axis (empty: the second objective).",
         widget="quantity",
         label="y quantity",
         derive="quantities",
-        section="axes",
+        default_from="endpoint_quantity",
     )
     color_by: list[str] = param(
         ["source"],
@@ -1458,94 +1059,95 @@ class ParetoParams(AxesParams, ParetoSelection):
         label="colour by",
         derive="groupings",
     )
-    panel_by: str = param(
-        "none",
-        "One panel per value of this (none: single panel).",
-        widget="group_by_single",
-        label="panels by",
-        derive="groupings",
+    error_bars: bool = param(
+        True,
+        "With one point per configuration, draw the spread of its runs.",
+        stage="draw",
+        section="appearance",
+        label="error bars",
+    )
+    mean_overlay: bool = param(
+        False,
+        "Overlay the mean and sample SD of each colour.",
+        stage="draw",
+        section="appearance",
+        label="mean and SD",
     )
     relative: bool = param(
         False,
-        "Show both axes as % of the selected configuration of each panel (needs model-selection runs).",
+        "Show both axes as % of the configuration MLWiz selected (model-selection runs).",
         stage="draw",
         section="axes",
         label="% of selected",
     )
     mark_selected: bool = param(
         True,
-        "Mark the configuration MLWiz selected with a star.",
+        "Mark the configuration MLWiz selected with a star (model-selection runs).",
         stage="draw",
         section="appearance",
         label="mark selected",
     )
     show_dominated: bool = param(
         True,
-        "Also draw the points that are not on the frontier, faded.",
+        "With objectives, also draw the points off the frontier, faded.",
         stage="draw",
         section="appearance",
         label="show dominated",
     )
-    connect: bool = param(
-        True,
-        "Join frontier points using the chosen connector (only when the axes are the two objectives).",
-        stage="draw",
-        section="appearance",
-    )
     connector: str = param(
         "step",
-        "How frontier points are connected; lines are visual guides between measured points.",
-        choices=["step", "line"],
+        "How frontier points are joined when the axes are the two objectives.",
+        choices=["step", "line", "none"],
         stage="draw",
         section="appearance",
-        label="frontier connector",
+        label="frontier line",
     )
     frontier_color: str = param(
         "auto",
-        "Frontier colour (auto follows the plot palette).",
+        "Colour of the frontier line and points (auto: black line, series colours).",
         stage="draw",
         section="appearance",
         label="frontier colour",
     )
     dominated_color: str = param(
         "auto",
-        "Dominated point colour (auto follows each series).",
+        "Colour of points off the frontier (auto: their series colour).",
         stage="draw",
         section="appearance",
         label="dominated colour",
     )
     annotate: bool = param(
         False,
-        "Label frontier points with their configuration id.",
+        "Label frontier points with their configuration number.",
         stage="draw",
         section="appearance",
     )
-    error_bars: bool = param(
-        False,
-        "level=config: draw std error bars on frontier points.",
-        stage="draw",
-        section="appearance",
-        label="error bars",
-    )
-    columns: int = param(
-        3, "Maximum panels per row.", stage="draw", section="appearance"
-    )
 
 
-def _pareto_axes(p: ParetoParams) -> tuple[str, str]:
-    names = list(parse_objectives(p.objectives))
-    return p.x_quantity or names[0], p.y_quantity or names[1]
+def _scatter_axes(p: ScatterParams) -> tuple[str, str]:
+    names = list(parse_objectives(p.objectives)) if p.objectives else []
+    x = p.x_quantity or (names[0] if names else "")
+    y = p.y_quantity or (names[1] if len(names) > 1 else "")
+    if not x or not y:
+        raise ValueError("Choose the x and y quantities.")
+    return x, y
 
 
-def pareto_data(ctx: Context, p: ParetoParams) -> pd.DataFrame:
-    x, y = _pareto_axes(p)
-    return _pareto_frame(ctx, p, [x, y], _needed_hp_columns(p.color_by, p.panel_by))
+def scatter_data(ctx: Context, p: ScatterParams) -> pd.DataFrame:
+    x, y = _scatter_axes(p)
+    wide = _points(ctx, p, [x, y], _needed_hp_columns(p.color_by))
+    if wide.empty:
+        return wide
+    wide = wide.assign(x=wide[x], y=wide[y])
+    if f"{x} std" in wide:
+        wide = wide.assign(x_std=wide[f"{x} std"], y_std=wide[f"{y} std"])
+    return wide
 
 
 def _relative_to_selected(
     frame: pd.DataFrame, columns: list[str], ctx: Context
 ) -> pd.DataFrame:
-    """Express ``columns`` as % of the selected configuration, per source and outer fold."""
+    """Express ``columns`` as % of the selected configuration, per experiment and outer fold."""
     if "is_winner" not in frame:
         ctx.warn("'% of selected' needs model-selection runs.")
         return frame
@@ -1560,7 +1162,7 @@ def _relative_to_selected(
             continue
         if "config" in winner and winner["config"].nunique(dropna=False) != 1:
             raise ValueError(
-                "Relative axes need exactly one selected configuration per experiment and outer fold; filter the input cohorts."
+                "Relative axes need exactly one selected configuration per experiment and outer fold."
             )
         for column in columns:
             reference = winner[column].mean()
@@ -1570,174 +1172,146 @@ def _relative_to_selected(
 
 
 @register_plot(
-    "pareto_frontier",
-    params=ParetoParams,
-    data=pareto_data,
-    title="Pareto frontier",
-    description="Configurations (or runs) that no other one beats in every chosen objective, for example accuracy against parameters or training time.",
-    category="Model selection",
-    requires={"model_selection": True},
-    layout=[("data", "Objectives"), "runs", ("axes", "Axes"), "appearance"],
+    "scatter",
+    params=ScatterParams,
+    data=scatter_data,
+    title="Scatter and Pareto frontier",
+    description="Two values of each run or configuration against each other, for example accuracy against parameters, with an optional Pareto frontier.",
+    category="Trade-offs",
+    layout=[("data", "Points"), "runs", "axes", "appearance"],
     help=routine_help(
-        "Trade-offs between two or more objectives: the frontier holds the points that no other point beats in every objective.",
-        requires=[
-            "The objective quantities for every run, e.g. a validation score and a metric that logs the model's parameter count."
-        ],
+        "Two values of each run (or each configuration's mean) against each other, optionally with the points no other point beats.",
+        requires=["Two quantities of the same runs, for example a score and a logged parameter count."],
         how_to=[
-            "Add objectives and choose for each whether higher (max) or lower (min) is better; any quantity works, including hp:* hyperparameters.",
-            "Model-selection runs show the whole search; level=config averages the runs of each configuration first.",
-            "The axes default to the first two objectives; pick other quantities to project a frontier of more objectives.",
-            "Use 'one frontier per' outer_fold to reproduce the per-fold selection MLWiz performs.",
-            "'panels by' source draws one panel per experiment; '% of selected' rescales both axes by the configuration MLWiz selected (star), so panels with different scales become comparable.",
-            "The Pareto front table lists the frontier configurations with their hyperparameters.",
+            "Choose the x and y quantities; histories are read at the epoch under read histories at.",
+            "Add objectives (max: or min: a quantity) to draw the Pareto frontier; empty x or y use the first two objectives.",
+            "Model-selection runs with one point per configuration show the whole search; the star marks the selected configuration.",
+            "Use one frontier per outer_fold to reproduce the selection MLWiz performs in each fold.",
         ],
         pitfalls=[
-            "Validation objectives describe the selection; test objectives on model-selection runs are not available in MLWiz.",
-            "With more than two objectives, frontier points can look dominated in a two-dimensional projection.",
+            "With more than two objectives, frontier points can look dominated in two dimensions.",
+            "Test scores of model-selection runs do not exist in MLWiz; use validation objectives there.",
         ],
     ),
     templates=lambda: [
         {
-            "name": "Validation accuracy against parameters",
-            "data": {"experiments": example_sources(2)},
+            "name": "Test accuracy against parameters",
+            "data": {"experiments": example_sources(3)},
             "options": {
-                "objectives": [
-                    "min:result:validation_Parameters_score",
-                    "max:result:validation_main_score",
-                ],
-                "color_by": ["source"],
-                "front_by": ["source"],
+                "x_quantity": "scores:test_Parameters",
+                "y_quantity": "scores:test_main_score",
                 "xscale": "log",
             },
         },
         {
-            "name": "Frontier per experiment, relative to the selected configuration",
+            "name": "Accuracy and size: frontier of the search",
             "data": {"experiments": example_sources(2)},
             "options": {
+                "scope": "model_selection",
+                "level": "config",
+                "x_quantity": "",
+                "y_quantity": "",
                 "objectives": [
-                    "min:result:validation_Parameters_score",
-                    "max:result:validation_main_score",
+                    "min:scores:validation_Parameters",
+                    "max:scores:validation_main_score",
                 ],
-                "color_by": ["source"],
                 "front_by": ["source"],
-                "panel_by": "source",
-                "relative": True,
-                "columns": 2,
-                "legend": "below",
-                "xlabel": "Parameters (% of selected)",
-                "ylabel": "Score (% of selected)",
+                "xscale": "log",
             },
-            "style": {"width": "full"},
         },
     ],
 )
-def pareto_frontier(frame: pd.DataFrame, p: ParetoParams, ctx: Context):
-    objectives = parse_objectives(p.objectives)
-    x, y = _pareto_axes(p)
-    panel_column = (
-        None
-        if p.panel_by in ("", "none")
-        else aggregate.group_label_columns([p.panel_by])[0]
-    )
-    panels = _panels(frame, panel_column, ctx)
-    figure, axes = _grid(ctx, len(panels), p.columns)
+def scatter(frame: pd.DataFrame, p: ScatterParams, ctx: Context):
+    from mlwiz.analysis.marks import draw_points
+
+    figure, ax = new_figure(ctx)
+    x, y = _scatter_axes(p)
+    objectives = parse_objectives(p.objectives) if p.objectives else {}
+    data = frame
+    if p.relative and not data.empty:
+        data = _relative_to_selected(data, ["x", "y"], ctx)
     colors = aggregate.group_label_columns(p.color_by)
-    groups = (
-        _sorted_groups(frame, colors, _source_order(ctx)) if not frame.empty else []
-    )
-    styles = dict(zip(groups, series_styles(len(groups), ctx.style, lines=False)))
-    front_columns = aggregate.group_label_columns(p.front_by)
-    for ax, panel in zip(axes, panels):
-        data = frame if panel is None else frame[frame[panel_column] == panel]
-        if p.relative and not data.empty:
-            data = _relative_to_selected(data, [x, y], ctx)
-        for key in groups:
-            subset = _select(data, colors, key) if colors else data
-            if subset.empty:
-                continue
-            style = styles[key]
-            front = subset[subset["pareto_rank"] == 1]
+    groups = _sorted_groups(data, colors, _source_order(ctx)) if not data.empty else []
+    styles = series_styles(len(groups), ctx.style, lines=False)
+    shown = _varying(data, colors)
+    error_bars = p.level == "config" and p.error_bars and not p.relative
+    for key, style in zip(groups, styles):
+        subset = _select(data, colors, key) if colors else data
+        label = _label(dict(zip(colors, key)), shown)
+        points = subset
+        if objectives:
+            points = subset[subset["pareto_rank"] == 1]
             others = subset[subset["pareto_rank"] != 1]
             if p.show_dominated and not others.empty:
                 ax.scatter(
-                    others[x],
-                    others[y],
+                    others["y"] if p.horizontal else others["x"],
+                    others["x"] if p.horizontal else others["y"],
                     s=10,
-                    color=style["color"]
-                    if p.dominated_color == "auto"
-                    else p.dominated_color,
+                    color=style["color"] if p.dominated_color == "auto" else p.dominated_color,
                     marker=style["marker"],
                     alpha=0.3,
                     linewidth=0,
                     label="_dominated",
                 )
-            if p.error_bars and f"{x} std" in front and not p.relative:
-                ax.errorbar(
-                    front[x],
-                    front[y],
-                    xerr=front[f"{x} std"],
-                    yerr=front[f"{y} std"],
-                    fmt="none",
-                    ecolor=style["color"],
-                    alpha=0.6,
-                    linewidth=0.6,
-                )
-            ax.scatter(
-                front[x],
-                front[y],
-                s=20,
-                color=style["color"]
-                if p.frontier_color == "auto"
-                else p.frontier_color,
-                marker=style["marker"],
-                edgecolor="black",
-                linewidth=0.4,
-                zorder=3,
-                label=_label(dict(zip(colors, key)), colors),
-            )
-            if p.annotate and "config" in front:
-                for _, row in front.iterrows():
-                    if pd.notna(row["config"]):
-                        ax.annotate(
-                            f"c{int(row['config'])}",
-                            (row[x], row[y]),
-                            textcoords="offset points",
-                            xytext=(3, 3),
-                            fontsize="x-small",
-                        )
-        if p.connect and set(objectives) == {x, y} and not data.empty:
-            fronts = (
-                [((), data)]
-                if not front_columns
-                else data.groupby(front_columns, dropna=False)
-            )
-            for _, subset in fronts:
-                front = subset[subset["pareto_rank"] == 1].sort_values(x)
-                if len(front) > 1:
-                    where = (
-                        "post"
-                        if (objectives[x] == "min") == (objectives[y] == "max")
-                        else "pre"
+            if p.frontier_color != "auto":
+                style = {**style, "color": p.frontier_color}
+        if not draw_points(ax, points, p, style, label, error_bars=error_bars):
+            continue
+        if p.annotate and objectives and "config" in points:
+            for _, row in points.iterrows():
+                if pd.notna(row["config"]):
+                    ax.annotate(
+                        f"c{int(row['config'])}",
+                        (row["x"], row["y"]),
+                        textcoords="offset points",
+                        xytext=(3, 3),
+                        fontsize="x-small",
                     )
-                    line = ax.step if p.connector == "step" else ax.plot
-                    kwargs = {"where": where} if p.connector == "step" else {}
-                    line(
-                        front[x],
-                        front[y],
-                        color="black"
-                        if p.frontier_color == "auto"
-                        else p.frontier_color,
-                        linewidth=0.8,
-                        linestyle="--" if p.connector == "step" else "-",
-                        zorder=2,
-                        label="Pareto frontier",
-                        **kwargs,
-                    )
-        if p.mark_selected and "is_winner" in data:
-            selected = data[data["is_winner"].fillna(False).astype(bool)]
+        if p.mean_overlay and not subset.empty:
+            if ctx.input_schema.get("kind") == "summary":
+                raise ValueError("A mean overlay needs single observations, not imported summaries.")
+            sx = aggregate.summarize(subset.rename(columns={"x": "value"}), [], spread="sample_std").iloc[0]
+            sy = aggregate.summarize(subset.rename(columns={"y": "value"}), [], spread="sample_std").iloc[0]
+            xmean, ymean = sx["mean"], sy["mean"]
+            if p.value_floor is not None:
+                ymean = max(ymean, p.value_floor)
+            ax.errorbar(
+                [ymean if p.horizontal else xmean],
+                [xmean if p.horizontal else ymean],
+                xerr=[sy["spread"] if p.horizontal else sx["spread"]],
+                yerr=[sx["spread"] if p.horizontal else sy["spread"]],
+                color=style["color"],
+                fmt="o",
+                markersize=5,
+                capsize=2,
+                label="_mean",
+            )
+    if objectives and p.connector != "none" and set(objectives) == {x, y} and not data.empty:
+        front_columns = aggregate.group_label_columns(p.front_by)
+        fronts = [((), data)] if not front_columns else data.groupby(front_columns, dropna=False)
+        for index, (_, subset) in enumerate(fronts):
+            front = subset[subset["pareto_rank"] == 1].sort_values("x")
+            if len(front) < 2:
+                continue
+            kwargs = {}
+            if p.connector == "step":
+                kwargs["where"] = "post" if (objectives[x] == "min") == (objectives[y] == "max") else "pre"
+            (ax.step if p.connector == "step" else ax.plot)(
+                front["y"] if p.horizontal else front["x"],
+                front["x"] if p.horizontal else front["y"],
+                color="black" if p.frontier_color == "auto" else p.frontier_color,
+                linewidth=0.8,
+                linestyle="--" if p.connector == "step" else "-",
+                zorder=2,
+                label="Pareto frontier" if index == 0 else "_frontier",
+                **kwargs,
+            )
+    if p.mark_selected and p.scope == extract.MODEL_SELECTION and "is_winner" in data:
+        selected = data[data["is_winner"].fillna(False).astype(bool)]
+        if not selected.empty:
             ax.scatter(
-                selected[x],
-                selected[y],
+                selected["y"] if p.horizontal else selected["x"],
+                selected["x"] if p.horizontal else selected["y"],
                 marker="*",
                 s=80,
                 color="#E69F00",
@@ -1746,17 +1320,43 @@ def pareto_frontier(frame: pd.DataFrame, p: ParetoParams, ctx: Context):
                 zorder=5,
                 label="Selected configuration",
             )
-        if p.relative:
-            ax.axvline(100, color="0.5", linewidth=0.7, linestyle=":", zorder=1)
-            ax.axhline(100, color="0.5", linewidth=0.7, linestyle=":", zorder=1)
-        suffix = " (% of selected)" if p.relative else ""
-        title = "" if panel is None else _group_text(panel_column, panel)
-        apply_axes(
-            ax, p, xlabel=readable(x) + suffix, ylabel=readable(y) + suffix, title=title
-        )
-    outer_labels(axes, min(p.columns, len(axes)) or 1)
-    finish_legend(figure, axes, p)
+    if p.relative:
+        ax.axvline(100, color="0.5", linewidth=0.7, linestyle=":", zorder=1)
+        ax.axhline(100, color="0.5", linewidth=0.7, linestyle=":", zorder=1)
+    suffix = " (% of selected)" if p.relative else ""
+    xlabel, ylabel = ctx.quantity_label(x) + suffix, ctx.quantity_label(y) + suffix
+    if p.horizontal:
+        xlabel, ylabel = ylabel, xlabel
+    apply_axes(ax, p, xlabel=xlabel, ylabel=ylabel)
+    finish_legend(figure, [ax], p)
     return figure
+
+
+# --------------------------------------------------------------------------- #
+# Table: Pareto front
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class ParetoSelection(PointSelection):
+    scope: str = param(
+        "model_selection",
+        "Final runs of risk assessment or model-selection runs.",
+        choices=SCOPE_CHOICES,
+        label="runs",
+    )
+    level: str = param(
+        "config",
+        "One point per configuration (the mean of its runs) or per run.",
+        choices=["config", "run"],
+    )
+    objectives: list[str] = param(
+        [],
+        "Objectives as max:<quantity> or min:<quantity>; a point is on the frontier when no other point is at least as good in every objective and better in one.",
+        widget="objectives",
+        derive="quantities",
+        default_from="objectives",
+    )
 
 
 @dataclass
@@ -1776,7 +1376,8 @@ class ParetoTableParams(ParetoSelection):
 def pareto_table_data(ctx: Context, p: ParetoTableParams) -> pd.DataFrame:
     runs = ctx.read(extract.runs_table, scope=p.scope)
     hp_columns = [c for c in runs.columns if c.startswith(extract.HP_PREFIX)]
-    return _pareto_frame(ctx, p, [], hp_columns)
+    parse_objectives(p.objectives)
+    return _points(ctx, p, [], hp_columns)
 
 
 @register_table(
@@ -1801,8 +1402,8 @@ def pareto_table_data(ctx: Context, p: ParetoTableParams) -> pd.DataFrame:
             "data": {"experiments": example_sources(2)[1:]},
             "options": {
                 "objectives": [
-                    "max:result:validation_main_score",
-                    "min:result:validation_Parameters_score",
+                    "max:scores:validation_main_score",
+                    "min:scores:validation_Parameters",
                 ],
                 "front_by": ["outer_fold"],
             },
@@ -1853,177 +1454,6 @@ def pareto_front(frame: pd.DataFrame, p: ParetoTableParams, ctx: Context):
         table,
         [(i, "source") for i, flag in enumerate(flags) if flag and not p.only_front],
     )
-
-
-# --------------------------------------------------------------------------- #
-# Plot: compare experiments (bars or lines over a numeric property)
-# --------------------------------------------------------------------------- #
-
-
-@dataclass
-class CompareParams(AxesParams):
-    quantity: str = param(
-        "result:test_main_score",
-        "Value to compare (final runs) or assessment:<split>_<metric>.",
-        widget="quantity",
-        derive="quantities",
-        default_from="endpoint_quantity",
-    )
-    at: str = _at_param()
-    x_values: dict = param(
-        {},
-        "Optional numeric x per source label (e.g. dataset size); empty draws bars.",
-        widget="sources_map",
-        label="x per source",
-    )
-    series: dict = param(
-        {},
-        "Optional series name per source label (one line per series).",
-        widget="sources_map",
-        label="series per source",
-    )
-    spread: str = param(
-        "std",
-        "Error bars across final runs.",
-        choices=SPREAD_CHOICES,
-        stage="draw",
-        section="appearance",
-    )
-    show_runs: bool = param(
-        True,
-        "Show each final run as a point.",
-        stage="draw",
-        section="appearance",
-        label="show runs",
-    )
-
-
-def _assessment_points(ctx: Context, quantity: str) -> pd.DataFrame:
-    name = quantity.split(":", 1)[1]
-    split, _, metric = name.partition("_")
-    frame = ctx.read(extract.assessment_results)
-    frame = frame[(frame["split"] == split) & (frame["metric"] == metric)]
-    return frame.rename(columns={"avg": "value"})[["source", "value", "std", "ci"]]
-
-
-def compare_data(ctx: Context, p: CompareParams) -> pd.DataFrame:
-    if p.quantity.startswith("assessment:"):
-        frame = _assessment_points(ctx, p.quantity)
-    else:
-        frame = ctx.read(
-            extract.endpoint_values,
-            quantities=[p.quantity],
-            scope=extract.FINAL_RUNS,
-            at=p.at,
-        )
-        frame = frame.dropna(subset=["value"])
-    frame = frame.copy()
-    frame["x"] = frame["source"].map(lambda s: p.x_values.get(s))
-    frame["series"] = frame["source"].map(
-        lambda s: p.series.get(s, "" if p.x_values else s)
-    )
-    return frame
-
-
-@register_plot(
-    "compare_experiments",
-    params=CompareParams,
-    data=compare_data,
-    title="Compare experiments",
-    description="One value across experiments: bars per experiment, or lines over a numeric property typed per experiment.",
-    category="Comparisons",
-    help=routine_help(
-        "One value per experiment side by side, from the final runs or from assessment_results.json.",
-        requires=[
-            "Final runs, or a finished risk assessment for assessment:* quantities."
-        ],
-        how_to=[
-            "Select the experiments to compare and set their legend labels.",
-            "assessment:* quantities use the mean and std MLWiz stored over outer folds.",
-            "Typing an x value per experiment draws lines instead of bars; when the property is a hyperparameter of the runs, use Data scaling or Metric against a hyperparameter instead.",
-        ],
-    ),
-    templates=lambda: [
-        {
-            "name": "Test accuracy per experiment",
-            "data": {"experiments": example_sources(3)},
-            "options": {"quantity": "assessment:test_main_score"},
-        }
-    ],
-)
-def compare_experiments(frame: pd.DataFrame, p: CompareParams, ctx: Context):
-    figure, ax = new_figure(ctx)
-    stored = "std" in frame and frame["std"].notna().any() and "run" not in frame
-    order = _source_order(ctx)
-    if not p.x_values:
-        labels = [label for label in order if label in set(frame["source"])]
-        styles = series_styles(len(labels), ctx.style, lines=False)
-        for position, (label, style) in enumerate(zip(labels, styles), start=1):
-            subset = frame[frame["source"] == label]
-            if stored:
-                mean, error = (
-                    float(subset["value"].iloc[0]),
-                    float(subset["std"].iloc[0]),
-                )
-            else:
-                summary = aggregate.summarize(subset, [], spread=p.spread).iloc[0]
-                mean, error = summary["mean"], summary["spread"]
-            ax.bar(
-                position,
-                mean,
-                yerr=error,
-                color=style["color"],
-                alpha=0.85,
-                capsize=3,
-                label=label,
-            )
-            if p.show_runs and not stored:
-                ax.scatter(
-                    np.full(len(subset), position)
-                    + np.linspace(-0.15, 0.15, len(subset)),
-                    subset["value"],
-                    s=8,
-                    color="black",
-                    zorder=3,
-                )
-        ax.set_xticks(range(1, len(labels) + 1), labels)
-        apply_axes(ax, p, ylabel=ctx.quantity_label(p.quantity))
-        return figure
-    data = frame.dropna(subset=["x"])
-    series_names = list(dict.fromkeys(data["series"]))
-    styles = series_styles(len(series_names), ctx.style)
-    for name, style in zip(series_names, styles):
-        subset = data[data["series"] == name]
-        if stored:
-            summary = subset.rename(
-                columns={"value": "mean", "std": "spread"}
-            ).sort_values("x")
-        else:
-            summary = aggregate.summarize(subset, ["x"], spread=p.spread).sort_values(
-                "x"
-            )
-        ax.errorbar(
-            summary["x"],
-            summary["mean"],
-            yerr=summary["spread"],
-            color=style["color"],
-            marker=style["marker"],
-            linestyle=style["linestyle"],
-            capsize=2,
-            label=name or None,
-        )
-        if p.show_runs and not stored:
-            ax.scatter(
-                subset["x"],
-                subset["value"],
-                s=6,
-                color=style["color"],
-                alpha=0.35,
-                linewidth=0,
-            )
-    apply_axes(ax, p, ylabel=ctx.quantity_label(p.quantity))
-    finish_legend(figure, [ax], p)
-    return figure
 
 
 # --------------------------------------------------------------------------- #
@@ -2096,7 +1526,7 @@ def heatmap_data(ctx: Context, p: HeatmapParams) -> pd.DataFrame:
     data=heatmap_data,
     title="Hyperparameter heatmap",
     description="Mean value for every combination of two hyperparameters.",
-    category="Model selection",
+    category="Hyperparameters",
     requires={"varying_hyperparameters": 2},
     help=routine_help(
         "The search grid at a glance: one cell per combination of two hyperparameters, coloured by the mean value.",
@@ -2211,8 +1641,8 @@ def _format(
 @dataclass
 class SummaryParams:
     quantities: list[str] = param(
-        ["result:test_main_score", "derived:parameter_count"],
-        "Columns: final-run values (any quantity id) or assessment:<split>_<metric>.",
+        ["scores:test_main_score"],
+        "One column per quantity: any value of the runs, or assessment:<split>_<metric> for the stored risk-assessment mean.",
         widget="quantities",
         derive="quantities",
         default_from="summary_quantities",
@@ -2264,6 +1694,14 @@ class SummaryParams:
         stage="draw",
         label="number format",
     )
+
+
+def _assessment_points(ctx: Context, quantity: str) -> pd.DataFrame:
+    name = quantity.split(":", 1)[1]
+    split, _, metric = name.partition("_")
+    frame = ctx.read(extract.assessment_results)
+    frame = frame[(frame["split"] == split) & (frame["metric"] == metric)]
+    return frame.rename(columns={"avg": "value"})[["source", "value", "std", "ci"]]
 
 
 def summary_data(ctx: Context, p: SummaryParams) -> pd.DataFrame:
@@ -2363,7 +1801,7 @@ def _pivot_summary(records: list[dict], means: dict, p: SummaryParams) -> pd.Dat
         ],
         how_to=[
             "Add the columns; assessment:* columns reuse the mean and std MLWiz stored over outer folds.",
-            'Bold the best row per column with \'highlight\', e.g. {"result:test_main_score": "max"}.',
+            'Bold the best row per column with \'highlight\', e.g. {"scores:test_main_score": "max"}.',
             "Name sources 'Row / Column' and set 'split labels at' to ' / ' for a model × dataset grid.",
         ],
         pitfalls=[
@@ -2372,23 +1810,24 @@ def _pivot_summary(records: list[dict], means: dict, p: SummaryParams) -> pd.Dat
     ),
     templates=lambda: [
         {
-            "name": "Test accuracy, size and time",
+            "name": "Test accuracy and size at the best epoch",
             "data": {"experiments": example_sources(3)},
             "options": {
                 "quantities": [
-                    "result:test_main_score",
-                    "derived:parameter_count",
-                    "derived:elapsed_seconds",
+                    "scores:test_main_score",
+                    "scores:test_Parameters",
+                    "width:total_width",
                 ],
                 "column_labels": {
-                    "result:test_main_score": "Test acc. (%)",
-                    "derived:parameter_count": "Parameters",
-                    "derived:elapsed_seconds": "Time (s)",
+                    "scores:test_main_score": "Test acc. (%)",
+                    "scores:test_Parameters": "Parameters",
+                    "width:total_width": "Total width",
                 },
                 "highlight": {
-                    "result:test_main_score": "max",
-                    "derived:parameter_count": "min",
+                    "scores:test_main_score": "max",
+                    "scores:test_Parameters": "min",
                 },
+                "number_format": "auto",
                 "decimals": 1,
             },
         }
@@ -2461,75 +1900,6 @@ def summary(frame: pd.DataFrame, p: SummaryParams, ctx: Context):
         bold = [(positions[column], columns[row]) for row, column in bold]
         table = transposed
     return mark_bold(table, bold)
-
-
-@dataclass
-class ModelSizeParams(SummaryParams):
-    quantities: list[str] = param(
-        ["derived:parameter_count"],
-        "Size columns: a metric that logs the parameter count (e.g. result:test_Parameters_score), derived:parameter_count, or any other quantity.",
-        widget="quantities",
-        derive="quantities",
-        default_from="size_quantities",
-    )
-    number_format: str = param(
-        "auto",
-        "Write large numbers as they are, or scaled with a k / M suffix (auto picks per cell).",
-        choices=NUMBER_FORMATS,
-        stage="draw",
-        label="number format",
-    )
-    decimals: int = param(1, "Decimals.", stage="draw")
-
-
-@register_table(
-    "model_size",
-    params=ModelSizeParams,
-    data=summary_data,
-    title="Model size",
-    description="Parameter counts (or any size metric) per experiment or hyperparameter, with k / M formatting.",
-    category="Model size",
-    requires={
-        "quantity_like": [
-            "*params*",
-            "*parameters*",
-            "*param_count*",
-            "*parameter_count*",
-        ]
-    },
-    help=routine_help(
-        "How large the trained models are: the mean and spread of a size metric per experiment or hyperparameter value.",
-        requires=[
-            "A metric that reports the parameter count, logged like any other score so it lands in the results and histories "
-            "(e.g. result:test_Parameters_score); models whose size changes during training should log the size they end with.",
-            "Without such a metric, derived:parameter_count counts the tensors stored in best_checkpoint.pth, including buffers you may not want to count.",
-        ],
-        how_to=[
-            "The size column defaults to the first quantity whose name contains 'param'.",
-            "Group rows by a hyperparameter (e.g. hp:hidden_units) to compare sizes inside one experiment.",
-            "Add accuracy columns next to the size to build a cost table.",
-        ],
-    ),
-    templates=lambda: [
-        {
-            "name": "Parameters of the selected models",
-            "data": {"experiments": example_sources(3)},
-            "options": {
-                "quantities": [
-                    "result:test_Parameters_score",
-                    "result:test_main_score",
-                ],
-                "column_labels": {
-                    "result:test_Parameters_score": "Parameters",
-                    "result:test_main_score": "Test acc. (%)",
-                },
-                "highlight": {"result:test_Parameters_score": "min"},
-            },
-        }
-    ],
-)
-def model_size(frame: pd.DataFrame, p: ModelSizeParams, ctx: Context):
-    return summary(frame, p, ctx)
 
 
 @dataclass
@@ -2764,8 +2134,6 @@ def records_data(ctx, params):
     "records", params=RecordsParams, data=records_data, title="Recorded table",
     description="Arrange recorded rows with shared columns, filters, sorting, pivots and formatting.",
     category="Tables",
-    templates=lambda:[{"name":"Recorded benchmark comparison","data":{"artifact":"demo.records"},
-        "presentation":{"caption":"Synthetic recorded measurements","formats":{"Accuracy":{"decimals":1,"highlight":"max"}}}}],
     help=routine_help("Present an imported table without recomputing its published values.",
         how_to=["Choose a records-table source, then configure its columns and layout."],
         pitfalls=["Pivot cells must be unique; no implicit averaging is performed."]),

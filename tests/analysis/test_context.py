@@ -1,4 +1,4 @@
-"""Experiment context, derived defaults, requirements and the general routines."""
+"""Experiment context, suggested defaults, requirements and the built-in plots."""
 
 from __future__ import annotations
 
@@ -30,8 +30,8 @@ def test_context_lists_quantities_hyperparameters_and_defaults(example_root):
     defaults = ctx["defaults"]
     assert defaults["selection_score"].endswith("validation_main_score")
     assert defaults["objectives"] == [
-        "min:result:validation_Parameters_score",
-        "max:result:validation_main_score",
+        "min:scores:validation_Parameters",
+        "max:scores:validation_main_score",
     ]
     assert defaults["series_grouping"]
 
@@ -42,23 +42,26 @@ def test_context_picks_the_data_amount_hyperparameter(example_root):
     ]
     ctx = context.experiment_context(sources)
     assert ctx["defaults"]["data_hyperparameter"].endswith("data_fraction")
-    assert not context.unmet(registry.get("data_scaling"), ctx)
+    assert not context.unmet(registry.get("sweep"), ctx)
 
 
 def test_requirements_explain_what_is_missing(example_root):
     registry.ensure_builtins()
     ctx = context.experiment_context(_sources(example_root, ["fixed_mlp"]))
     needs = context.requirements(ctx)
-    assert needs["trajectory"] == []
+    assert needs["curves"] == []
     empty = context.experiment_context([])
-    assert "Select an experiment." in context.unmet(registry.get("trajectory"), empty)
+    assert context.unmet(registry.get("curves"), empty) == [
+        "Select an experiment.",
+        "Needs per-epoch histories (metrics_data.torch).",
+    ]
     assert any(
         "model-selection" in reason
-        for reason in context.unmet(registry.get("pareto_frontier"), empty)
+        for reason in context.unmet(registry.get("configuration_ranking"), empty)
     )
     assert any(
-        "parameter" in reason.lower()
-        for reason in context.unmet(registry.get("model_size"), empty)
+        "hyperparameter" in reason
+        for reason in context.unmet(registry.get("heatmap"), empty)
     )
 
 
@@ -101,7 +104,7 @@ def test_selection_defaults_use_validation_then_training_never_test():
     defaults = context._defaults(with_validation)
     assert defaults["objectives"] == [
         "min:derived:parameter_count",
-        "max:result:validation_main_score",
+        "max:scores:validation_main_score",
     ]
     assert defaults["selection_score"] == "scores:validation_main_score"
     assert defaults["config_metric"] == "avg_validation_score"
@@ -119,7 +122,7 @@ def test_selection_defaults_use_validation_then_training_never_test():
     defaults = context._defaults(training_only)
     assert defaults["objectives"] == [
         "min:result:training_Parameters_score",
-        "max:result:training_main_score",
+        "max:scores:training_main_score",
     ]
     assert defaults["selection_score"] == "scores:training_main_score"
     assert defaults["config_metric"] == "avg_training_score"
@@ -147,14 +150,14 @@ def test_best_choices_refuse_test_and_training_when_validation_exists(example_ro
 
     registry.ensure_builtins()
     ctx = render.Context(sources=[source])
-    pareto = registry.get("pareto_frontier")
+    scatter = registry.get("scatter")
     for objective in ("max:result:test_main_score", "max:result:training_main_score"):
-        params = pareto.params(
+        params = scatter.params(
             objectives=["min:result:validation_Parameters_score", objective],
             scope=extract.FINAL_RUNS,
         )
         with pytest.raises(ValueError):
-            pareto.data(ctx, params)
+            scatter.data(ctx, params)
     ranking = registry.get("configuration_ranking")
     with pytest.raises(ValueError, match="validation data"):
         ranking.data(ctx, ranking.params(metric="avg_training_score"))
@@ -210,26 +213,29 @@ def test_hyperparameter_quantities_are_endpoint_values(example_root):
     assert len(values) and values["value"].notna().all()
 
 
-def test_pareto_frontier_ranks_and_marks_the_selection(example_root):
-    spec = registry.get("pareto_frontier").template_documents()[1]
-    result = render.render_plot(spec, root=example_root)
+def test_scatter_frontier_ranks_and_marks_the_selection(example_root):
+    frontier = next(
+        document for document in registry.get("scatter").template_documents()
+        if document["panels"][0].get("options", {}).get("objectives")
+    )
+    result = render.render(frontier, root=example_root)
     frame = result.data
     assert {"pareto_rank", "is_winner"} <= set(frame.columns)
     assert (frame["pareto_rank"] == 1).any() and frame["is_winner"].any()
-    assert len(result.figure.axes) >= 2
     table = render.render_table(
         registry.get("pareto_front").template_documents()[0], root=example_root
     ).table
     assert not table.empty
 
 
-def test_data_scaling_fits_a_power_law(example_root):
-    spec = registry.get("data_scaling").template_documents()[0]
-    spec = {**spec, "options": {**spec.get("options", {}), "fit": "power_law"}}
-    result = render.render_plot(spec, root=example_root)
+def test_sweep_over_data_fraction_fits_a_power_law(example_root):
+    document = next(
+        document for document in registry.get("sweep").template_documents()
+        if document["panels"][0].get("options", {}).get("fit") == "power_law"
+    )
+    result = render.render(document, root=example_root)
     assert result.data["source"].nunique() == len(scaling_sources())
-    ax = result.figure.axes[0]
-    assert ax.get_xscale() == "log"
+    assert result.figure.axes[0].get_xscale() == "log"
 
 
 def test_registry_metadata_and_tiers():
@@ -253,7 +259,7 @@ def test_registry_metadata_and_tiers():
         registry.param(1, "bad", derive="nonsense")
 
 
-def test_routine_reference_docs_are_current():
+def test_reference_docs_are_current():
     registry.ensure_builtins()
     builtins = [r for r in registry.routines() if r.origin.startswith("mlwiz.")]
     expected = registry.reference_rst(builtins)

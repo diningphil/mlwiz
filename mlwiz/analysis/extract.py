@@ -32,7 +32,6 @@ Files that project code writes into run folders are read with
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,33 +99,6 @@ class RunRef:
             self.inner_fold,
             self.run,
         )
-
-
-RESULT_FILES = (
-    "experiment_manifest.json",
-    "assessment_results.json",
-    "OUTER_FOLD_*/outer_results.json",
-    "OUTER_FOLD_*/MODEL_SELECTION/winner_config.json",
-    "OUTER_FOLD_*/MODEL_SELECTION/config_*/config_results.json",
-    "OUTER_FOLD_*/MODEL_SELECTION/config_*/INNER_FOLD_*/run_*/run_*_results.dill",
-    "OUTER_FOLD_*/final_run*/run_*_results.dill",
-)
-
-
-def results_fingerprint(experiments: Iterable[Path]) -> str:
-    """Hash of the files MLWiz writes when runs finish, to detect new or rerun results."""
-    digest = hashlib.sha256()
-    for experiment in sorted({str(Path(path)) for path in experiments}):
-        base = Path(experiment) / MODEL_ASSESSMENT
-        digest.update(experiment.encode())
-        for pattern in RESULT_FILES:
-            for path in sorted(base.glob(pattern)):
-                try:
-                    stat = path.stat()
-                except OSError:
-                    continue
-                digest.update(f"{path.relative_to(base)}:{stat.st_mtime_ns}:{stat.st_size}".encode())
-    return digest.hexdigest()
 
 
 def find_experiments(root: Path) -> list[Path]:
@@ -387,6 +359,7 @@ def check_selection(split: Optional[str], available: Iterable[Optional[str]], wh
 
 def _run_series(ref: RunRef) -> list[dict[str, Any]]:
     metrics_file = ref.path / artifacts.METRICS_FILENAME
+    artifacts.track(metrics_file)
     if not metrics_file.is_file():
         return []
     try:

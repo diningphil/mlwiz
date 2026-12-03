@@ -2275,6 +2275,7 @@ class DashboardServer(ThreadingHTTPServer):
 _ANALYSIS_POST_ROUTES = {
     "/api/analysis/render": "render",
     "/api/analysis/input-context": "input_context",
+    "/api/analysis/split": "split",
     "/api/analysis/jobs/start": "start_render_job",
     "/api/analysis/jobs/cancel": "cancel_render_job",
     "/api/analysis/items": "save_item",

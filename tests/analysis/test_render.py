@@ -1,4 +1,4 @@
-"""Rendering tests for the built-in routines."""
+"""Rendering tests for the built-in plots and tables."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _examples():
 def test_every_example_renders(routine, example_root):
     document=routine.example()
     workspace=None
-    if document.get("data",{}).get("artifact"):
+    if any(item.get("data",{}).get("artifact") for item in document.get("panels",[document])):
         from mlwiz.analysis import input_examples
         from mlwiz.analysis.workspace import Workspace
         workspace=Workspace(example_root,example_root.parent/"input-examples")
@@ -36,7 +36,7 @@ def test_every_example_renders(routine, example_root):
 
 def test_axis_limits_are_applied(example_root):
     payload = {
-        "plot": "trajectory",
+        "plot": "curves",
         "data": {"experiments": ["fixed_mlp"]},
         "options": {
             "quantities": ["scores:validation_main_score"],
@@ -53,7 +53,7 @@ def test_axis_limits_are_applied(example_root):
 
 def test_hyperparameter_filter_and_config_selection(example_root):
     base = {
-        "plot": "endpoint_distribution",
+        "plot": "distribution",
         "data": {"experiments": ["fixed_mlp"]},
         "options": {
             "scope": "model_selection",
@@ -103,13 +103,13 @@ def test_latex_table_escapes_and_bolds():
 
 
 def test_exported_script_re_renders(example_root, tmp_path, monkeypatch):
-    payload = {"plot": "scatter", "data": {"experiments": ["fixed_mlp"]}}
+    payload = {"panels": [{"plot": "scatter", "data": {"experiments": ["fixed_mlp"]}}]}
     from mlwiz.analysis import documents
 
     script = documents.python_script(payload, root=example_root)
     monkeypatch.chdir(tmp_path)
     exec(compile(script, "exported.py", "exec"), {"__name__": "__main__"})
-    assert (tmp_path / "scatter.pdf").stat().st_size > 0
+    assert (tmp_path / "figure.pdf").stat().st_size > 0
 
 
 def test_documented_plugin_registers_and_renders(example_root):

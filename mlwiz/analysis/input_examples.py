@@ -128,64 +128,75 @@ def build(root: Path, workspace) -> None:
 
 
 def templates() -> list[dict]:
+    """Documents that read the synthetic imported data written by :func:`build`.
+
+    They are test fixtures and documentation examples; the dashboard's built-in
+    examples read logged histories only.
+    """
     sweep = {"artifact": "demo.compression", "coordinate": "fraction"}
+
+    def figure(panel):
+        return {"columns": 1, "panels": [panel]}
+
     return [
         {
             "id": "inputs:sweep",
-            "routine": "trajectory",
-            "name": "Stored input · pruning sweep",
-            "description": "Synthetic raw observations: pruning seeds are averaged inside each trained run before sample SD is computed.",
-            "document": {
-                "plot": "trajectory",
-                "data": {"experiments": [], **sweep},
-                "options": {
-                    "quantities": ["result:test_accuracy"],
-                    "group_by": ["source", "method"],
-                    "unit": "step",
-                    "spread": "sample_std",
-                    "xlabel": "Retained width fraction",
-                },
-            },
+            "name": "Imported data · pruning sweep",
+            "description": "Raw observations: pruning seeds are averaged inside each trained run before the sample SD is computed.",
+            "document": figure(
+                {
+                    "plot": "curves",
+                    "data": {"experiments": [], **sweep},
+                    "options": {
+                        "quantities": ["result:test_accuracy"],
+                        "group_by": ["source", "method"],
+                        "unit": "step",
+                        "spread": "sample_std",
+                        "xlabel": "Retained width fraction",
+                    },
+                }
+            ),
         },
         {
             "id": "inputs:tradeoff",
-            "routine": "scatter",
-            "name": "Stored input · accuracy–size trade-off",
-            "description": "The existing scatter routine pairs accuracy and size at the same pruning method and width fraction.",
-            "document": {
-                "plot": "scatter",
-                "data": {"experiments": [], **sweep},
-                "options": {
-                    "x_quantity": "result:test_parameters",
-                    "y_quantity": "result:test_accuracy",
-                    "color_by": ["source", "method"],
-                },
-            },
+            "name": "Imported data · accuracy and size",
+            "description": "Scatter of accuracy and size at the same pruning method and width fraction.",
+            "document": figure(
+                {
+                    "plot": "scatter",
+                    "data": {"experiments": [], **sweep},
+                    "options": {
+                        "x_quantity": "result:test_parameters",
+                        "y_quantity": "result:test_accuracy",
+                        "color_by": ["source", "method"],
+                    },
+                }
+            ),
         },
         {
             "id": "inputs:evaluation",
-            "routine": "scatter",
-            "name": "Stored evaluator output · accuracy and size",
-            "description": "Synthetic cached evaluator output consumed by the ordinary scatter routine; opening this example never runs a model.",
-            "document": {
-                "plot": "scatter",
-                "data": {
-                    "experiments": ["adaptive_mlp"],
-                    "evaluation": "demo.cached_accuracy",
-                    "parameters": {},
-                    "coordinate": "fraction",
-                },
-                "options": {
-                    "x_quantity": "result:test_parameters",
-                    "y_quantity": "result:test_accuracy",
-                },
-            },
+            "name": "Evaluator output · accuracy and size",
+            "description": "Stored evaluator output shown by the ordinary scatter plot; opening it never runs a model.",
+            "document": figure(
+                {
+                    "plot": "scatter",
+                    "data": {
+                        "experiments": ["adaptive_mlp"],
+                        "evaluation": "demo.cached_accuracy",
+                        "parameters": {},
+                        "coordinate": "fraction",
+                    },
+                    "options": {
+                        "x_quantity": "result:test_parameters",
+                        "y_quantity": "result:test_accuracy",
+                    },
+                }
+            ),
         },
         {
             "id": "inputs:summary",
-            "routine": "summary",
-            "name": "Stored input · reported mean and sample SD",
-            "description": "The existing summary table preserves a supplied mean, sample SD and n; it does not average summaries again.",
+            "name": "Imported data · reported mean and sample SD",
+            "description": "The summary table keeps a supplied mean, sample SD and n; it never averages summaries again.",
             "document": {
                 "table": "summary",
                 "data": {"experiments": [], "artifact": "demo.reported_summary"},

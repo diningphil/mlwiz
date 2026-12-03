@@ -20,18 +20,7 @@ import pandas as pd
 from mlwiz.analysis import extract
 
 SCHEMA_VERSION = 1
-SUPPORTED = {
-    "trajectory",
-    "scatter",
-    "summary",
-    "model_size",
-    "endpoint_distribution",
-    "metric_vs_hyperparameter",
-    "data_scaling",
-    "heatmap",
-    "pareto_frontier",
-    "pareto_front",
-}
+SUPPORTED = {"curves", "distribution", "sweep", "scatter", "heatmap", "summary", "pareto_front"}
 SPREAD_TYPES = {"std", "sample_std", "sem", "ci95", "none", "reported"}
 
 
@@ -411,7 +400,7 @@ def rows(
     """Adapt observations to the existing long-series and endpoint tables."""
     if source.schema["kind"] == "summary":
         raise ValueError(
-            "Precomputed summaries can be used by summary/model_size tables; other routines need observations."
+            "Imported summaries can only be shown in summary tables; other plots need single observations."
         )
     frame = source.frame.copy()
     frame = frame[frame.scope.eq(scope)]
@@ -567,7 +556,7 @@ def context(sources: list[MeasurementTable], scope: str = "final_runs") -> dict:
     for name in result["requirements"]:
         if name not in SUPPORTED:
             result["requirements"][name] = [
-                "This routine needs native experiment results; choose a supported stored-input routine."
+                "This plot needs experiment results, not imported data."
             ]
     return result
 
@@ -604,7 +593,7 @@ def read_tables(tables: list[MeasurementTable], extractor, **selection) -> pd.Da
                 not table.x
                 or table.schema["coordinates"][table.x].get("type") != "number"
             ):
-                raise ValueError("Choose a numeric coordinate for trajectory plots.")
+                raise ValueError("Curves need a numeric coordinate; choose one in the data.")
             frame["x"] = frame[table.x]
         elif extractor is extract.endpoint_values:
             if selection.get("at", "best") not in ("best", "last"):

@@ -1,27 +1,22 @@
-"""Compose ordinary plot views on a shared vector canvas.
+"""Draw a figure: each panel's plot on its own subfigure of one canvas.
 
-A figure owns layout; each view owns data preparation and drawing. The renderer
-supplies a Matplotlib SubFigure through Context.canvas, so existing routines
-keep their axes, legends, uncertainty calculations and export behavior.
+The figure owns layout and the venue style; each panel owns its data and
+drawing. The renderer hands a Matplotlib SubFigure to the plot through
+``Context.canvas``, so plots keep their own axes, legends and uncertainty.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Sequence
 
 import pandas as pd
 
 from mlwiz.analysis import render, documents as spec
 
 
-@dataclass
-class FigureResult:
-    figure: Any
-    data: pd.DataFrame
-    warnings: list[str]
-    data_info: dict = field(default_factory=dict)
+def _refreshes(refresh: bool | Sequence[int], index: int) -> bool:
+    return refresh is True or (not isinstance(refresh, bool) and index in set(refresh or ()))
 
 
 def render_figure(
@@ -30,17 +25,19 @@ def render_figure(
     workspace=None,
     cache=None,
     context_for=None,
-) -> FigureResult:
-    """Render native views into panels without creating intermediate specs."""
+    refresh: bool | Sequence[int] = False,
+) -> "render.PlotResult":
+    """Render every visible panel; ``refresh`` rereads all panels (``True``) or the listed ones."""
     document = spec.parse(document, root)
     if not isinstance(document, spec.Figure):
         raise ValueError("render_figure needs a figure document.")
-    parsed = document.views
+    parsed = document.panels
     columns = min(document.columns, len(parsed))
     rows = (len(parsed) + columns - 1) // columns
     style = document.style
     matplotlib, Figure = render._matplotlib()
-    datasets, warnings, infos = [], [], []
+    datasets, warnings = [], []
+    panel_info: list[dict] = [{} for _ in parsed]
     with (
         render._RENDER_LOCK,
         matplotlib.rc_context(render.rc_params(style, rows, columns)),
@@ -52,52 +49,63 @@ def render_figure(
             figure.set_size_inches(
                 *render.rc_params(style, rows, columns)["figure.figsize"]
             )
-        panels = figure.subfigures(rows, columns, squeeze=False).ravel()
+        canvases = figure.subfigures(rows, columns, squeeze=False).ravel()
         drawn = []
-        for index, (item, panel) in enumerate(zip(parsed, panels), 1):
+        prefix = len(parsed) > 1
+        for index, (item, canvas) in enumerate(zip(parsed, canvases)):
+            label = f"Plot {index + 1}: " if prefix else ""
             if not item.visible:
-                panel.set_visible(False)
+                canvas.set_visible(False)
                 continue
             if not item.data.experiments and not item.data.reference:
-                panel.text(.5,.5,"Choose data for this plot",ha="center",va="center")
-                warnings.append(f"View {index} has no data yet; choose its dataset in Edit data.")
+                canvas.text(0.5, 0.5, "Choose data for this plot", ha="center", va="center")
+                warnings.append(f"{label}no data chosen yet.")
                 continue
             ctx = render._context(item, root, workspace)
-            ctx.canvas = panel
+            ctx.canvas = canvas
+            panel_cache = cache
+            if _refreshes(refresh, index):
+                panel_cache = (cache or render.DataCache()).refreshed()
             with render._explained(item, ctx, context_for) as stage:
-                frame = render._data(item, ctx, cache)
+                frame = render._data(item, ctx, panel_cache)
                 stage[0] = "drawing"
-                with matplotlib.rc_context(render.rc_params(item.style)):
-                    result = item.definition.render(frame, item.options, ctx)
-                if result is not panel:
+                result = item.definition.render(frame, item.options, ctx)
+                if result is not canvas:
                     raise ValueError(
-                        f"{item.definition.name} must use new_figure(ctx) to support composition."
+                        f"{item.definition.name} must draw with new_figure(ctx) to be placed in a figure."
                     )
             render._explain(item, ctx, frame, context_for)
-            drawn.append((index - 1, item, panel))
-            datasets.append(frame.assign(figure_view=index))
-            infos.append(ctx.data_info)
-            warnings.extend(f"View {index}: {message}" for message in ctx.warnings)
-        for panel in panels[len(parsed) :]:
-            panel.set_visible(False)
+            drawn.append((index, item, canvas))
+            datasets.append(frame.assign(panel=index + 1))
+            panel_info[index] = ctx.data_info
+            warnings.extend(label + message for message in ctx.warnings)
+        for canvas in canvases[len(parsed) :]:
+            canvas.set_visible(False)
         arrange(figure, drawn, document, columns)
-        if document.name:
-            figure.suptitle(document.name)
         figure._mlwiz_rc = render.rc_params(style, rows, columns)
     from mlwiz.analysis import interaction
-    interaction.finish(figure, document, [(index, panel, view) for index, view, panel in drawn])
-    stored = [info["stored"] for info in infos if info.get("stored")]
-    info = {
-        "stored": min(stored) if stored else None,
-        "computed": any(info.get("computed") for info in infos),
-        "outdated": any(info.get("outdated") for info in infos),
-    }
-    return FigureResult(
+
+    interaction.finish(figure, document, [(index, canvas, view) for index, view, canvas in drawn])
+    return render.PlotResult(
         figure,
         pd.concat(datasets, ignore_index=True) if datasets else pd.DataFrame(),
         warnings,
-        {name: value for name, value in info.items() if value} if stored else {},
+        summary(panel_info),
+        panel_info,
     )
+
+
+def summary(panels: Sequence[dict]) -> dict:
+    """Figure-wide data status: oldest read time, and whether any panel was recomputed or is out of date."""
+    stored = [info["stored"] for info in panels if info.get("stored")]
+    if not stored:
+        return {}
+    info = {
+        "stored": min(stored),
+        "computed": any(info.get("computed") for info in panels),
+        "outdated": any(info.get("outdated") for info in panels),
+    }
+    return {name: value for name, value in info.items() if value}
 
 
 def plot_axes(canvas):
