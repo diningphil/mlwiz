@@ -159,6 +159,10 @@ def test_preview_exports_identity_and_input_revision(stored):
     assert result["preview"].startswith("data:image/png;base64,")
     assert workspace.get_preview(view)["image"] == result["preview"]
     assert len(result["columns"]) == 4
+    raw,_,_=service.download({"document":view,"format":"csv"})
+    shown,_,_=service.download({"document":view,"format":"csv","data":False})
+    assert b"12000" in raw and b"12.0k" in shown
+
     assert "<script>" not in result["html"]
     assert "&lt;script&gt;" in result["html"]
     for fmt, signature in [("png", b"\x89PNG"), ("svg", b"<?xml"), ("pdf", b"%PDF")]:

@@ -1395,7 +1395,7 @@
     const container = el("cp-downloads");
     container.replaceChildren();
     const formats = kind === "table"
-      ? [["png","PNG"],["svg","SVG"],["pdf","PDF"],["html","HTML"],["latex", "LaTeX"], ["markdown", "Markdown"], ["csv", "CSV data"], ["json", "Spec"], ["script", "Python"]]
+      ? [["png","PNG"],["svg","SVG"],["pdf","PDF"],["html","HTML"],["latex", "LaTeX"], ["markdown", "Markdown"], ["csv", "CSV data"], ["table-csv","CSV table"], ["json", "Spec"], ["script", "Python"]]
       : [["pdf", "PDF"], ["png", "PNG"], ["svg", "SVG"], ["csv", "CSV data"], ["json", "Spec"], ["script", "Python"]];
     for (const [format, label] of formats) {
       const button = make("button", "", label);
@@ -1504,7 +1504,8 @@
       const response = await fetch("/api/analysis/download", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ document: currentDocument(), examples: state.examplesMode, format }),
+        body: JSON.stringify({ document: currentDocument(), examples: state.examplesMode,
+          format:format==="table-csv" ? "csv" : format, ...(format==="table-csv" ? {data:false} : {}) }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));

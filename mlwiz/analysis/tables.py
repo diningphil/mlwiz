@@ -198,7 +198,7 @@ def _format(value, options):
 
 
 def configure(source, payload=None):
-    p = {**DEFAULTS, **validate(payload)}
+    p = {**copy.deepcopy(DEFAULTS), **validate(payload)}
     frame = source.copy().reset_index(drop=True)
     mask = pd.DataFrame(False, index=frame.index, columns=frame.columns)
     for row, column in source.attrs.get("bold", []):

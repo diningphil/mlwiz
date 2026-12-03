@@ -783,7 +783,7 @@ values. Duplicate display labels and unavailable columns are errors.
 Rendered tables retain PNG previews in Saved and the picker, participate in
 Render all / Render missing previews, and reconnect to background jobs like
 plots. Exports include PNG, SVG, PDF, HTML, Markdown and LaTeX. CSV data exports
-retain original source rows; formatted CSV is available through the table
+retain original source rows; formatted CSV is available as **CSV table** in the editor and through the table
 serialization API. Image previews show at most 80 rows; image downloads show at
 most 500 rows, with an explicit truncation note. Text and data exports retain
 all selected rows.
