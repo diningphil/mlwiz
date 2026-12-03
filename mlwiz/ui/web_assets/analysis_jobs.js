@@ -61,7 +61,7 @@
   function updateBulkButtons() {
     el("cp-render-all").disabled = !!state.bulkRender || !state.saved.length;
     el("cp-render-missing").disabled = !!state.bulkRender || !state.saved.some(
-      (record) => (viewKind(record.document) || "plot") === "plot" && !record.preview
+      (record) => !record.preview
     );
   }
 

@@ -373,7 +373,7 @@ def test_saved_sparse_recipe_finds_editor_preview_with_expanded_defaults(server)
     assert _get(f"{base}/api/analysis/items")["items"][0]["preview"] is None
 
 
-def test_missing_only_queue_skips_existing_previews_and_tables(server):
+def test_missing_only_queue_skips_existing_previews_and_includes_tables(server):
     import time
     from mlwiz.analysis.workspace import Workspace
 
@@ -396,14 +396,14 @@ def test_missing_only_queue_skips_existing_previews_and_tables(server):
     job = _post(
         f"{base}/api/analysis/jobs/start", {"mode": "bulk", "missing_only": True}
     )["job"]
-    assert job["total"] == 1
-    assert [s["name"] for s in job["items"]] == ["Missing"]
+    assert job["total"] == 2
+    assert {s["name"] for s in job["items"]} == {"Missing","Table"}
     deadline = time.monotonic() + 15
     while job["status"] == "running":
         assert time.monotonic() < deadline
         time.sleep(0.02)
         job = _get(f"{base}/api/analysis/jobs?id={job['id']}")["job"]
-    assert job["succeeded"] == 1
+    assert job["succeeded"] == 2
     again = _post(
         f"{base}/api/analysis/jobs/start", {"mode": "bulk", "missing_only": True}
     )["job"]
@@ -494,7 +494,7 @@ def test_preview_identity_ignores_descriptions_and_explicit_defaults(server):
 def test_stored_input_http_catalog_context_and_examples(server):
     base, _ = server
     catalog = _get(f"{base}/api/analysis/inputs?examples=1")["inputs"]
-    assert len(catalog) == 3
+    assert len(catalog) == 4
     assert _get(f"{base}/api/analysis/inputs")["inputs"] == []
     examples = _get(f"{base}/api/analysis/examples")["examples"]
     item = next(item for item in examples if item["id"] == "inputs:sweep")

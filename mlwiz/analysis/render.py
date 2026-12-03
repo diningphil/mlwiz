@@ -140,6 +140,7 @@ class Context:
     input_revision: str = ""
     canvas: Any = None
     measurements: list = field(default_factory=list)
+    records: Optional[pd.DataFrame] = None
 
     def read(self, extractor, **selection) -> pd.DataFrame:
         """Read selected data without making stored tables impersonate experiments."""
@@ -494,6 +495,7 @@ class TableResult:
     data: pd.DataFrame
     view: documents.View
     warnings: list[str]
+    columns: list = field(default_factory=list)
 
 
 def _data(
@@ -524,6 +526,10 @@ def _context(
     if parsed.data.reference:
         from mlwiz.analysis import inputs
 
+        if parsed.definition.name=="records":
+            from mlwiz.analysis import tables
+            ctx.records,ctx.input_schema,ctx.input_revision=tables.load_records(workspace,parsed.data.reference)
+            return ctx
         if parsed.definition.name not in inputs.SUPPORTED:
             raise RenderError(
                 f"{parsed.definition.name} does not yet support stored inputs."
@@ -537,6 +543,8 @@ def _context(
 def _diagnosis(parsed: documents.View, ctx: Context, context_for) -> list[str]:
     from mlwiz.analysis import diagnose
 
+    if ctx.input_schema.get("kind")=="records":
+        return []
     try:
         if ctx.input_schema:
             from mlwiz.analysis.inputs import context
@@ -655,12 +663,16 @@ def render_table(
     if parsed.kind != registry.TABLE:
         raise ValueError("render_table needs a table document.")
     ctx = _context(parsed, root, workspace)
+    from mlwiz.analysis import tables
     with _explained(parsed, ctx, context_for) as stage:
         frame = _data(parsed, ctx, cache)
         stage[0] = "laying out the table"
         table = parsed.definition.render(frame, parsed.options, ctx)
+        columns=tables.columns_info(table)
+        stage[0] = "formatting the table"
+        table=tables.configure(table,parsed.presentation)
     _explain(parsed, ctx, frame, context_for)
-    return TableResult(table, frame, parsed, ctx.warnings)
+    return TableResult(table, frame, parsed, ctx.warnings, columns)
 
 
 def render(
@@ -735,6 +747,7 @@ def table_text(
         raise ValueError("Format must be markdown, latex, html or csv.")
     if fmt == "csv":
         return table.to_csv(index=False)
+    caption=caption or table.attrs.get("presentation",{}).get("caption","")
     bold = {(r, c) for r, c in table.attrs.get("bold", [])}
     columns = [str(c) for c in table.columns]
     rows = []
@@ -766,12 +779,21 @@ def table_text(
         lines += ["| " + " | ".join(cells) + " |" for cells in rows]
         return "\n".join(lines) + "\n"
     if fmt == "html":
-        head = "".join(f"<th>{_html_cell(c)}</th>" for c in columns)
+        from html import escape
+        presentation=table.attrs.get("presentation",{})
+        alignments=table.attrs.get("alignments",{})
+        def alignment(column):
+            align=alignments.get(column)
+            return f' style="text-align:{align}"' if align in ("left","right","center") else ""
+        head = "".join(f"<th{alignment(c)}>{_html_cell(c)}</th>" for c in columns)
         body = "".join(
-            "<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>"
-            for cells in rows
+            ("<tr"+(' class="table-stripe"' if presentation.get("striped") and index%2 else "")+">")
+            + "".join(f"<td{alignment(column)}>{cell}</td>" for column,cell in zip(columns,cells)) + "</tr>"
+            for index,cells in enumerate(rows)
         )
-        return f'<table class="analysis-table"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+        title=f"<caption>{escape(caption)}</caption>" if caption else ""
+        style=f' style="font-size:{presentation["font_size"]}pt;line-height:{presentation["row_height"]}"' if presentation else ""
+        return f'<table class="analysis-table"{style}>{title}<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
     alignment = "l" + "c" * (len(columns) - 1)
     body = [
         f"\\begin{{tabular}}{{{alignment}}}",
@@ -785,7 +807,7 @@ def table_text(
         return "\n".join(body) + "\n"
     lines = ["\\begin{table}[t]", "\\centering"]
     if caption:
-        lines.append(f"\\caption{{{caption}}}")
+        lines.append(f"\\caption{{{_latex_cell(caption)}}}")
     if label:
         lines.append(f"\\label{{{label}}}")
     lines += body + ["\\end{table}"]

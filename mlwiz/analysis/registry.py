@@ -303,7 +303,9 @@ class Routine:
         return [{self.kind: self.name, **spec} for spec in self.templates()]
 
     def describe(self) -> dict[str, Any]:
+        from mlwiz.analysis import tables
         return {
+            **({"presentation_schema":tables.schema()} if self.kind==TABLE else {}),
             "name": self.name,
             "kind": self.kind,
             "title": self.title,

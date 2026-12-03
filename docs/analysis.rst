@@ -739,3 +739,51 @@ editor SVGs are sanitized before being placed in the page.
 
 Run frontend tests with ``npm ci --prefix tests/ui --ignore-scripts`` followed
 by ``node --test tests/ui/*.cjs``.
+
+
+Shared table presentation
+-------------------------
+
+All table types accept the same optional ``presentation`` block. Data selection
+and statistical calculations stay in ``data`` and ``options``; presentation
+selects and orders columns, changes labels, filters/searches rows, sorts and
+groups rows, pivots unique cells, formats numbers and uncertainty pairs,
+highlights extrema, transposes, and controls caption, font size and row spacing.
+The shared schema appears in each table's CLI/API description.
+
+For example::
+
+    table: records
+    data:
+      artifact: comparison
+    presentation:
+      columns: [Model, Dataset, Accuracy]
+      labels: {Accuracy: "Validation accuracy (%)"}
+      sort: [{column: Accuracy, direction: descending}]
+      formats:
+        Accuracy: {decimals: 1, highlight: max, align: right}
+      caption: Recorded comparison
+      striped: true
+
+Import a mixed text/numeric record table with
+``mlwiz.analysis.tables.import_records(workspace, name, dataframe, provenance)``.
+This uses the workspace's versioned artifact storage without fabricating runs,
+metrics or uncertainty. The generic ``records`` table replaces project-specific
+formatting functions for published/protocol tables. ``summary`` continues to
+compute means and spreads from logged metrics; both use the same presentation
+controls.
+
+The dashboard loads column controls after rendering. Open a column to show/hide,
+reorder, rename, filter or format it. Numeric mean/spread pairs are formatted
+together; their supplied uncertainty is retained. A percentage format explicitly
+multiplies by 100. Sorting formatted numeric cells uses their numeric mean.
+Pivots require unique row/column pairs and never silently average precomputed
+values. Duplicate display labels and unavailable columns are errors.
+
+Rendered tables retain PNG previews in Saved and the picker, participate in
+Render all / Render missing previews, and reconnect to background jobs like
+plots. Exports include PNG, SVG, PDF, HTML, Markdown and LaTeX. CSV data exports
+retain original source rows; formatted CSV is available as **CSV table** in the editor and through the table
+serialization API. Image previews show at most 80 rows; image downloads show at
+most 500 rows, with an explicit truncation note. Text and data exports retain
+all selected rows.

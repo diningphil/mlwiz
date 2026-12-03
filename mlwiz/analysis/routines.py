@@ -2395,7 +2395,7 @@ def _pivot_summary(records: list[dict], means: dict, p: SummaryParams) -> pd.Dat
 def summary(frame: pd.DataFrame, p: SummaryParams, ctx: Context):
     if (
         ctx.input_schema.get("kind") == "summary"
-        and p.spread != "none"
+        and p.spread not in ("none","stored")
         and not frame.spread_type.eq(p.spread).all()
     ):
         raise ValueError(
@@ -2745,3 +2745,28 @@ def significance(frame: pd.DataFrame, p: SignificanceParams, ctx: Context):
     return mark_bold(
         table, [(i, "p-value") for i, flag in enumerate(flags) if flag is True]
     )
+
+
+@dataclass
+class RecordsParams:
+    """A record table delegates all layout and formatting to shared presentation."""
+
+
+def records_data(ctx, params):
+    if ctx.records is None:
+        raise ValueError("Choose an imported records-table source.")
+    return ctx.records.copy()
+
+
+@register_table(
+    "records", params=RecordsParams, data=records_data, title="Recorded table",
+    description="Arrange recorded rows with shared columns, filters, sorting, pivots and formatting.",
+    category="Tables",
+    templates=lambda:[{"name":"Recorded benchmark comparison","data":{"artifact":"demo.records"},
+        "presentation":{"caption":"Synthetic recorded measurements","formats":{"Accuracy":{"decimals":1,"highlight":"max"}}}}],
+    help=routine_help("Present an imported table without recomputing its published values.",
+        how_to=["Choose a records-table source, then configure its columns and layout."],
+        pitfalls=["Pivot cells must be unique; no implicit averaging is performed."]),
+)
+def records(frame, params, ctx):
+    return frame.copy()

@@ -51,8 +51,7 @@ class RenderJobs:
             items = [
                 document
                 for document in items
-                if documents.kind(document) == "plot"
-                and self.workspace.get_preview(document) is None
+                if self.workspace.get_preview(document) is None
             ]
         revision = ""
         if mode == "editor":
@@ -78,7 +77,7 @@ class RenderJobs:
                     and job["status"] != "failed"
                 ):
                     result = job.get("result")
-                    if not examples and result and result["kind"] == "plot":
+                    if not examples and result and (result.get("preview") or result.get("image")):
                         self.workspace.save_preview(items[0], result.get("preview") or result["image"])
                     return {"job": copy.deepcopy(job)}
             # Bound retained results; active jobs are never evicted.
@@ -128,10 +127,10 @@ class RenderJobs:
                     job["succeeded"] += 1
                     if job["mode"] == "editor":
                         job["result"] = result
-                    elif result["kind"] == "plot":
+                    elif result.get("preview") or result.get("image"):
                         job["last_preview"] = {
                             "document": document,
-                            "image": result["image"],
+                            "image": result.get("preview") or result["image"],
                             "rendered": time.time(),
                         }
             except Exception as error:  # noqa: BLE001 - record failure and continue the saved queue
