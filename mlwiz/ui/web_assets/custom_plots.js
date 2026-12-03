@@ -346,6 +346,17 @@
         state.touched.add("scope");state.contextKey="";state.contextPending=false;
         return refreshContext();
       }
+      // Stored row selection belongs to data, so it survives a change of plot type.
+      const legacy=(payload.data_filters || []).filter(column=>column.name in (active.options.where || {}));
+      if(legacy.length) {
+        active.data.where ||= {};
+        for(const column of legacy) {
+          if(!(column.name in active.data.where))active.data.where[column.name]=clone(active.options.where[column.name]);
+          delete active.options.where[column.name];
+        }
+        state.contextKey="";state.contextPending=false;
+        return refreshContext();
+      }
       state.context=payload;
     } catch(error) {
       if(!current())return false;
@@ -420,7 +431,8 @@
     } else if (previous && state.view) {
       for (const field of next.params) {
         const old = previous.params.find((item) => item.name === field.name);
-        if (!old || !state.touched.has(field.name) || old.type !== field.type) continue;
+        const selectionField=["scope","outer_folds","configs","where","winner_only"].includes(field.name);
+        if (!old || (!selectionField && !state.touched.has(field.name)) || old.type !== field.type) continue;
 
         const value = state.view.options[field.name];
         if (field.choices && (Array.isArray(value) ? value : [value]).some(item => !field.choices.includes(item))) continue;

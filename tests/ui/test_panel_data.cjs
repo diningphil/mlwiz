@@ -11,7 +11,7 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve
 const tick=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setTimeout(r,5));};
 function context(data){
  const item=sources.find(item=>item.data.artifact===data.artifact),quantities=Object.keys(item.schema.quantities);
- return {scope:"final_runs",sources:["Model"],outer_folds:[1],configs:[],runs:1,has_model_selection:false,
+ return {available_scopes:["final_runs"],scope:"final_runs",sources:["Model"],outer_folds:[1],configs:[],runs:1,has_model_selection:false,
   quantities,histories:quantities,quantity_info:quantities.map(id=>({id,namespace:"result"})),hyperparameters:[],numeric_hyperparameters:[],varying_hyperparameters:[],
   data_filters:[{name:"dataset",label:"Dataset",values:["CreditCards","MiniBooNE","Spiral"]},{name:"cohort",label:"Cohort",values:["original","redone"]}],defaults:{history_quantities:[quantities[0]]},groupings:["source","quantity"],requirements:{},data_splits:{}};
 }
@@ -32,7 +32,7 @@ function setup(intercept){
  for(const name of ["analysis_documents.js","analysis_jobs.js","analysis_grid.js","analysis_series.js","analysis_interaction.js"])w.eval(fs.readFileSync(path.join(assets,name),"utf8"));
  w.eval(fs.readFileSync(path.join(assets,"custom_plots.js"),"utf8").replace("activate: initialize,","activate: initialize, testLoad:openDocument, testCurrent:currentDocument, testRefresh:refreshEditorContext, testBind:bind,"));
  const app=w.MLWizCustomPlots;
- const params=[{name:"where",label:"Where",type:"dict",default:{},widget:"where",section:"runs"},{name:"quantities",label:"Quantities",type:"list",default:["result:depth"],widget:"quantities",derive:"histories",default_from:"history_quantities",section:"data"},
+ const params=[{name:"scope",label:"Runs",type:"str",default:"final_runs",choices:["final_runs","model_selection"],section:"runs"},{name:"where",label:"Where",type:"dict",default:{},widget:"where",section:"runs"},{name:"quantities",label:"Quantities",type:"list",default:["result:depth"],widget:"quantities",derive:"histories",default_from:"history_quantities",section:"data"},
   ...["xlabel","ylabel"].map(name=>({name,label:name,type:"str",default:"",stage:"draw",section:"axes"})),
   ...["xticks","yticks","reference_lines","point_labels","series_styles"].map(name=>({name,label:name,type:"dict",default:{},stage:"draw",section:"axes"}))];
  app.state.registry={routines:[{name:"trajectory",kind:"plot",title:"Curves",description:"",params,layout:[{section:"data",title:"Curves"},{section:"axes",title:"Axes"}]}],style_defaults:{}};
@@ -114,5 +114,15 @@ test("a panel can change the dataset rows inside an artifact, select several, cl
   assert.equal(h.app.state.view.data.where.dataset,undefined);
   saved=JSON.parse(JSON.stringify(h.app.testCurrent()));h.app.testLoad(saved,{viewIndex:1});await tick();
   assert.equal(h.app.state.view.data.where.cohort,"original");
+ }finally{h.dom.window.close();}
+});
+
+test("replacing a plot input selects an available run scope instead of retaining incompatible rows",async()=>{
+ const h=setup();
+ try{
+  const doc=figure();doc.views[0].options.scope="model_selection";
+  h.app.testLoad(doc);await tick();
+  assert.equal(h.app.state.view.options.scope,"final_runs");
+  assert.equal(h.app.state.document.views[1].options.scope,"final_runs");
  }finally{h.dom.window.close();}
 });

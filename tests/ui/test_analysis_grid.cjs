@@ -80,3 +80,13 @@ test("a new panel starts without data and duplication copies selections independ
  h.state.view.data.artifact="changed copy";
  assert.equal(h.currentDocument().views[0].data.artifact,"first");
 });
+
+
+test("changing a standard plot template keeps the selected rows and run scope",()=>{
+ const h=setup({views:[{plot:"trajectory",data:{artifact:"selection",where:{dataset:"CreditCards"}},options:{scope:"model_selection"}}]});
+ h.state.registry.routines.find(item=>item.name==="scatter").params.push({name:"scope",default:"final_runs"});
+ h.editor.replaceSelected({plot:"scatter"},{keepData:true});
+ assert.equal(h.state.view.plot,"scatter");
+ assert.equal(h.state.view.data.where.dataset,"CreditCards");
+ assert.equal(h.state.view.options.scope,"model_selection");
+});
