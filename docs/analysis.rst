@@ -582,12 +582,14 @@ Size is [width, height] in inches; columns sets the maximum panels per row.
 
 The dashboard's Figure layout section creates a grid from the current view.
 Add plot creates a blank panel with an explicit data choice; Duplicate copies
-the selected panel's settings independently. Expand a panel and choose Edit data
-to search datasets and select quantities with the normal plot controls.
+the selected panel's settings independently. Open a panel card to edit its data, quantities, axes and appearance inside
+that card. Collapsing the card hides its controls. Figure layout contains only
+shared figure settings.
 Change its plot type with Choose plot. Render, Save and Download apply to the
 full figure; unconfigured panels display a data-selection prompt.
-Each plot card also has a Plot type selector. In Edit data, **Rows included in
-this plot** exposes the selected input's declared data columns, such as dataset,
+Each plot card also has a Plot type selector. **Measurement source** chooses
+a collection of recorded measurements or evaluator output; row filters such as
+**Benchmark dataset** select values within that source. Inside each panel, **Filter measurements** exposes the selected input's declared data columns, such as dataset,
 cohort and sweep settings. Add, remove or change filters without editing YAML;
 **Choose several** selects multiple values. Available choices include values
 outside the current filter, so a dataset selection can always be replaced.

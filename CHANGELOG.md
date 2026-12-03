@@ -9,6 +9,10 @@
 
 ### Fixed
 
+- plot-specific controls now live inside their collapsible panel card, separate
+  from figure layout; source labels distinguish measurement collections from
+  dataset/cohort row filters and search fields fit narrow editors
+
 - figure panels keep independent data selections when switching, saving and
   reopening; delayed dataset responses cannot change another panel's controls
 - new grid plots start with an explicit data choice; panel cards offer Edit data,

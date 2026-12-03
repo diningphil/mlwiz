@@ -2,7 +2,7 @@
 (() => {
   function create({state, el, make, model, currentDocument, openDocument, changed, openPicker, switchRoutine, notice}) {
     const expanded = new Set([0]);
-    let dataSummaries=[];
+    let dataSummaries=[],lastView=null;
     const reopen = (value,index) => openDocument(value,{examples:state.examplesMode,savedId:state.savedId,viewIndex:index});
     const save = () => { changed("draw"); };
     function button(text, action, disabled=false) {
@@ -26,7 +26,7 @@
       control.addEventListener("change",()=>update(control.checked));
       wrapper.append(control,make("span","",label));return wrapper;
     }
-    function select(index) { expanded.add(index); reopen(currentDocument(),index); }
+    function select(index) { expanded.clear();expanded.add(index); reopen(currentDocument(),index); }
     function editData(index) {
       select(index);
       const target=el("cp-panel-data");
@@ -64,7 +64,15 @@
     }
     function render() {
       const target=el("cp-figure-controls");if(!target)return;
+      const editor=el("cp-plot-editor"),home=el("cp-plot-editor-home");
+      // Preserve the live editor while rebuilding layout cards.
+      if(editor && home && editor!==home)home.append(editor);
+      const panels=el("cp-panel-controls") || target;
       target.replaceChildren();
+      if(panels!==target)panels.replaceChildren();
+      panels.hidden=!state.figure;
+      if(state.view!==lastView) {expanded.add(state.viewIndex);lastView=state.view;}
+      if(home && home!==target)home.hidden=!!state.figure;
       dataSummaries=[];
       if(!state.figure) {
         target.append(make("p","cp-help","Combine this plot with other plots. Each stays editable with its own data, axes and appearance."));
@@ -97,15 +105,23 @@
         check("Share y limits and scale",!!grid.sharey,value=>{grid.sharey=value;save();}),
         check("Only outer tick labels",!!grid.outer_labels,value=>{grid.outer_labels=value;save();render();}));
       target.append(layout);
-      target.append(make("p","cp-help","Expand a plot card for layout controls. Edit plot opens its full controls below. Collapsing a card only tidies the editor; Show plot controls the rendered figure."));
+      panels.append(make("p","cp-help","Open a plot card to edit its data, plot type, axes and appearance. Collapsing it hides its controls; Show plot controls whether it is rendered."));
       const jump=field("Panel to edit",state.viewIndex,value=>select(Number(value)),
         grid.views.map((view,index)=>[String(index),String(index+1)+": "+(view.name || model.name(view))]));
-      target.append(jump);
+      panels.append(jump);
       const cards=make("div","cp-grid-cards");
       grid.views.forEach((view,index)=>{
         const card=make("details","cp-grid-card"+(index===state.viewIndex ? " active" : ""));
         card.open=expanded.has(index);
-        card.addEventListener("toggle",()=>{if(card.open)expanded.add(index);else expanded.delete(index);});
+        let wasOpen=card.open;
+        card.addEventListener("toggle",event=>{
+          if(event.target!==card || card.open===wasOpen)return;
+          wasOpen=card.open;
+          if(card.open) {
+            expanded.add(index);
+            if(index!==state.viewIndex)select(index);
+          } else expanded.delete(index);
+        });
         const summary=make("summary");
         summary.append(make("strong","",String(index+1)+". "+(view.name || model.name(view))),
           make("small","","Row "+(Math.floor(index/(grid.columns || 2))+1)+", column "+(index%(grid.columns || 2)+1)+(view.visible===false ? " · hidden" : "")));
@@ -135,9 +151,15 @@
           const inherited=key==="xlabel" ? !grid.xlabel : key==="ylabel" ? !grid.ylabel : true;
           presentation.append(check(label,view.show?.[key] ?? inherited,value=>{view.show ||= {};view.show[key]=value;save();}));
         }
-        card.append(presentation);cards.append(card);
+        card.append(presentation);
+        if(index===state.viewIndex && editor && editor!==target) {
+          const host=make("div","cp-panel-editor");
+          host.setAttribute("aria-label","Controls for plot "+(index+1));
+          host.append(editor);card.append(host);
+        }
+        cards.append(card);
       });
-      target.append(cards);
+      panels.append(cards);
       const actions=make("div","cp-grid-actions");
       actions.append(button("Add plot…",()=>{
         const doc=currentDocument();doc.views.push({plot:"trajectory",data:{experiments:[]},style:model.copy(state.view.style)});
@@ -159,7 +181,7 @@
         }
         save();render();
       }));
-      target.append(actions);
+      panels.append(actions);
     }
     return {render,select,editData,replaceSelected,updateDataSummary};
   }

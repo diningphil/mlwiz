@@ -50,10 +50,11 @@ test("data, coordinates and quantities are independent across panel changes and 
  try{
   h.app.testLoad(figure(),{savedId:"saved"});await tick();
   h.change('[aria-label="Panel to edit"]',"1");await tick();
-  assert.match(h.d.getElementById("cp-panel-data-title").textContent,/plot 2/);
-  const dataset=h.d.querySelector('[aria-label="Dataset for this plot"]');
+  assert.equal(h.d.getElementById("cp-panel-data-title").textContent,"Data");
+  assert.equal(h.d.getElementById("cp-panel-data").closest(".cp-grid-card"),h.d.querySelectorAll(".cp-grid-card")[1]);
+  const dataset=h.d.querySelector('[aria-label="Measurement source"]');
   assert.match(dataset.textContent,/Matched topology measurements/);
-  h.change('[aria-label="Dataset for this plot"]',"1");await tick();
+  h.change('[aria-label="Measurement source"]',"1");await tick();
   assert.equal(h.app.state.view.data.artifact,"scaling");
   assert.equal(h.app.state.view.options.ylabel,"");
   assert.deepEqual(Object.keys(h.app.state.view.options.xticks),[]);
@@ -124,5 +125,46 @@ test("replacing a plot input selects an available run scope instead of retaining
   h.app.testLoad(doc);await tick();
   assert.equal(h.app.state.view.options.scope,"final_runs");
   assert.equal(h.app.state.document.views[1].options.scope,"final_runs");
+ }finally{h.dom.window.close();}
+});
+
+test("plot controls live inside their card, survive layout redraws and return home for standalone plots",async()=>{
+ const h=setup();
+ try{
+  h.app.testLoad(figure());await tick();
+  const editor=h.d.getElementById("cp-plot-editor"),data=h.d.getElementById("cp-panel-data");
+  assert.equal(editor.closest(".cp-grid-card"),h.d.querySelector(".cp-grid-card"));
+  assert.equal(h.d.getElementById("cp-figure-controls").contains(editor),false);
+  assert.equal(h.d.getElementById("cp-plot-editor-home").contains(editor),false);
+  h.change('[aria-label="Columns"]',"3");await tick();
+  assert.equal(h.d.getElementById("cp-plot-editor"),editor);
+  assert.equal(data.closest(".cp-grid-card"),h.d.querySelector(".cp-grid-card"));
+  h.change('[aria-label="Panel to edit"]',"1");await tick();
+  assert.equal(data.closest(".cp-grid-card"),h.d.querySelectorAll(".cp-grid-card")[1]);
+  const active=data.closest("details");active.open=false;await tick();
+  assert.equal(data.closest("details").open,false);
+  const third=h.d.querySelectorAll(".cp-grid-card")[2];third.open=true;await tick();
+  assert.equal(h.app.state.viewIndex,2);
+  assert.equal(data.closest(".cp-grid-card"),h.d.querySelectorAll(".cp-grid-card")[2]);
+  assert.equal(h.d.querySelectorAll("#cp-panel-data").length,1);
+  h.app.testLoad({plot:"trajectory",data:{artifact:"topology"}});await tick();
+  assert.equal(h.d.getElementById("cp-plot-editor-home").contains(editor),true);
+  assert.equal(h.d.getElementById("cp-plot-editor-home").hidden,false);
+  assert.equal(h.d.getElementById("cp-panel-controls").hidden,true);
+ }finally{h.dom.window.close();}
+});
+
+test("source labels distinguish a measurement collection from dataset rows",async()=>{
+ const h=setup();
+ try{
+  h.app.testLoad(figure());await tick();
+  const source=h.d.querySelector('[aria-label="Measurement source"]');
+  assert.match(source.textContent,/Recorded data/);
+  assert.doesNotMatch(source.textContent,/Dataset:/);
+  assert.equal(source.closest("label").classList.contains("cp-field"),true);
+  assert.equal(h.d.querySelector('[aria-label="Search measurement sources"]').type,"search");
+  h.change('[aria-label="Add data filter"]',"dataset");await tick();
+  assert.ok(h.d.querySelector('[aria-label="Data filter: dataset"]'));
+  assert.match(h.d.getElementById("cp-data-filters").textContent,/Choose rows within this source/);
  }finally{h.dom.window.close();}
 });

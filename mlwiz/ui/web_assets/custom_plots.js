@@ -755,15 +755,13 @@
   function renderForm() {
     const definition = routine(viewName(state.view));
     renderFigureControls();
-    el("cp-panel-data-title").textContent=state.figure
-      ? `Data for plot ${state.viewIndex+1} · ${state.view.name || routine(viewName(state.view)).title}`
-      : "Data";
-    el("cp-panel-data-help").textContent=state.figure
-      ? "These data, quantities and filters belong only to the selected plot. Other panels keep their own choices."
-      : "Choose the measurements to plot.";
+    el("cp-panel-data-title").textContent="Data";
+    el("cp-panel-data-help").textContent="Choose a measurement source, then filter the rows for this plot.";
     el("cp-routine-title").textContent = definition.title;
     el("cp-routine-meta").textContent = [definition.kind, definition.category, definition.tier === "special" ? `special · ${definition.origin}` : ""].filter(Boolean).join(" · ");
     el("cp-routine-description").textContent = definition.description;
+    el("cp-name").parentElement.hidden=!!state.figure;
+    if(el("cp-description"))el("cp-description").parentElement.hidden=!!state.figure;
     el("cp-name").value = state.view.name;
     if (el("cp-description")) el("cp-description").value = state.view.description || "";
     el("cp-example-banner").hidden = !state.examplesMode;
@@ -806,12 +804,12 @@
       target.replaceChildren();
       state.inputCatalog=result.inputs || [];
       gridEditor.updateDataSummary();
-      const label = make("label");
-      label.append(make("span", "", "Dataset for this plot"));
+      const label = make("label","cp-field");
+      label.append(make("span", "", "Measurement source"));
       const search=document.createElement("input");
-      search.type="search";search.placeholder="Find datasets by name or measurement";
-      search.setAttribute("aria-label","Find data for this plot");
-      const searchLabel=make("label");searchLabel.append(make("span","","Find data"),search);
+      search.type="search";search.placeholder="Search sources or measurements";
+      search.setAttribute("aria-label","Search measurement sources");
+      const searchLabel=make("label","cp-field");searchLabel.append(make("span","","Find a source"),search);
       target.append(searchLabel);
       const select = document.createElement("select");
       select.append(new Option("Experiment results", ""));
@@ -828,13 +826,13 @@
           const text=[title(item),item.data.artifact,item.data.evaluation,item.provenance?.description,
             ...Object.entries(item.schema.quantities || {}).flatMap(([key,meta])=>[key,meta.label])].join(" ").toLocaleLowerCase();
           if(index===selected || terms.every(term=>text.includes(term)))select.append(new Option(
-            (item.data.artifact ? "Dataset: " : "Evaluator output: ")+title(item),String(index)));
+            (item.data.artifact ? "Recorded data · " : "Evaluator output · ")+title(item),String(index)));
         });
         if(hasStored(active.data) && selected<0)select.append(new Option("Stored data unavailable","missing"));
         select.value=hasStored(active.data) ? (selected<0 ? "missing" : String(selected)) : "";
       }
       search.addEventListener("input",fillDatasets);fillDatasets();
-      select.setAttribute("aria-label","Dataset for this plot");
+      select.setAttribute("aria-label","Measurement source");
       select.addEventListener("change", () => {
         if (state.view !== active) return;
         if (select.value === "missing") return;
@@ -858,7 +856,7 @@
       label.append(select); target.append(label);
       const entry = entries[selected];
       if (entry && Object.keys(entry.schema.coordinates || {}).length) {
-        const coordinate = make("label");
+        const coordinate = make("label","cp-field");
         coordinate.append(make("span","","Coordinate"));
         const control = document.createElement("select");
         for (const [name,meta] of Object.entries(entry.schema.coordinates)) control.append(new Option(meta.label || name,name));
@@ -882,8 +880,8 @@
     target.replaceChildren();
     const columns=state.context.data_filters || [];
     if(!columns.length)return;
-    target.append(make("strong","","Rows included in this plot"),
-      make("p","cp-help","Choose dataset, cohort or other data columns here. These choices affect only this plot."));
+    target.append(make("strong","","Filter measurements"),
+      make("p","cp-help","Choose rows within this source, such as a benchmark dataset or cohort. Only this plot is affected."));
     const mapping={};
     // Show older saved routine filters too, so no existing binding is invisible.
     for(const column of columns)if(column.name in (active.options.where || {}))mapping[column.name]=clone(active.options.where[column.name]);
