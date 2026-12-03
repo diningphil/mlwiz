@@ -1137,6 +1137,42 @@ under their shared main key by default. Use the persistent per-family
 **Series: Together / Separate** control to overlay all members or restore one
 chart per layer or component.
 
+**Remove outliers**, in a mean ± standard-deviation view or on an analysis
+plot, drops values outside Tukey's 1.5×IQR fences, separately at each epoch or
+step of each plotted group (within each hyperparameter bucket for
+distributions). It needs at least four finite samples, shows how many values it
+removed, and never changes the stored artifacts; Python exports contain the
+filtered data.
+
+The dashboard adds the current directory to Python's import path so model
+classes referenced by project-local dotted paths can be rebuilt; when starting
+it elsewhere, pass ``--project-root /path/to/project``. Metric artifacts load
+only when a configuration or run is selected and are kept in a
+least-recently-used cache (256 MB by default, set from the header; ``0``
+disables it). A selection larger than the cache is still displayed. See
+``mlwiz-dashboard --help`` for host, port, browser and request-log options.
+
+Model graph
+^^^^^^^^^^^
+
+The collapsible **Model graph** panel loads only when opened. It reads
+``last_checkpoint.pth`` for a running job and ``best_checkpoint.pth`` for a
+completed one (falling back to the other); the checkpoint selector can force
+Best or Last. **Architecture** shows the module hierarchy from
+``model_manifest.json``. **Operators** traces the checkpoint with
+``torch.export`` and shows the forward-pass dataflow, first as top-level
+modules that expand into child modules and then into ATen operations with their
+output shapes. Zoom with the wheel or the ``−``/``+`` controls, pan the canvas
+and drag boxes; the layout persists per run and checkpoint. Block colour shows
+the share of the model's parameters inside the block.
+
+Runs record a data-free description of the first forward input in
+``model_graph_input_spec.json``. PyG or custom-input models can implement
+``model_graph_input_spec``, ``supports_model_graph_input`` and
+``model_graph_export_adapter`` to provide synthetic inputs for Operators.
+Checkpoints larger than the cache limit are not loaded and appear disabled in
+the selector.
+
 Configuration Space
 ^^^^^^^^^^^^^^^^^^^
 
