@@ -138,7 +138,20 @@ test("late results cannot overwrite another plot; returning and a fresh page res
  assert.equal(reloaded.elements["cp-preview"].children[0].src,"data:image/png;base64,A");
  assert.equal(requests.at(-1).reuse,true);
  await reloaded.app.renderPreview(true);
- assert.equal(requests.at(-1).reuse,false,"manual Render must still request fresh results");
+ assert.equal(requests.at(-1).reuse,false,"manual Render starts a new render job");
+ assert.equal(requests.at(-1).refresh,false,"manual Render reuses stored data");
+ await reloaded.app.renderPreview(true,true);
+ assert.equal(requests.at(-1).refresh,true,"Refresh data recomputes the stored data");
+});
+test("the status says whether data was stored or fetched again",async()=>{
+ const stored=Date.UTC(2026,11,3,15,0)/1000;
+ for(const [info,pattern] of [[{stored,computed:false},/stored data from/],[{stored,computed:false,outdated:true},/results changed since; Refresh data/],[{stored,computed:true},/fetched from the experiments/]]){
+  const h=harness(async()=>response({job:{...job("finished"),result:{...plot,data_info:info}}}));
+  h.app.state.registry={routines:[{name:"trajectory",kind:"plot",params:[]}],style_defaults:{}};
+  h.app.state.document={plot:"trajectory",name:"A",data:{experiments:[{path:"fixed_mlp",label:""}]},options:{},style:{}};
+  await h.app.renderPreview(true);
+  assert.match(h.elements["cp-status"].textContent,pattern);
+ }
 });
 test("returning from another dashboard tab reconnects the Saved panel",async()=>{
  let reconnects=0;

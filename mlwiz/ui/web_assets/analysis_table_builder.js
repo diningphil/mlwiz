@@ -118,7 +118,8 @@
   }
   function selection(prefix,owner,data,scope,update,valueLevel=false){
    const ctx=context(data,scope),node=make("div","cp-fields");
-   node.append(ids(prefix,"outer fold IDs",owner.outer_folds,values=>{owner.outer_folds=values;update();}));
+   node.append(ids(prefix,"outer fold IDs",owner.outer_folds,values=>{owner.outer_folds=values;update();}),
+    ids(prefix,"run IDs",owner.runs,values=>{owner.runs=values;update();}));
    if(scope==="model_selection")node.append(
     ids(prefix,"configuration IDs",owner.configs,values=>{owner.configs=values;update();}),
     field(prefix+" selected configurations only",owner.winner_only || false,value=>{owner.winner_only=value;update();commit();},null,"checkbox"));
@@ -182,12 +183,28 @@
    else if(!data?.experiments?.length && !data?.artifact)node.append(make("p","cp-help","Choose an experiment for a row to list its dataset, data loader, results and hyperparameters."));
    return node;
   }
+  function labels(){
+   const found=[];
+   for(const row of view().options?.rows || [])for(const item of row.data?.experiments || [])
+    if(item?.label && !found.includes(item.label))found.push(item.label);
+   return found;
+  }
+  function only(data,label){
+   if(!label || !data?.experiments)return data;
+   return {...data,experiments:data.experiments.filter(item=>item?.label===label)};
+  }
   function valueEditor(prefix,value,row,update,rename=null){
    const node=make("div");
-   const data=value.data ?? row?.data ?? view().data ?? {};
+   const data=only(value.data ?? row?.data ?? view().data ?? {},value.experiment);
+   const named=labels();
+   if(value.data===undefined && value.kind!=="text" && value.kind!=="row_label" && (named.length>1 || value.experiment))
+    node.append(field(prefix+" reads experiment",value.experiment || "",label=>{
+     if(label)value.experiment=label;else delete value.experiment;update(value);commit();
+    },[["","Every experiment of the row"],...named.map(label=>[label,"Experiment labelled "+label])]));
    node.append(valuePicker(prefix,value,data,(spec,label,previous)=>{
     if(value.decimals!==undefined && spec.kind==="metric")spec.decimals=value.decimals;
     if(value.data!==undefined)spec.data=value.data;
+    if(value.experiment)spec.experiment=value.experiment;
     update(spec);rename?.(label,previous);commit();
    }));
    if(value.kind==="row_label" || value.kind==="property" || value.kind==="hyperparameter"){
@@ -199,10 +216,21 @@
    }else{
     const fields=make("div","cp-fields"),statistic=value.statistic || (value.kind==="metric" ? "mean":"unique");
     fields.append(field(prefix+" statistic",statistic,statistic=>{value.statistic=statistic;value.spread="none";update(value);commit();},
-     [["mean","Mean"],["median","Median"],["min","Minimum"],["max","Maximum"],["std","Sample standard deviation"],["count","Count"],["unique","Unique value(s)"],["first","First value"]]));
+     [["mean","Mean"],["median","Median"],["min","Minimum"],["max","Maximum"],["sum","Sum"],["std","Sample standard deviation"],["count","Count"],["unique","Unique value(s)"],["first","First value"]]));
     if(value.kind==="metric"){
+     const ctx=context(data,value.scope && value.scope!=="row" ? value.scope : "final_runs");
+     const number=(label,key,valid,fallback)=>field(prefix+" "+label,value[key] ?? fallback,text=>{
+      const parsed=Number(text);if(text==="" || parsed===fallback){delete value[key];update(value);commit();}
+      else if(valid(parsed)){value[key]=parsed;update(value);commit();}
+     },null,"number");
      fields.append(field(prefix+" uncertainty",value.spread || "none",spread=>{value.spread=spread;update(value);commit();},
       [["none","None"],["std","Population SD"],["sample_std","Sample SD"],["sem","Standard error"],["ci95","95% CI"],["stored","Supplied spread"]]),
+      field(prefix+" uncertainty style",value.style || "±",style=>{value.style=style;update(value);commit();},[["±","mean ± spread"],["()","mean (spread)"]]),
+      field(prefix+" per run, divided by",value.per || "",per=>{if(per)value.per=per;else delete value.per;update(value);commit();},
+       [["","Nothing"],...(ctx.quantities || []).filter(id=>id!==value.quantity).map(id=>[id,quantityLabel(ctx,id)])]),
+      number("unit divisor","divide_by",item=>item>0,1),
+      field(prefix+" relative to",value.relative_to || "",column=>{if(column)value.relative_to=column;else delete value.relative_to;update(value);commit();},
+       [["","Absolute value"],...(view().options?.columns || []).filter(item=>item.value!==value).map(item=>[item.id,"Ratio to the first row with the same "+(item.name || item.id)])]),
       field(prefix+" sampling unit",value.unit || "auto",unit=>{value.unit=unit;update(value);commit();},
        [["auto","Auto: outer folds when available, otherwise runs"],["run","Runs"],["outer_fold","Outer-fold means"]]),
       field(prefix+" decimals",value.decimals ?? 2,text=>{const number=Number(text);if(Number.isInteger(number) && number>=0 && number<=12){value.decimals=number;update(value);commit();}},null,"number"));
@@ -285,9 +313,26 @@
     card.classList.add("cp-builder-row");card.dataset.rowId=row.id;
     card.append(field(prefix+" name",row.name || "",name=>{row.name=name;commit();}),
      sourceField(prefix,row.data,data=>{row.data=data || {};}));
+    if(row.data?.experiments?.length){
+     const list=make("div","cp-fields"),experiments=row.data.experiments;
+     experiments.forEach((item,position)=>{
+      if(typeof item!=="object")return;
+      const line=make("div","cp-table-control-row"),name=prefix+" experiment "+(position+1);
+      line.append(field(name+" label · "+item.path,item.label || "",label=>{item.label=label;commit();}));
+      if(experiments.length>1)line.append(button("Remove "+name,()=>{experiments.splice(position,1);commit();}));
+      list.append(line);
+     });
+     const choices=((state.examplesMode ? state.exampleExperiments : state.experiments) || []).filter(item=>!experiments.some(other=>other?.path===item.path));
+     list.append(field(prefix+" add experiment","",path=>{
+      if(!path)return;const used=new Set(experiments.map(item=>item?.label));let number=experiments.length+1;
+      while(used.has("Experiment "+number))number++;
+      experiments.push({path,label:"Experiment "+number});commit();
+     },[["","Add another experiment, read by columns through its label…"],...choices.map(item=>[item.path,item.path])]));
+     card.append(list);
+    }
     if(row.data?.experiments?.length || row.data?.artifact || row.data?.evaluation){
      const runs=details(prefix+" run selection","row:"+row.id+":runs");
-     runs.append(make("p","cp-help","Restrict the outer folds, configurations or hyperparameter values read by this row's result columns."),
+     runs.append(make("p","cp-help","Restrict the outer folds, runs, configurations or hyperparameter values read by this row's result columns."),
       selection(prefix,row,row.data,"model_selection",()=>{}));
      card.append(runs);
     }
@@ -306,7 +351,8 @@
       if(column.value?.kind!=="row_label")card.append(button("Customize "+label,()=>{save(copy(column.value));expanded.add("cell:"+row.id+":"+column.id);commit();}));
      }else{
       const cell=details(label,"cell:"+row.id+":"+column.id);
-      if(typeof override==="object" && override!==null)cell.append(valueEditor(label,override,row,save));
+      if(typeof override==="object" && override!==null)
+       cell.append(valueEditor(label,override.kind ? override : {...copy(column.value || {kind:"text"}),...copy(override)},row,save));
       else cell.append(field(label,override ?? "",text=>{save(text);commit();}));
       cell.append(button("Use column value for "+label,()=>{save(undefined);commit();}));card.append(cell);
      }

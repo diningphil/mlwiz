@@ -1432,9 +1432,16 @@
   // Rendering and downloads
   // ------------------------------------------------------------------ //
 
-  function scheduleRender(delay, force = false) {
+  function scheduleRender(delay, force = false, refresh = false) {
     clearTimeout(state.renderTimer);
-    state.renderTimer = setTimeout(() => renderPreview(force), delay);
+    state.renderTimer = setTimeout(() => renderPreview(force, refresh), delay);
+  }
+
+  function dataState(info) {
+    if (!info || !info.stored) return "";
+    const when = new Date(info.stored * 1000).toLocaleString();
+    if (info.computed) return ` · data fetched from the experiments and stored ${when}`;
+    return ` · stored data from ${when}${info.outdated ? " (results changed since; Refresh data to update)" : ""}`;
   }
 
   const waitForRender = () => new Promise((resolve) => setTimeout(resolve, 500));
@@ -1469,7 +1476,7 @@
     }
   }
 
-  async function renderPreview(force = false) {
+  async function renderPreview(force = false, refresh = false) {
     if (!state.view) return;
     const token = ++state.renderToken;
     const document = currentDocument();
@@ -1478,11 +1485,11 @@
       status.textContent = "Add an experiment to render.";
       return;
     }
-    status.textContent = "Rendering…";
+    status.textContent = refresh ? "Fetching data from the experiments…" : "Rendering…";
     el("cp-preview").classList.add("cp-busy");
     try {
       let { job } = await post("/api/analysis/jobs/start", {
-        mode: "editor", document: document, examples: state.examplesMode, reuse: !force,
+        mode: "editor", document: document, examples: state.examplesMode, reuse: !force, refresh,
       });
       while (jobRunning(job)) {
         if (token !== state.renderToken) return;
@@ -1493,7 +1500,7 @@
       if (!job.result) throw new Error(job.errors.map((e) => e.message).join("\n") || "Render cancelled.");
       showResult(job.result, el("cp-preview"), {snapshot: document});
       el("cp-warnings").replaceChildren(...job.result.warnings.map((message) => make("li", "", message)));
-      status.textContent = `${job.result.rows.toLocaleString()} data rows · Rendered`;
+      status.textContent = `${job.result.rows.toLocaleString()} data rows · Rendered${dataState(job.result.data_info)}`;
       if (el("cp-notice").classList.contains("error")) notice("");
     } catch (error) {
       if (token !== state.renderToken) return;
@@ -1704,6 +1711,7 @@
       openDocument(next,{examples:state.examplesMode,savedId:state.savedId,viewIndex:state.viewIndex});
     });
     el("cp-render").addEventListener("click", () => scheduleRender(0, true));
+    el("cp-refresh-data").addEventListener("click", () => scheduleRender(0, true, true));
     el("cp-render-all").addEventListener("click", () => renderAllSaved(false));
     el("cp-render-missing").addEventListener("click", () => renderAllSaved(true));
     el("cp-cancel-render-all").addEventListener("click", cancelRenderAll);

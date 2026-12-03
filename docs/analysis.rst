@@ -30,6 +30,13 @@ requirements the selected experiments do not meet say why. Axis limits,
 scales, labels and the legend are re-rendered without re-reading results; data
 parameters (quantities, scope, grouping) re-extract and are cached.
 
+Extracted data is stored in the workspace (``data/``) for each plot, table and
+figure panel, so **Render** — also after restarting the dashboard — reuses it
+instead of reading the experiments again. **Refresh data** reads the
+experiments again and replaces the stored copy. When the result files of the
+experiments changed since the data was stored (new or rerun runs), the render
+says so; the status line tells whether the data was stored or just fetched.
+
 Every routine has a help panel (what it shows, what it needs, how to plot it,
 common pitfalls); the :doc:`analysis_routines` lists the same text with every
 parameter.
@@ -851,8 +858,39 @@ means it was never recorded for the selected runs. Metric cells reuse the native
 extractors and aggregation; test metrics are rejected in model-selection cells,
 and stored summaries keep their supplied mean, spread and count. Automatic
 sampling units use outer-fold means when several outer folds exist, otherwise
-runs. **Run selection** in a row restricts the outer folds, configurations and
-hyperparameter values its result columns read.
+runs. **Run selection** in a row restricts the outer folds, run IDs,
+configurations and hyperparameter values its result columns read; a null
+hyperparameter filter keeps runs without a value.
+
+A row may hold several labelled experiments, for instance the fixed, adaptive
+and proposed model trained on one dataset. A column's **reads experiment**
+picks one label, so a single row fills a column per model::
+
+    rows:
+      - id: dilbert
+        name: Dilbert
+        data:
+          experiments:
+            - {path: MLP/mlp_fixed_Dilbert, label: Fixed}
+            - {path: MLP/mlp_soap_Dilbert, label: SOAP}
+        cells:
+          soap: {runs: [2, 6, 7]}
+    columns:
+      - {id: dataset, name: Dataset, value: {kind: row_label}}
+      - id: fixed
+        name: Fixed
+        value: {kind: metric, quantity: result:test_main_score, experiment: Fixed}
+      - id: soap
+        name: SOAP
+        value: {kind: metric, quantity: result:test_main_score, experiment: SOAP}
+
+A cell override without ``kind`` changes only the listed settings of its
+column's value, here the final runs averaged for one cell. Metric values also
+accept ``statistic: sum``; ``per``, another quantity dividing each run's value
+before aggregation (width per layer); ``divide_by``, a unit divisor (60 for
+minutes, 1000 for thousands); ``style: "()"`` for ``mean (spread)``; and
+``relative_to``, a column whose text groups rows, which divides each value by
+the same value of the group's first row (search time relative to a baseline).
 
 Columns use their row's experiment. **Source and run selection** inside a column
 fixes a different source for every row, and **Customize** overrides a single
@@ -866,4 +904,4 @@ an explicit editable-copy action that copies the displayed values.
 The shared presentation controls still arrange the resulting table. CSV data
 for comparison tables contains per-cell sources, scopes, quantities,
 statistics, counts, sampling units and diagnostics. The saved definition retains
-the complete row/column bindings. Explicit Render fetches fresh values.
+the complete row/column bindings. **Refresh data** fetches fresh values.

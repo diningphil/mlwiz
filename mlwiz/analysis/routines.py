@@ -177,7 +177,7 @@ class SelectionParams:
     )
     where: dict = param(
         {},
-        'Keep runs whose hyperparameters equal these values, e.g. {"theta_prior_scale": 10}.',
+        'Keep runs whose hyperparameters equal these values, e.g. {"theta_prior_scale": 10}; null keeps runs without a value.',
         label="hyperparameter filter",
         widget="where",
         section="runs",
@@ -191,6 +191,8 @@ def _run_filter(params) -> dict[str, Any]:
 
 
 def _same_value(left: Any, right: Any) -> bool:
+    if right is None:
+        return left is None or isinstance(left, float) and math.isnan(left)
     if (
         isinstance(left, (int, float))
         and isinstance(right, (int, float))

@@ -70,6 +70,29 @@ test("rows are experiments and columns pick what MLWiz recorded about them",asyn
   assert.equal(h.field("Row 2 / Type").value,"Real-world");
  }finally{h.dom.window.close();}
 });
+test("a row holds labelled experiments and columns choose one of them",async()=>{
+ const doc=table();doc.options.rows[0].data={experiments:[{path:"fixed",label:"Fixed"}]};
+ doc.options.columns.push({id:"score",name:"Score",value:{kind:"metric",quantity:"result:test_main_score",scope:"final_runs"}});
+ doc.options.rows[0].cells={score:{runs:[2]}};
+ const h=setup(doc);
+ try{
+  await tick();h.change("Row 1 add experiment","adaptive");await tick();
+  const row=h.state.view.options.rows[0];
+  assert.deepEqual(clone(row.data.experiments),[{path:"fixed",label:"Fixed"},{path:"adaptive",label:"Experiment 2"}]);
+  h.change("Row 1 experiment 2 label · adaptive","AWN");assert.equal(row.data.experiments[1].label,"AWN");
+  h.choose("Column 3 reads experiment","Experiment labelled AWN");
+  const column=h.state.view.options.columns[2];assert.equal(column.value.experiment,"AWN");
+  h.change("Column 3 statistic","sum");h.change("Column 3 unit divisor","60");h.change("Column 3 uncertainty style","()");
+  h.choose("Column 3 relative to","Ratio to the first row with the same Dataset");
+  await tick();h.choose("Column 3 per run, divided by","Adaptive");
+  assert.deepEqual(clone(column.value),{kind:"metric",quantity:"result:test_main_score",scope:"final_runs",experiment:"AWN",
+   statistic:"sum",spread:"none",divide_by:60,style:"()",relative_to:"dataset",per:"result:adaptive_score"});
+  assert.deepEqual(clone(row.cells.score),{runs:[2]});
+  assert.equal(h.field("Row 1 / Score run IDs").value,"2");
+  assert.equal(h.field("Row 1 / Score reads experiment").value,"AWN");
+  h.change("Row 1 run IDs","1, 3");assert.deepEqual(clone(row.runs),[1,3]);
+ }finally{h.dom.window.close();}
+});
 test("column filters do not mutate a row's recorded-source selection",async()=>{
  const doc=table();doc.options.rows[0].data={artifact:"records",where:{Dataset:"A"}};
  doc.options.columns.push({id:"field",name:"Value",value:{kind:"field",field:"Value"}});

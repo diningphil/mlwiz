@@ -32,6 +32,7 @@ Files that project code writes into run folders are read with
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +57,8 @@ DERIVED_QUANTITIES = (
     "derived:epochs",
     "derived:elapsed_seconds",
 )
+# Derived quantities read from checkpoints or results, not from logged histories.
+STORED_DERIVED = {"derived:parameter_count", "derived:best_epoch", "derived:elapsed_seconds"}
 
 
 @dataclass(frozen=True)
@@ -97,6 +100,33 @@ class RunRef:
             self.inner_fold,
             self.run,
         )
+
+
+RESULT_FILES = (
+    "experiment_manifest.json",
+    "assessment_results.json",
+    "OUTER_FOLD_*/outer_results.json",
+    "OUTER_FOLD_*/MODEL_SELECTION/winner_config.json",
+    "OUTER_FOLD_*/MODEL_SELECTION/config_*/config_results.json",
+    "OUTER_FOLD_*/MODEL_SELECTION/config_*/INNER_FOLD_*/run_*/run_*_results.dill",
+    "OUTER_FOLD_*/final_run*/run_*_results.dill",
+)
+
+
+def results_fingerprint(experiments: Iterable[Path]) -> str:
+    """Hash of the files MLWiz writes when runs finish, to detect new or rerun results."""
+    digest = hashlib.sha256()
+    for experiment in sorted({str(Path(path)) for path in experiments}):
+        base = Path(experiment) / MODEL_ASSESSMENT
+        digest.update(experiment.encode())
+        for pattern in RESULT_FILES:
+            for path in sorted(base.glob(pattern)):
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                digest.update(f"{path.relative_to(base)}:{stat.st_mtime_ns}:{stat.st_size}".encode())
+    return digest.hexdigest()
 
 
 def find_experiments(root: Path) -> list[Path]:
@@ -522,11 +552,15 @@ def endpoint_values(
     patterns = _as_patterns(quantities)
     hp_patterns = [pattern for pattern in patterns if pattern.startswith("hp:")]
     hp_cache: dict = {}
+    histories = not all(
+        pattern.startswith(("result:", "hp:")) or pattern in STORED_DERIVED
+        for pattern in patterns
+    ) or (isinstance(at, str) and at.startswith(("max:", "min:")))
     rows = []
     for ref in iter_runs(source, scope, outer_folds, configs, inner_folds):
         identity = dict(zip(RUN_KEYS, ref.key()))
-        series = _run_series(ref)
-        best = artifacts.checkpoint_summary(ref.path) if at == "best" else None
+        series = _run_series(ref) if histories else []
+        best = artifacts.checkpoint_summary(ref.path) if at == "best" and histories else None
         run_at, run_origin = _extremum_epoch(series, at)
         for item in series:
             if item.get("unit", "epoch") != "epoch":

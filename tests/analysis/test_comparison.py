@@ -188,6 +188,75 @@ def test_explicit_null_hyperparameters_read_as_none(example_root, tmp_path):
     assert result.table.Prior.tolist() == ["none", "10.0", "10.0, none", "Unavailable"]
     error = result.data.set_index(["row", "column"]).error
     assert "not recorded" in error[("absent", "prior")]
+    unset = {**row("unset", [1, 2]), "where": {"prior": None}}
+    assert render.render(definition([unset], columns), root).table.Prior.tolist() == [
+        "none"
+    ]
+
+
+def test_columns_read_labelled_experiments_runs_ratios_and_units(example_root):
+    def points(path, quantity, scope="final_runs"):
+        source = extract.Source(path, example_root / path)
+        return extract.endpoint_values(source, [quantity], scope=scope)
+
+    score, size = "result:test_main_score", "derived:parameter_count"
+    first = points("fixed_mlp", score)
+    runs = [int(min(first.run))]
+    both = {
+        "experiments": [
+            {"path": "fixed_mlp", "label": "Fixed"},
+            {"path": "adaptive_mlp", "label": "Adaptive"},
+        ]
+    }
+    rows = [
+        {"id": "pair", "name": "Pair", "data": both, "cells": {"first": {"runs": runs}}},
+        {
+            "id": "adaptive",
+            "name": "Pair",
+            "data": {"experiments": [{"path": "adaptive_mlp", "label": "Adaptive"}]},
+        },
+    ]
+    columns = [
+        {"id": "group", "name": "Group", "value": {"kind": "row_label"}},
+        {
+            "id": "fixed",
+            "name": "Fixed",
+            "value": metric(score, experiment="Fixed", unit="run", spread="sample_std", style="()"),
+        },
+        {"id": "first", "name": "First run", "value": metric(score, experiment="Fixed", unit="run")},
+        {"id": "ratio", "name": "Ratio", "value": metric(score, per=score, unit="run")},
+        {
+            "id": "size",
+            "name": "Size (k)",
+            "value": metric(size, experiment="Adaptive", statistic="sum", unit="run", divide_by=1000),
+        },
+        {
+            "id": "relative",
+            "name": "Relative",
+            "value": metric(size, experiment="Adaptive", unit="run", relative_to="group"),
+        },
+    ]
+    result = render.render(definition(rows, columns), example_root)
+    cells = result.data.set_index(["row", "column"])
+    assert cells.loc[("pair", "fixed"), "value"] == pytest.approx(first.value.mean())
+    assert cells.loc[("pair", "fixed"), "text"].endswith(
+        f" ({first.value.std(ddof=1):.2f})"
+    )
+    assert cells.loc[("pair", "first"), "value"] == pytest.approx(
+        first[first.run.isin(runs)].value.mean()
+    )
+    assert cells.loc[("pair", "ratio"), "value"] == pytest.approx(1.0)
+    adaptive = points("adaptive_mlp", size)
+    assert cells.loc[("pair", "size"), "value"] == pytest.approx(adaptive.value.sum() / 1000)
+    assert cells.loc[("adaptive", "relative"), "value"] == pytest.approx(1.0)
+    assert "no experiment labelled 'Fixed'" in cells.loc[("adaptive", "fixed"), "error"]
+    assert cells.loc[("adaptive", "first"), "error"]
+    with pytest.raises(ValueError, match="relative_to"):
+        comparison.validate(
+            comparison.ComparisonParams(
+                rows=rows[1:], columns=[{"id": "x", "value": metric(score, relative_to="x")}]
+            )
+        )
 
 
 def _with_launch_artifacts(example_root, tmp_path):
@@ -382,7 +451,7 @@ def test_invalid_definitions_rejected(options):
         documents.parse({"table": "comparison", "options": options})
 
 
-def test_explicit_render_fetches_updated_native_values(
+def test_refresh_data_fetches_updated_native_values(
     example_root, tmp_path, monkeypatch
 ):
     import time
@@ -402,14 +471,21 @@ def test_explicit_render_fetches_updated_native_values(
         return frame
 
     monkeypatch.setattr(extract, "endpoint_values", updated)
-    job = service.start_render_job({"document": document, "reuse": False})["job"]
-    deadline = time.monotonic() + 10
-    while job["status"] == "running":
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
-        job = service.render_job(job["id"])["job"]
-    assert job["status"] == "finished", job["errors"]
-    assert job["result"]["html"] != baseline["html"]
+
+    def run(**payload):
+        job = service.start_render_job({"document": document, "reuse": False, **payload})["job"]
+        deadline = time.monotonic() + 10
+        while job["status"] == "running":
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+            job = service.render_job(job["id"])["job"]
+        assert job["status"] == "finished", job["errors"]
+        return job["result"]
+
+    assert run()["html"] == baseline["html"]
+    refreshed = run(refresh=True)
+    assert refreshed["html"] != baseline["html"] and refreshed["data_info"]["computed"]
+    assert run()["html"] == refreshed["html"]
 
 
 def test_unavailable_cell_reasons_survive_presentation_cache(example_root):

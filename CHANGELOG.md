@@ -8,6 +8,13 @@
   recorded about them (dataset, data splits, data loader, model and protocol
   properties, final-run or model-selection results and time, hyperparameters
   selected or tried), text typed by hand, and per-cell overrides
+- extracted data of every plot, table and figure panel is stored in the
+  workspace and reused by Render, also across dashboard restarts; **Refresh
+  data** recomputes it, and renders warn when the experiments' results changed
+- comparison rows with several labelled experiments read per column; run-ID
+  selection, null hyperparameter filters, partial cell overrides, sums, per-run
+  ratios of two quantities, unit divisors, `mean (spread)` style and values
+  relative to the first row of a group
 - shared table presentation schema and editor: column selection/order/labels,
   row filters and search, numeric sorting, grouping, unique-cell pivots,
   transposition, per-column formatting/alignment/highlights and appearance
@@ -18,6 +25,9 @@
   multiple values and clearing selections, plus plot-type controls on grid cards
 
 ### Fixed
+
+- comparison tables read each experiment's runs once per render, and endpoint
+  reads of stored results no longer load every logged history
 
 - plot-specific controls now live inside their collapsible panel card, separate
   from figure layout; source labels distinguish measurement collections from

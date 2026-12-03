@@ -257,8 +257,6 @@ class AnalysisService:
         return self.jobs.read(job_id, mode)
 
     def start_render_job(self, payload):
-        if payload.get("reuse") is False:
-            self.cache.clear()
         return self.jobs.start(payload)
 
     def cancel_render_job(self, payload):
@@ -272,7 +270,9 @@ class AnalysisService:
         documents.validate(document, root)
         workspace = self.input_workspace(bool(payload.get("examples")))
         kind = documents.kind(document)
-        result = render.render(document, root, workspace, self.cache, self._context_for)
+        cache = self.cache.refreshed() if payload.get("refresh") else self.cache
+        result = render.render(document, root, workspace, cache, self._context_for)
+        data_info = getattr(result, "data_info", {})
         if kind == registry.TABLE:
             import base64
             from mlwiz.analysis import tables,comparison
@@ -292,6 +292,7 @@ class AnalysisService:
                 "latex": render.table_text(result.table, "latex"),
                 "rows": len(result.data),
                 "warnings": result.warnings,
+                "data_info": data_info,
                 "document": documents.relative_paths(document, root),
             }
         fmt = payload.get("format", "svg")
@@ -321,6 +322,7 @@ class AnalysisService:
             "image": image_payload,
             "rows": len(result.data),
             "warnings": result.warnings,
+            "data_info": data_info,
             "document": documents.relative_paths(document, root),
         }
 

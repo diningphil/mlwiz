@@ -15,25 +15,32 @@ from mlwiz.analysis.profile import NULL_TEXT
 
 KINDS = {"row_label", "text", "property", "metric", "hyperparameter", "field"}
 HYPERPARAMETER_VALUES = {"selected", "tried"}
-STATISTICS = {"mean", "median", "min", "max", "std", "count", "unique", "first"}
+STATISTICS = {"mean", "median", "min", "max", "std", "sum", "count", "unique", "first"}
 SCOPES = {"final_runs", "model_selection"}
+STYLES = {"±", "()"}
 VALUE_KEYS = {
     "kind",
     "text",
     "quantity",
+    "per",
     "path",
     "field",
     "data",
+    "experiment",
     "scope",
     "where",
     "configs",
     "outer_folds",
+    "runs",
     "winner_only",
     "at",
     "statistic",
     "spread",
     "unit",
     "decimals",
+    "divide_by",
+    "style",
+    "relative_to",
     "values",
 }
 ROW_KEYS = {
@@ -44,6 +51,7 @@ ROW_KEYS = {
     "where",
     "configs",
     "outer_folds",
+    "runs",
     "winner_only",
     "cells",
 }
@@ -91,17 +99,26 @@ def validate(params, root=None):
             column["id"] for column in params.columns
         }:
             raise ValueError("Cell overrides must refer to existing columns.")
-        for value in row.get("cells", {}).values():
+        columns = {column["id"]: column for column in params.columns}
+        for name, value in row.get("cells", {}).items():
             if isinstance(value, dict):
+                if "kind" not in value:
+                    value = {**columns[name].get("value", {"kind": "text"}), **value}
                 _value(value, root)
             elif not _scalar(value):
                 raise ValueError(
                     "Manual cell values must be text, finite numbers or empty."
                 )
+    ids = {column["id"] for column in params.columns}
     for column in params.columns:
         if set(column) - {"id", "name", "value"}:
             raise ValueError("Unknown table column settings.")
-        _value(column.get("value", {"kind": "text"}), root)
+        value = column.get("value", {"kind": "text"})
+        _value(value, root)
+        if "relative_to" in value and (
+            value["relative_to"] not in ids or value["relative_to"] == column["id"]
+        ):
+            raise ValueError("relative_to must name another column that groups rows.")
 
 
 def _scalar(value):
@@ -120,7 +137,7 @@ def _selection(value, root, row=False):
         raise ValueError("Use model_selection, final_runs or the row's scope.")
     if not isinstance(value.get("where", {}), dict):
         raise ValueError("Hyperparameter filters must be an object.")
-    for key in ("configs", "outer_folds"):
+    for key in ("configs", "outer_folds", "runs"):
         if not isinstance(value.get(key, []), list) or any(
             type(item) is not int or item < 1 for item in value.get(key, [])
         ):
@@ -157,13 +174,23 @@ def _value(value, root):
         or not 0 <= value.get("decimals", 2) <= 12
     ):
         raise ValueError("Cell decimals must be between 0 and 12.")
-    for name in ("text", "quantity", "path", "field"):
+    for name in ("text", "quantity", "per", "path", "field", "experiment", "relative_to"):
         if name in value and not isinstance(value[name], str):
             raise ValueError(f"{name} must be text.")
+    divisor = value.get("divide_by", 1)
+    if (
+        not isinstance(divisor, (int, float))
+        or isinstance(divisor, bool)
+        or not math.isfinite(divisor)
+        or divisor <= 0
+    ):
+        raise ValueError("divide_by must be a positive number.")
+    if value.get("style", "±") not in STYLES:
+        raise ValueError("Uncertainty style must be ± or ().")
     if value.get("values", "selected") not in HYPERPARAMETER_VALUES:
         raise ValueError("Hyperparameter values must be selected or tried.")
     if value.get("kind") == "metric" and any(
-        char in value.get("quantity", "") for char in "*?["
+        char in value.get("quantity", "") + value.get("per", "") for char in "*?["
     ):
         raise ValueError("A metric column must select one quantity, not a wildcard.")
 
@@ -174,16 +201,27 @@ def effective(row, column, fallback):
         if not isinstance(override, dict):
             return {"kind": "text", "text": "" if override is None else str(override)}
         value = copy.deepcopy(override)
+        if "kind" not in value:
+            value = {**copy.deepcopy(column.get("value", {"kind": "text"})), **value}
     else:
         value = copy.deepcopy(column.get("value", {"kind": "text"}))
     value["data"] = copy.deepcopy(value.get("data", row.get("data", fallback)))
+    label = value.pop("experiment", "")
+    if label and isinstance(value["data"], dict):
+        value["data"]["experiments"] = [
+            item
+            for item in value["data"].get("experiments", [])
+            if isinstance(item, dict) and item.get("label") == label
+        ]
+        if not value["data"]["experiments"]:
+            value["missing_experiment"] = label
     value["scope"] = (
         row.get("scope", "final_runs")
         if value.get("scope", "row") == "row"
         else value["scope"]
     )
     value["where"] = {**row.get("where", {}), **value.get("where", {})}
-    for key in ("configs", "outer_folds", "winner_only"):
+    for key in ("configs", "outer_folds", "runs", "winner_only"):
         value.setdefault(
             key, copy.deepcopy(row.get(key, False if key == "winner_only" else []))
         )
@@ -197,6 +235,22 @@ def effective(row, column, fallback):
         value["configs"] = []
         value["winner_only"] = False
     return value
+
+
+def source_paths(params, fallback, root):
+    """Experiment folders read by any cell of the table."""
+    paths = set()
+    for row in params.rows:
+        for column in params.columns:
+            value = effective(row, column, fallback)
+            if value["kind"] in {"text", "row_label"} or not value.get("data"):
+                continue
+            try:
+                selection = documents.Data.parse(value["data"], root)
+            except ValueError:
+                continue
+            paths.update(str(source.path) for source in selection.experiments)
+    return sorted(paths)
 
 
 def input_revision(params, fallback, root, workspace):
@@ -230,24 +284,64 @@ def input_revision(params, fallback, root, workspace):
     return hashlib.sha256("|".join(revisions).encode()).hexdigest() if revisions else ""
 
 
-def _context(value, ctx):
+def _context_key(value):
+    kind = "records" if value["kind"] == "field" else "summary"
+    return json.dumps([kind, value["data"]], sort_keys=True, default=str)
+
+
+def _context(value, ctx, memo=None):
     from mlwiz.analysis import render
 
     kind = "records" if value["kind"] == "field" else "summary"
-    return render._context(
+    key = _context_key(value)
+    if memo is not None and key in memo:
+        return memo[key]
+    local = render._context(
         documents.parse({"table": kind, "data": value["data"]}, ctx.root),
         ctx.root,
         ctx.workspace,
     )
+    if memo is not None:
+        reads = {}
+        original = local.read
+
+        batch = memo.get(("quantities", key), set())
+
+        def read(extractor, **selection):
+            wanted = None
+            if extractor is extract.endpoint_values and batch:
+                wanted = list(selection["quantities"])
+                selection = {**selection, "quantities": sorted(batch | set(wanted))}
+            name = json.dumps(
+                [extractor.__module__, extractor.__qualname__, selection],
+                sort_keys=True,
+                default=str,
+            )
+            if name not in reads:
+                reads[name] = original(extractor, **selection)
+            frame = reads[name]
+            return (frame if wanted is None else frame[frame.quantity.isin(wanted)]).copy()
+
+        local.read = read
+        memo[key] = local
+    return local
 
 
-def _read(value, ctx):
+def _read(value, ctx, memo=None):
     from mlwiz.analysis import routines
 
     kind = value["kind"]
     if kind == "text":
         return value.get("text", ""), None, None, 0, "manual"
-    local = _context(value, ctx)
+    if value.get("missing_experiment"):
+        raise ValueError(
+            f"This row has no experiment labelled {value['missing_experiment']!r}."
+        )
+    if value.get("runs") and kind not in {"metric", "hyperparameter"}:
+        raise ValueError("Run IDs select metric or hyperparameter cells.")
+    if (value.get("per") or value.get("divide_by", 1) != 1) and kind != "metric":
+        raise ValueError("Ratios and unit divisions apply to metric cells.")
+    local = _context(value, ctx, memo)
     if kind == "property":
         return _property(value, local)
     scope = value["scope"]
@@ -288,6 +382,11 @@ def _read(value, ctx):
         split == "test" or quantity.split(":")[-1].casefold().startswith("test_")
     ):
         raise ValueError("Test metrics are unavailable for model-selection cells.")
+    divisor = value.get("divide_by", 1)
+    style = value.get("style", "±")
+    stored = quantity.startswith("assessment:") or local.input_schema.get("kind") == "summary"
+    if stored and (value.get("per") or value.get("runs")):
+        raise ValueError("Stored aggregates have no per-run values to select or divide.")
     if quantity.startswith("assessment:"):
         if scope != "final_runs":
             raise ValueError("Assessment aggregates belong to final runs.")
@@ -311,12 +410,13 @@ def _read(value, ctx):
             raise ValueError(
                 "Assessment cells retain their recorded standard deviation."
             )
+        mean, width = float(row.value) / divisor, float(row["std"]) / divisor
         return (
             routines._format(
-                row.value, row["std"], value.get("decimals", 2), spread != "none"
+                mean, width, value.get("decimals", 2), spread != "none", style
             ),
-            float(row.value),
-            float(row["std"]) if spread != "none" else None,
+            mean,
+            width if spread != "none" else None,
             None,
             "reported",
         )
@@ -342,26 +442,37 @@ def _read(value, ctx):
             )
         if spread not in {"none", "stored", row.spread_type}:
             raise ValueError("Requested uncertainty differs from the stored summary.")
+        mean, width = float(row["mean"]) / divisor, float(row.spread_value) / divisor
         return (
             routines._format(
-                row["mean"],
-                row.spread_value,
-                value.get("decimals", 2),
-                spread != "none",
+                mean, width, value.get("decimals", 2), spread != "none", style
             ),
-            float(row["mean"]),
-            float(row.spread_value) if spread != "none" else None,
+            mean,
+            width if spread != "none" else None,
             int(row.n),
             "reported",
         )
-    frame = local.read(
-        extract.endpoint_values,
-        quantities=[quantity],
-        scope=scope,
-        at=value.get("at", "best"),
-        **routines._run_filter(selection),
-    )
-    frame = routines._restrict(frame, local, selection, []).dropna(subset=["value"])
+    def endpoints(name):
+        frame = local.read(
+            extract.endpoint_values,
+            quantities=[name],
+            scope=scope,
+            at=value.get("at", "best"),
+            **routines._run_filter(selection),
+        )
+        frame = routines._restrict(frame, local, selection, []).dropna(subset=["value"])
+        if value.get("runs"):
+            frame = frame[frame.run.isin(value["runs"])]
+        return frame
+
+    frame = endpoints(quantity)
+    if value.get("per"):
+        keys = [key for key in extract.RUN_KEYS if key in frame]
+        denominator = endpoints(value["per"])[keys + ["value"]]
+        frame = frame.merge(denominator, on=keys, suffixes=("", "_per"))
+        frame = frame[frame.value_per.ne(0)]
+        frame["value"] = frame.value / frame.value_per
+    frame = frame.assign(value=frame.value / divisor)
     unit = value.get("unit", "auto")
     actual_unit = "run"
     if unit == "outer_fold" or unit == "auto" and frame.outer_fold.nunique() > 1:
@@ -402,6 +513,8 @@ def _hyperparameter(value, local, selection):
         extract.runs_table, scope=selection.scope, **routines._run_filter(selection)
     )
     frame = routines._restrict(frame, local, selection, [column])
+    if value.get("runs"):
+        frame = frame[frame.run.isin(value["runs"])]
     if column not in frame:
         raise ValueError(f"Hyperparameter {path!r} is unavailable.")
     nulls = extract.explicit_nulls(frame, column)
@@ -447,6 +560,7 @@ def _statistic(values, statistic, value):
                 width,
                 value.get("decimals", 2),
                 spread != "none" and len(numeric) > 1,
+                value.get("style", "±"),
             ),
             mean,
             width if spread != "none" else None,
@@ -462,6 +576,7 @@ def _statistic(values, statistic, value):
         "median": numeric.median,
         "min": numeric.min,
         "max": numeric.max,
+        "sum": numeric.sum,
         "std": lambda: numeric.std(ddof=1),
     }[statistic]()
     return (
@@ -473,20 +588,64 @@ def _statistic(values, statistic, value):
 
 
 def data(ctx, params):
+    from mlwiz.analysis import routines
+
     validate(params, ctx.root)
     records = []
-    cache = {}
+    cache, memo = {}, {}
+    columns = {column["id"]: column for column in params.columns}
     for row in params.rows:
         for column in params.columns:
             value = effective(row, column, ctx.data_selection)
-            key = json.dumps(value, sort_keys=True, default=str)
+            if value["kind"] == "metric" and value.get("quantity", "")[:11] != "assessment:":
+                wanted = memo.setdefault(("quantities", _context_key(value)), set())
+                wanted.update(item for item in (value.get("quantity"), value.get("per")) if item)
+
+    def read(row, value):
+        if value["kind"] == "row_label":
+            return (row.get("name", row["id"]), None, None, 0, "manual")
+        key = json.dumps(value, sort_keys=True, default=str)
+        if key not in cache:
+            cache[key] = _read(value, ctx, memo)
+        return cache[key]
+
+    def group(row, column_id):
+        value = effective(row, columns[column_id], ctx.data_selection)
+        value.pop("relative_to", None)
+        try:
+            return read(row, value)[0]
+        except (ValueError, LookupError, OSError, KeyError):
+            return None
+
+    def relative(row, column, value):
+        reference = value.pop("relative_to")
+        text, number, _, count, unit = read(row, value)
+        label = group(row, reference)
+        base = next(item for item in params.rows if group(item, reference) == label)
+        baseline = effective(base, column, ctx.data_selection)
+        baseline.pop("relative_to", None)
+        denominator = read(base, baseline)[1]
+        if number is None or not denominator:
+            raise ValueError(
+                "A relative value needs numbers here and in the first row of its group."
+            )
+        ratio = number / denominator
+        return (
+            routines._format(ratio, None, value.get("decimals", 2), False),
+            ratio,
+            None,
+            count,
+            unit,
+        )
+
+    for row in params.rows:
+        for column in params.columns:
+            value = effective(row, column, ctx.data_selection)
             try:
-                if value["kind"] == "row_label":
-                    result = (row.get("name", row["id"]), None, None, 0, "manual")
-                elif key in cache:
-                    result = cache[key]
+                if "relative_to" in value:
+                    result = relative(row, column, value)
                 else:
-                    result = cache.setdefault(key, _read(value, ctx))
+                    result = read(row, value)
                 text, number, spread, count, unit = result
                 error = ""
             except (ValueError, LookupError, OSError, KeyError) as failure:
@@ -522,11 +681,14 @@ def data(ctx, params):
                                 "where",
                                 "configs",
                                 "outer_folds",
+                                "runs",
                                 "winner_only",
                                 "at",
                                 "statistic",
                                 "spread",
                                 "unit",
+                                "per",
+                                "divide_by",
                             ]
                             if key in value
                         },

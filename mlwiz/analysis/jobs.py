@@ -71,6 +71,7 @@ class RenderJobs:
                 if (
                     mode == "editor"
                     and payload.get("reuse", True)
+                    and not payload.get("refresh")
                     and job["items"] == items
                     and job["examples"] == examples
                     and job.get("input_revision", "") == revision
@@ -91,6 +92,7 @@ class RenderJobs:
                 mode=mode,
                 items=items,
                 examples=examples,
+                refresh=bool(payload.get("refresh")),
                 input_revision=revision,
                 status="running",
                 completed=0,
@@ -117,7 +119,12 @@ class RenderJobs:
                 )
             try:
                 result = self.execute(
-                    {"document": document, "examples": job["examples"], "format": "svg" if job["mode"] == "editor" else "png"}
+                    {
+                        "document": document,
+                        "examples": job["examples"],
+                        "refresh": job.get("refresh", False),
+                        "format": "svg" if job["mode"] == "editor" else "png",
+                    }
                 )
                 if not result["rows"]:
                     raise ValueError(

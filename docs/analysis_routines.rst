@@ -33,7 +33,7 @@ How logged quantities evolve during training: the mean over runs with a band for
 - ``outer_folds`` (default ``[]``): Outer folds to include (empty: all).
 - ``winner_only`` (default ``False``): Model-selection scope: keep only each fold's selected configuration.
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
-- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
+- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}; null keeps runs without a value.
 - ``xmin`` (default ``None``): Lower x-axis limit (empty: automatic).
 - ``xmax`` (default ``None``): Upper x-axis limit (empty: automatic).
 - ``ymin`` (default ``None``): Lower y-axis limit (empty: automatic).
@@ -117,7 +117,7 @@ The search grid at a glance: one cell per combination of two hyperparameters, co
 - ``outer_folds`` (default ``[]``): Outer folds to include (empty: all).
 - ``winner_only`` (default ``False``): Model-selection scope: keep only each fold's selected configuration.
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
-- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
+- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}; null keeps runs without a value.
 - ``xmin`` (default ``None``): Lower x-axis limit (empty: automatic).
 - ``xmax`` (default ``None``): Upper x-axis limit (empty: automatic).
 - ``ymin`` (default ``None``): Lower y-axis limit (empty: automatic).
@@ -164,7 +164,7 @@ How a value changes with one hyperparameter: the mean over runs at each hyperpar
 - ``outer_folds`` (default ``[]``): Outer folds to include (empty: all).
 - ``winner_only`` (default ``False``): Model-selection scope: keep only each fold's selected configuration.
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
-- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
+- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}; null keeps runs without a value.
 - ``xmin`` (default ``None``): Lower x-axis limit (empty: automatic).
 - ``xmax`` (default ``None``): Upper x-axis limit (empty: automatic).
 - ``ymin`` (default ``None``): Lower y-axis limit (empty: automatic).
@@ -205,7 +205,7 @@ Lists the frontier of the Pareto frontier plot, so the selected trade-offs can b
 - ``outer_folds`` (default ``[]``): Outer folds to include (empty: all).
 - ``winner_only`` (default ``False``): Model-selection scope: keep only each fold's selected configuration.
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
-- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
+- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}; null keeps runs without a value.
 - ``objectives`` (default ``[]``): Objectives as max:<quantity> or min:<quantity>; a point is on the frontier when no other point is at least as good in every objective and better in one.
 - ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``level`` (default ``'config'``): One point per configuration (mean over its runs) or per run. One of ``config``, ``run``.
@@ -243,7 +243,7 @@ Trade-offs between two or more objectives: the frontier holds the points that no
 - ``outer_folds`` (default ``[]``): Outer folds to include (empty: all).
 - ``winner_only`` (default ``False``): Model-selection scope: keep only each fold's selected configuration.
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
-- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
+- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}; null keeps runs without a value.
 - ``objectives`` (default ``[]``): Objectives as max:<quantity> or min:<quantity>; a point is on the frontier when no other point is at least as good in every objective and better in one.
 - ``at`` (default ``'best'``): Epoch for histories: best (checkpoint), last, an epoch number, or max:<quantity> / min:<quantity> (last epoch where that history peaks; a validation history, or training when there is no validation data).
 - ``level`` (default ``'config'``): One point per configuration (mean over its runs) or per run. One of ``config``, ``run``.
@@ -304,7 +304,7 @@ How one value is distributed across runs: box, violin, strip, histogram or bar w
 - ``outer_folds`` (default ``[]``): Outer folds to include (empty: all).
 - ``winner_only`` (default ``False``): Model-selection scope: keep only each fold's selected configuration.
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
-- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
+- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}; null keeps runs without a value.
 - ``xmin`` (default ``None``): Lower x-axis limit (empty: automatic).
 - ``xmax`` (default ``None``): Upper x-axis limit (empty: automatic).
 - ``ymin`` (default ``None``): Lower y-axis limit (empty: automatic).
@@ -382,7 +382,7 @@ How performance (or any value) scales with the amount of training data each run 
 - ``outer_folds`` (default ``[]``): Outer folds to include (empty: all).
 - ``winner_only`` (default ``False``): Model-selection scope: keep only each fold's selected configuration.
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
-- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
+- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}; null keeps runs without a value.
 - ``xmin`` (default ``None``): Lower x-axis limit (empty: automatic).
 - ``xmax`` (default ``None``): Upper x-axis limit (empty: automatic).
 - ``ymin`` (default ``None``): Lower y-axis limit (empty: automatic).
@@ -501,7 +501,7 @@ Two values of each run (or each configuration's mean) against each other.
 - ``outer_folds`` (default ``[]``): Outer folds to include (empty: all).
 - ``winner_only`` (default ``False``): Model-selection scope: keep only each fold's selected configuration.
 - ``configs`` (default ``[]``): Model-selection scope: configuration ids to include (empty: all).
-- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}.
+- ``where`` (default ``{}``): Keep runs whose hyperparameters equal these values, e.g. {"theta\_prior\_scale": 10}; null keeps runs without a value.
 - ``xmin`` (default ``None``): Lower x-axis limit (empty: automatic).
 - ``xmax`` (default ``None``): Upper x-axis limit (empty: automatic).
 - ``ymin`` (default ``None``): Lower y-axis limit (empty: automatic).

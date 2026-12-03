@@ -11,6 +11,7 @@ Layout::
     items/<id>.json         saved items, with created/updated timestamps
     evaluations/<name>/<key>.csv + .json   evaluator outputs and their inputs
     previews/<hash>.json    last rendered PNG and timestamp per exact document
+    data/<hash>.pkl + .json extracted data per view, reused until refreshed
     renders/                files written by "save render"
 """
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pickle
 import re
 import tempfile
 import time
@@ -178,6 +180,31 @@ class Workspace:
             json.dumps({**metadata, "written": time.time()}, indent=2, default=str),
         )
         return data_path
+
+    def _data_paths(self, key: str) -> tuple[Path, Path]:
+        name = hashlib.sha256(key.encode()).hexdigest()
+        return self.folder / "data" / f"{name}.pkl", self.folder / "data" / f"{name}.json"
+
+    def write_data(self, key: str, frame: pd.DataFrame, metadata: dict[str, Any]) -> None:
+        """Store the extracted data of a view, reused until explicitly refreshed."""
+        data_path, meta_path = self._data_paths(key)
+        data_path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(dir=data_path.parent, prefix=f".{data_path.name}.")
+        os.close(handle)
+        try:
+            frame.to_pickle(temporary)
+            os.replace(temporary, data_path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+        _atomic_write(meta_path, json.dumps({"stored": time.time(), **metadata}, default=str))
+
+    def read_data(self, key: str) -> Optional[tuple[pd.DataFrame, dict[str, Any]]]:
+        data_path, meta_path = self._data_paths(key)
+        try:
+            return pd.read_pickle(data_path), json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, EOFError, ImportError, AttributeError, pickle.UnpicklingError):
+            return None
 
     def read_evaluation(self, name: str, key: str) -> Optional[pd.DataFrame]:
         data_path, _ = self.evaluation_paths(name, key)
