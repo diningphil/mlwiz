@@ -272,7 +272,12 @@ def _read(value, ctx):
         frame = routines._restrict(frame, local, selection, ["hp." + path])
         if "hp." + path not in frame:
             raise ValueError(f"Hyperparameter {path!r} is unavailable.")
-        return (*_statistic(frame["hp." + path].dropna(), statistic, value), "run")
+        values = frame["hp." + path].dropna()
+        if values.empty and not frame.empty:
+            raise ValueError(
+                f"Hyperparameter {path!r} is not set in the selected runs."
+            )
+        return (*_statistic(values, statistic, value), "run")
     quantity = value.get("quantity", "")
     if not quantity:
         raise ValueError("Choose a metric.")

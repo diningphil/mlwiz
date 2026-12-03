@@ -143,6 +143,33 @@ def test_hyperparameters_filters_and_cell_override(example_root):
     assert changed.data[changed.data.column == "value"].kind.iloc[0] == "text"
 
 
+
+def test_hyperparameter_unset_in_selected_runs_is_explained(
+    example_root, monkeypatch
+):
+    original = extract.runs_table
+
+    def runs_table(*args, **kwargs):
+        frame = original(*args, **kwargs)
+        frame["hp.prior"] = frame.config.map({1: None}).astype(object)
+        return frame
+
+    monkeypatch.setattr(extract, "runs_table", runs_table)
+    row = {
+        "id": "row",
+        "data": {"experiments": ["fixed_mlp"]},
+        "scope": "model_selection",
+        "configs": [1],
+    }
+    column = {
+        "id": "prior",
+        "name": "Prior",
+        "value": {"kind": "hyperparameter", "path": "prior"},
+    }
+    result = render.render(definition([row], [column]), example_root)
+    assert result.table.Prior.iloc[0] == "Unavailable"
+    assert "not set in the selected runs" in result.data.error.iloc[0]
+
 def test_test_metrics_are_not_read_for_model_selection(example_root):
     document = definition(
         [{"id": "a", "data": {"experiments": ["fixed_mlp"]}}],
