@@ -70,9 +70,15 @@ def observations() -> pd.DataFrame:
 
 
 def build(root: Path, workspace) -> None:
-    marker = workspace.folder / ".stored-input-examples-v1"
+    marker = workspace.folder / ".stored-input-examples-v2"
     if marker.is_file():
         return
+    from mlwiz.analysis import tables
+    tables.import_records(workspace,"demo.records",pd.DataFrame({
+        "Dataset":["Moon","Moon","Spiral","Spiral"],
+        "Model":["Fixed","Adaptive","Fixed","Adaptive"],
+        "Accuracy":[86.2,90.4,81.1,88.3],"Parameters":[12000,8200,12000,9400]
+    }),{"title":"Synthetic benchmark comparison","synthetic":True})
     frame = observations()
     inputs.import_frame(
         workspace, "demo.compression", frame, SCHEMA, {"synthetic": True}

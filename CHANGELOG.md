@@ -4,6 +4,12 @@
 
 ### Added
 
+- shared table presentation schema and editor: column selection/order/labels,
+  row filters and search, numeric sorting, grouping, unique-cell pivots,
+  transposition, per-column formatting/alignment/highlights and appearance
+- generic recorded tables, persistent saved-table thumbnails and PNG/SVG/PDF
+  exports; missing-preview jobs now include tables
+
 - per-plot data-column filters for datasets, cohorts and sweep settings, including
   multiple values and clearing selections, plus plot-type controls on grid cards
 

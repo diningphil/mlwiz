@@ -186,6 +186,7 @@ class View:
     visible: bool = True
     show: dict[str, bool] = field(default_factory=dict)
     objects: dict = field(default_factory=dict)
+    presentation: dict = field(default_factory=dict)
 
     @property
     def kind(self):
@@ -229,7 +230,7 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
     if not isinstance(payload, dict):
         raise ValueError("An analysis document must be a mapping.")
     shared = defaults or {}
-    common = {"name", "description", "data", "style", "objects"}
+    common = {"name", "description", "data", "style", "objects", "presentation"}
     from mlwiz.analysis import interaction
 
     interaction.validate(payload.get("objects", {}))
@@ -258,6 +259,8 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
         raise ValueError("style must be a mapping.")
     inherited_style = {**shared.get("style", {}), **own_style}
     style = _validate_style(inherited_style)
+    if is_figure and "presentation" in payload:
+        raise ValueError("presentation controls apply to individual tables only.")
     if is_figure:
         children = payload["views"]
         if not isinstance(children, list) or not children:
@@ -313,6 +316,10 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
         definition = registry.get(payload[selectors[0]], selectors[0])
     except KeyError as error:
         raise ValueError(error.args[0]) from error
+    from mlwiz.analysis import tables
+    presentation=tables.validate(payload.get("presentation"))
+    if presentation and definition.kind!="table":
+        raise ValueError("presentation controls apply to tables only.")
     data = Data.parse(payload.get("data", shared.get("data", {})), root)
     options = registry.parse_params(definition.params, payload.get("options"))
     visible = payload.get("visible", True)
@@ -339,6 +346,7 @@ def parse(payload, root=None, *, defaults=None) -> View | Figure:
         visible=visible,
         show=dict(show),
         objects=copy.deepcopy(payload.get("objects", {})),
+        presentation=presentation,
     )
 
 
@@ -405,6 +413,7 @@ def identity(document, root=None):
     return {
         "definition": document.definition.name,
         "kind": document.kind,
+        **({"presentation": document.presentation} if document.presentation else {}),
         "visible": document.visible,
         "show": document.show,
         **({"objects": document.objects} if document.objects else {}),

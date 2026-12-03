@@ -538,6 +538,19 @@ Two values of each run (or each configuration's mean) against each other.
 Tables
 ------
 
+``records`` (table): Recorded table
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Present an imported table without recomputing its published values.
+
+**How to**
+
+- Choose a records-table source, then configure its columns and layout.
+
+**Pitfalls**
+
+- Pivot cells must be unique; no implicit averaging is performed.
+
 ``summary`` (table): Summary table
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

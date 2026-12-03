@@ -1,0 +1,506 @@
+"""Shared table inputs, presentation and image rendering.
+
+Presentation never changes the source measurements or silently aggregates
+precomputed values. A pivot requires unique cells.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+
+import pandas as pd
+
+DEFAULTS = {
+    "columns": [],
+    "labels": {},
+    "formats": {},
+    "where": {},
+    "search": "",
+    "sort": [],
+    "group_by": [],
+    "pivot": {},
+    "transpose": False,
+    "limit": 0,
+    "caption": "",
+    "font_size": 9,
+    "row_height": 1.4,
+    "striped": True,
+}
+_FORMATS = {"decimals", "style", "prefix", "suffix", "align", "highlight"}
+_STYLES = {"plain", "thousands", "millions", "percent", "scientific"}
+_NUMBER = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+_VALUE = re.compile(
+    r"^" + _NUMBER + r"(?:\s*(?:±\s*" + _NUMBER + r"|\(\s*" + _NUMBER + r"\s*\)))?$"
+)
+
+
+def schema():
+    """Common presentation schema, exposed for every registered table."""
+    types = {
+        list: "array",
+        dict: "object",
+        str: "string",
+        bool: "boolean",
+        int: "integer",
+        float: "number",
+    }
+    properties = {
+        name: {"type": types[type(default)], "default": copy.deepcopy(default)}
+        for name, default in DEFAULTS.items()
+    }
+    for name in ("columns", "group_by"):
+        properties[name]["items"] = {"type": "string"}
+    properties["formats"]["description"] = (
+        "Column name to decimals, style, prefix, suffix, align and highlight."
+    )
+    properties["pivot"]["description"] = (
+        "Distinct rows, columns and value names; cells must be unique."
+    )
+    return {"type": "object", "properties": properties, "additionalProperties": False}
+
+
+def validate(payload=None):
+    if payload is None:
+        return {}
+    if not isinstance(payload, dict) or set(payload) - set(DEFAULTS):
+        raise ValueError("Unknown table presentation fields or invalid object.")
+    value = copy.deepcopy(payload)
+    for name in ("columns", "group_by"):
+        items = value.get(name, [])
+        if (
+            not isinstance(items, list)
+            or any(not isinstance(item, str) for item in items)
+            or len(set(items)) != len(items)
+        ):
+            raise ValueError(f"presentation.{name} must contain distinct column names.")
+    for name in ("labels", "formats", "where", "pivot"):
+        if not isinstance(value.get(name, {}), dict):
+            raise ValueError(f"presentation.{name} must be an object.")
+    if any(not isinstance(label, str) for label in value.get("labels", {}).values()):
+        raise ValueError("Column labels must be text.")
+    for name in ("search", "caption"):
+        if not isinstance(value.get(name, ""), str):
+            raise ValueError(f"presentation.{name} must be text.")
+    for name in ("transpose", "striped"):
+        if not isinstance(value.get(name, DEFAULTS[name]), bool):
+            raise ValueError(f"presentation.{name} must be true or false.")
+    limit = value.get("limit", 0)
+    if type(limit) is not int or not 0 <= limit <= 100000:
+        raise ValueError("Table row limit must be an integer between 0 and 100000.")
+    for name, low, high in (("font_size", 4, 30), ("row_height", 0.5, 4)):
+        number = value.get(name, DEFAULTS[name])
+        if (
+            isinstance(number, bool)
+            or not isinstance(number, (int, float))
+            or not low <= number <= high
+        ):
+            raise ValueError(f"{name} must be between {low} and {high}.")
+    if not isinstance(value.get("sort", []), list):
+        raise ValueError("Table sort must be a list.")
+    for item in value.get("sort", []):
+        if (
+            not isinstance(item, dict)
+            or set(item) - {"column", "direction"}
+            or not isinstance(item.get("column"), str)
+            or item.get("direction", "ascending") not in {"ascending", "descending"}
+        ):
+            raise ValueError(
+                "Sort entries need a column and ascending/descending direction."
+            )
+    pivot = value.get("pivot", {})
+    if set(pivot) - {"rows", "columns", "value"} or any(
+        not isinstance(pivot.get(key, ""), str) for key in ("rows", "columns", "value")
+    ):
+        raise ValueError("Pivot needs rows, columns and value column names.")
+    if pivot and not all(key in pivot for key in ("rows", "columns", "value")):
+        raise ValueError("Choose all three pivot columns.")
+    for column, options in value.get("formats", {}).items():
+        if (
+            not isinstance(column, str)
+            or not isinstance(options, dict)
+            or set(options) - _FORMATS
+        ):
+            raise ValueError("Unknown per-column formatting option.")
+        if "decimals" in options and (
+            type(options["decimals"]) is not int or not 0 <= options["decimals"] <= 12
+        ):
+            raise ValueError("Column decimals must be between 0 and 12.")
+        if (
+            options.get("style", "plain") not in _STYLES
+            or options.get("align", "left") not in {"left", "center", "right"}
+            or options.get("highlight", "") not in {"", "min", "max"}
+        ):
+            raise ValueError("Invalid column style, alignment or highlight.")
+        if any(
+            not isinstance(options.get(key, ""), str) for key in ("prefix", "suffix")
+        ):
+            raise ValueError("Column prefix and suffix must be text.")
+    return value
+
+
+def number(value):
+    match = _VALUE.fullmatch(str(value).strip())
+    if not match:
+        return None
+    return float(match.group(1)), next(
+        (float(item) for item in match.groups()[1:] if item is not None), None
+    )
+
+
+def columns_info(frame):
+    result = []
+    for column in frame.columns:
+        values = frame[column].dropna().drop_duplicates().tolist()
+        values = [item.item() if hasattr(item, "item") else item for item in values]
+        result.append(
+            {
+                "name": str(column),
+                "numeric": any(number(item) is not None for item in values),
+                "values": values[:200],
+                "truncated": len(values) > 200,
+            }
+        )
+    return result
+
+
+def _check_columns(frame, names):
+    missing = set(names) - set(frame.columns)
+    if missing:
+        raise ValueError(f"Table columns are unavailable: {sorted(missing)}")
+
+
+def _format(value, options):
+    parsed = number(value)
+    if parsed is None:
+        return str(value) if value is not None and not pd.isna(value) else "–"
+    mean, spread = parsed
+    style = options.get("style", "plain")
+    scale = {"thousands": 1e3, "millions": 1e6, "percent": 0.01}.get(style, 1)
+    suffix = {"thousands": "k", "millions": "M", "percent": "%"}.get(style, "")
+
+    def write(item):
+        decimals = options.get("decimals", 2)
+        return (
+            f"{item / scale:.{decimals}e}"
+            if style == "scientific"
+            else f"{item / scale:.{decimals}f}{suffix}"
+        )
+
+    text = write(mean)
+    if spread is not None:
+        text += (
+            (" (" + write(spread) + ")") if "(" in str(value) else " ± " + write(spread)
+        )
+    return options.get("prefix", "") + text + options.get("suffix", "")
+
+
+def configure(source, payload=None):
+    p = {**DEFAULTS, **validate(payload)}
+    frame = source.copy().reset_index(drop=True)
+    mask = pd.DataFrame(False, index=frame.index, columns=frame.columns)
+    for row, column in source.attrs.get("bold", []):
+        if row in mask.index and column in mask:
+            mask.loc[row, column] = True
+    _check_columns(
+        frame, list(p["where"]) + p["group_by"] + [item["column"] for item in p["sort"]]
+    )
+    for column, wanted in p["where"].items():
+        values = wanted if isinstance(wanted, list) else [wanted]
+        frame = frame[frame[column].isin(values)]
+    if p["search"]:
+        selected = (
+            frame.astype(str)
+            .apply(lambda col: col.str.contains(p["search"], case=False, regex=False))
+            .any(axis=1)
+        )
+        frame = frame[selected]
+    order = p["group_by"] + [
+        item["column"] for item in p["sort"] if item["column"] not in p["group_by"]
+    ]
+    if order:
+        directions = {
+            item["column"]: item.get("direction", "ascending") != "descending"
+            for item in p["sort"]
+        }
+        sort_keys = pd.DataFrame(index=frame.index)
+        for column in order:
+            parsed = frame[column].map(number)
+            if frame[column].dropna().empty or all(
+                number(item) is not None for item in frame[column].dropna()
+            ):
+                sort_keys[column] = parsed.map(
+                    lambda item: item[0] if item is not None else float("nan")
+                )
+            else:
+                sort_keys[column] = frame[column].map(
+                    lambda item: str(item).casefold() if pd.notna(item) else None
+                )
+        indices = sort_keys.sort_values(
+            order,
+            ascending=[directions.get(name, True) for name in order],
+            kind="stable",
+            na_position="last",
+        ).index
+        frame = frame.loc[indices]
+    mask = mask.loc[frame.index, frame.columns]
+    if p["pivot"]:
+        rows, cols, value = [p["pivot"][key] for key in ("rows", "columns", "value")]
+        _check_columns(frame, [rows, cols, value])
+        if len({rows, cols, value}) != 3 or frame.duplicated([rows, cols]).any():
+            raise ValueError(
+                "Pivot cells must be unique; choose distinct row, column and value fields. No implicit averaging is performed."
+            )
+        frame = frame.pivot(index=rows, columns=cols, values=value).reset_index()
+        frame.columns = [str(column) for column in frame.columns]
+        # Preserve source emphasis at its new row/column coordinates.
+        new_mask = pd.DataFrame(False, index=frame.index, columns=frame.columns)
+        for index, record in source.iterrows():
+            if index in mask.index and mask.loc[index, value]:
+                new_mask.loc[frame[rows].eq(record[rows]), str(record[cols])] = True
+        mask = new_mask
+    config_columns = columns_info(frame)
+    if p["columns"]:
+        _check_columns(frame, p["columns"])
+        frame = frame[p["columns"]]
+        mask = mask[frame.columns]
+    if p["limit"]:
+        frame = frame.head(p["limit"])
+        mask = mask.loc[frame.index]
+    for column, options in p["formats"].items():
+        if column not in frame:
+            continue
+        parsed = frame[column].map(number)
+        direction = options.get("highlight", "")
+        if direction and parsed.notna().any():
+            values = parsed.map(
+                lambda item: item[0] if item is not None else float("nan")
+            )
+            best = values.min() if direction == "min" else values.max()
+            mask.loc[values.eq(best), column] = True
+        if any(key in options for key in ("decimals", "style", "prefix", "suffix")):
+            frame[column] = frame[column].map(lambda value: _format(value, options))
+    if p["transpose"]:
+        frame = frame.T
+        mask = mask.T
+        frame.insert(0, "Column", frame.index)
+        mask.insert(0, "Column", False)
+        frame = frame.reset_index(drop=True)
+        mask = mask.reset_index(drop=True)
+        frame.columns = [str(column) for column in frame.columns]
+        mask.columns = frame.columns
+    labels = {
+        column: p["labels"].get(str(column), str(column)) for column in frame.columns
+    }
+    if len(set(labels.values())) != len(labels):
+        raise ValueError("Displayed table column labels must be distinct.")
+    bold = [
+        (position, labels[column])
+        for position, (_, row) in enumerate(mask.iterrows())
+        for column in frame.columns
+        if row[column]
+    ]
+    frame = frame.rename(columns=labels).reset_index(drop=True)
+    frame.attrs = {
+        "bold": bold,
+        "presentation": p,
+        "config_columns": config_columns,
+        "alignments": {
+            labels.get(name, name): opts.get("align", "left")
+            for name, opts in p["formats"].items()
+        },
+    }
+    return frame
+
+
+def import_records(workspace, name, frame, provenance=None):
+    from mlwiz.analysis import extract, render
+
+    if not len(frame.columns) or frame.columns.duplicated().any() or any(
+        not isinstance(col, str) for col in frame.columns
+    ):
+        raise ValueError("Record tables need unique text column names.")
+    schema = {
+        "version": 1,
+        "kind": "records",
+        "columns": {
+            col: {
+                "type": "number"
+                if pd.api.types.is_numeric_dtype(frame[col])
+                else "string",
+                "label": col,
+            }
+            for col in frame.columns
+        },
+    }
+    key = render.evaluation_key(
+        "artifact." + name, {}, extract.Source(name, workspace.root)
+    )
+    return workspace.write_evaluation(
+        "artifact." + name,
+        key,
+        frame,
+        {
+            "kind": "artifact",
+            "name": name,
+            "schema": schema,
+            "provenance": provenance or {},
+        },
+    )
+
+
+def load_records(workspace, reference):
+    from mlwiz.analysis import extract, render
+
+    if not workspace or reference.get("kind") != "artifact":
+        raise ValueError("A records table needs an imported artifact.")
+    name = reference["name"]
+    storage = "artifact." + name
+    key = render.evaluation_key(storage, {}, extract.Source(name, workspace.root))
+    csv, meta = workspace.evaluation_paths(storage, key)
+    metadata = json.loads(meta.read_text())
+    schema = metadata["schema"]
+    if schema.get("kind") != "records":
+        raise ValueError("Choose a records-table source for this table type.")
+    frame = pd.read_csv(
+        csv,
+        header=None, skiprows=1, names=list(schema["columns"]),
+        keep_default_na=False,
+        dtype={
+            name: str
+            for name, desc in schema["columns"].items()
+            if desc["type"] == "string"
+        },
+    )
+    _check_columns(frame, reference.get("where", {}))
+    for column, wanted in reference.get("where", {}).items():
+        frame = frame[
+            frame[column].isin(wanted if isinstance(wanted, list) else [wanted])
+        ]
+    return (
+        frame,
+        schema,
+        hashlib.sha256(csv.read_bytes() + meta.read_bytes()).hexdigest(),
+    )
+
+
+def is_records(workspace, reference):
+    from mlwiz.analysis import extract, render
+
+    if not workspace or reference.get("kind") != "artifact":
+        return False
+    name = reference["name"]
+    storage = "artifact." + name
+    key = render.evaluation_key(storage, {}, extract.Source(name, workspace.root))
+    _, meta = workspace.evaluation_paths(storage, key)
+    try:
+        return json.loads(meta.read_text()).get("schema", {}).get("kind") == "records"
+    except (OSError, ValueError):
+        return False
+
+
+def record_context(frame, schema):
+    result = {}
+    result.update(
+        scope="final_runs",
+        sources=["Recorded table"],
+        outer_folds=[],
+        configs=[],
+        runs=len(frame),
+        has_model_selection=False,
+        quantities=[],
+        histories=[],
+        results=[],
+        quantity_info=[],
+        hyperparameters=[],
+        numeric_hyperparameters=[],
+        varying_hyperparameters=[],
+        groupings=list(frame.columns),
+        data_splits={},
+        defaults={"table_columns": list(frame.columns)},
+        requirements={},
+        data_filters=[
+            {
+                "name": column["name"],
+                "label": column["name"],
+                "values": column["values"],
+            }
+            for column in columns_info(frame)
+        ],
+    )
+    from mlwiz.analysis import registry
+    result["requirements"]={routine.name:([] if routine.name=="records" else ["Choose an experiment or measurement source for this routine."]) for routine in registry.routines()}
+    return result
+
+
+def figure(table, max_rows=80):
+    from mlwiz.analysis import render
+
+    matplotlib, Figure = render._matplotlib()
+    p = table.attrs.get("presentation", DEFAULTS)
+    import textwrap
+
+    shown = table.head(max_rows).fillna("–")
+    widths = [
+        max([len(str(col))] + [len(str(value)) for value in shown[col]])
+        for col in shown.columns
+    ]
+    width = min(
+        30, max(4, sum(min(value, 45) for value in widths) * p["font_size"] * 0.009)
+    )
+    height = max(1, (len(shown) + 2) * p["font_size"] * 0.025 * p["row_height"])
+    with (
+        render._RENDER_LOCK,
+        matplotlib.rc_context({"text.usetex": False, "text.parse_math": False}),
+    ):
+        result = Figure(figsize=(width, height), layout="constrained")
+        result._mlwiz_rc = {"text.usetex": False, "text.parse_math": False}
+        ax = result.add_subplot()
+        ax.set_axis_off()
+        if len(shown.columns):
+            artist = ax.table(
+                cellText=[
+                    [
+                        textwrap.fill(str(value), width=min(45, max(12, widths[index])))
+                        for index, value in enumerate(row)
+                    ]
+                    for row in shown.itertuples(index=False, name=None)
+                ],
+                colLabels=[
+                    textwrap.fill(str(name), width=min(45, max(12, widths[index])))
+                    for index, name in enumerate(shown.columns)
+                ],
+                loc="center",
+                cellLoc="left",
+            )
+            artist.auto_set_font_size(False)
+            artist.set_fontsize(p["font_size"])
+            artist.scale(1, p["row_height"])
+            bold = set(tuple(item) for item in table.attrs.get("bold", []))
+            for (row, column), cell in artist.get_celld().items():
+                cell.set_edgecolor("#d6dde3")
+                cell.set_linewidth(0.4)
+                if row == 0:
+                    cell.set_facecolor("#e8eef3")
+                    cell.get_text().set_weight("bold")
+                elif p["striped"] and row % 2 == 0:
+                    cell.set_facecolor("#f4f7f9")
+                if row and (row - 1, str(shown.columns[column])) in bold:
+                    cell.get_text().set_weight("bold")
+                cell.get_text().set_horizontalalignment(
+                    table.attrs.get("alignments", {}).get(
+                        str(shown.columns[column]), "left"
+                    )
+                )
+        if p["caption"]:
+            ax.set_title(p["caption"], fontsize=p["font_size"] + 1, wrap=True)
+        if len(table) > max_rows:
+            result.text(
+                0.01,
+                0.01,
+                f"Showing {max_rows} of {len(table)} rows; text and CSV exports contain all rows.",
+                fontsize=8,
+            )
+        return result

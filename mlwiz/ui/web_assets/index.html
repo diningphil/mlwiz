@@ -13,6 +13,7 @@
     <script src="/assets/analysis_grid.js" defer></script>
     <script src="/assets/analysis_series.js" defer></script>
     <script src="/assets/analysis_interaction.js" defer></script>
+    <script src="/assets/analysis_tables.js" defer></script>
     <script src="/assets/custom_plots.js" defer></script>
     <script src="/assets/app.js" defer></script>
   </head>
@@ -442,7 +443,7 @@
                 <button type="button" id="cp-use-current">Use on current experiment</button>
               </div>
               <fieldset class="cp-group">
-                <legend>Plot</legend>
+                <legend id="cp-view-type-title">Plot</legend>
                 <div class="cp-routine-head">
                   <div>
                     <p class="cp-routine-meta" id="cp-routine-meta"></p>
@@ -468,7 +469,8 @@
                 <p class="cp-context-info" id="cp-context-info"></p>
               </fieldset>
               <div id="cp-dynamic-sections"></div>
-              <fieldset class="cp-group">
+              <fieldset class="cp-group" id="cp-table-config" hidden></fieldset>
+              <fieldset class="cp-group" id="cp-publication-style">
                 <legend>Publication style</legend>
                 <div class="cp-fields" id="cp-fields-style"></div>
               </fieldset>

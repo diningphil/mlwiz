@@ -754,6 +754,9 @@
 
   function renderForm() {
     const definition = routine(viewName(state.view));
+    if(el("cp-view-type-title"))el("cp-view-type-title").textContent=definition.kind==="table" ? "Table" : "Plot";
+    el("cp-choose").textContent=definition.kind==="table" ? "Choose table…" : "Choose plot…";
+    if(el("cp-publication-style"))el("cp-publication-style").hidden=definition.kind==="table";
     renderFigureControls();
     el("cp-panel-data-title").textContent="Data";
     el("cp-panel-data-help").textContent="Choose a measurement source, then filter the rows for this plot.";
@@ -770,6 +773,7 @@
     renderSources();
     renderFields(definition);
     renderStyle();
+    tableEditor.render();
     renderDownloads(definition.kind);
     updateDocumentPreview();
   }
@@ -777,6 +781,7 @@
   const gridEditor = window.MLWizAnalysisGrid.create({
     state, el, make, model, currentDocument, openDocument, changed, openPicker, switchRoutine, notice
   });
+  const tableEditor=window.MLWizAnalysisTables?.create({state,el,make,currentDocument,changed}) || {render(){},receive(){}};
   function renderFigureControls() { gridEditor.render(); }
 
   function renderHelp(definition) {
@@ -813,7 +818,7 @@
       target.append(searchLabel);
       const select = document.createElement("select");
       select.append(new Option("Experiment results", ""));
-      const entries = (result.inputs || []).filter(item=>!item.superseded_by || item.data.artifact===active.data.artifact).filter((item,index,all) =>
+      const entries = (result.inputs || []).filter(item=>(item.schema.kind==="records")===(viewName(active)==="records")).filter(item=>!item.superseded_by || item.data.artifact===active.data.artifact).filter((item,index,all) =>
         all.findIndex((other) => same(other.data,item.data)) === index);
       const selected = entries.findIndex((item) =>
         item.data.artifact === active.data.artifact && item.data.evaluation === active.data.evaluation &&
@@ -839,6 +844,10 @@
         const entry = entries[Number(select.value)];
         active.data = select.value === "" ? {experiments: currentExperimentSources()} : clone(entry.data);
         active.data.experiments ||= [];
+        if(active.table && active.presentation) {
+          for(const name of ["columns","labels","formats","where","pivot","sort","group_by","search"])
+            delete active.presentation[name];
+        }
         // A new source gets fresh data bindings; shared mark and venue styling stays.
         resetDataBindings(["where","configs","outer_folds","xmin","xmax","ymin","ymax","xlabel","ylabel","xticks","yticks","reference_lines","point_labels","series_styles"]);
         const definition=routine(viewName(active));
@@ -938,6 +947,7 @@
     const container = el("cp-sources");
     container.replaceChildren();
     const experiments = experimentList();
+    el("cp-add-source").hidden=viewName(state.view)==="records";
     state.view.data.experiments.forEach((source, index) => {
       const row = make("div", "cp-source-row");
       const select = document.createElement("select");
@@ -1385,7 +1395,7 @@
     const container = el("cp-downloads");
     container.replaceChildren();
     const formats = kind === "table"
-      ? [["latex", "LaTeX"], ["markdown", "Markdown"], ["csv", "CSV data"], ["json", "Spec"], ["script", "Python"]]
+      ? [["png","PNG"],["svg","SVG"],["pdf","PDF"],["html","HTML"],["latex", "LaTeX"], ["markdown", "Markdown"], ["csv", "CSV data"], ["json", "Spec"], ["script", "Python"]]
       : [["pdf", "PDF"], ["png", "PNG"], ["svg", "SVG"], ["csv", "CSV data"], ["json", "Spec"], ["script", "Python"]];
     for (const [format, label] of formats) {
       const button = make("button", "", label);
@@ -1425,7 +1435,12 @@
   const jobRunning = (job) => ["running", "cancelling"].includes(job.status);
 
   function showResult(result, target, { thumbnail = false, snapshot = null } = {}) {
+    if(result.kind==="table" && snapshot)tableEditor.receive(result,snapshot);
     target.replaceChildren();
+    if(thumbnail && result.preview) {
+      const image=document.createElement("img");image.alt="Rendered table preview";image.src=result.preview;
+      target.append(image);return;
+    }
     if (result.kind === "plot") {
       if (snapshot && window.MLWizAnalysisInteraction?.mount({
         target,result,isCurrent:()=>same(currentDocument(),snapshot),notice,

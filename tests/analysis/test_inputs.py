@@ -170,7 +170,7 @@ def test_examples_are_isolated_and_available_in_dashboard(tmp_path):
     templates = [t for t in service.examples() if t["id"].startswith("inputs:")]
     assert len(templates) == 4
     catalog = service.stored_inputs(True)["inputs"]
-    assert len(catalog) == 3
+    assert len(catalog) == 4
     assert not service.stored_inputs(False)["inputs"]
     payload = templates[0]["document"]
     context = service.input_context({**payload, "examples": True})

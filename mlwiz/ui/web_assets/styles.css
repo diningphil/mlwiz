@@ -910,3 +910,15 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
 .cp-data-filter > span, .cp-data-filter > select { grid-column: 1 / -1; }
 .cp-data-filter > span { color: var(--faint); font-size: .625rem; }
 .cp-data-filter select { min-width: 0; width: 100%; }
+
+.cp-table-section, .cp-table-column { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-top: 8px; min-width: 0; }
+.cp-table-section > summary, .cp-table-column > summary { cursor: pointer; font-size: .6875rem; }
+.cp-table-columns { display: grid; gap: 6px; }
+.cp-table-column .cp-field, #cp-table-config .cp-field { display: grid; gap: 4px; min-width: 0; }
+.cp-table-control-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+#cp-table-config .cp-fields { margin: 8px 0; }
+#cp-table-config input, #cp-table-config select { min-width: 0; box-sizing: border-box; max-width: 100%; }
+#cp-table-config input[type="checkbox"] { width: auto; }
+
+.cp-table .table-stripe td { background: #f4f7f9; }
+.cp-table caption { caption-side: top; font-weight: 700; padding: 8px; }

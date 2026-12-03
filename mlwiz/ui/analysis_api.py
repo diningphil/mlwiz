@@ -121,6 +121,11 @@ class AnalysisService:
         reference = selection.reference
         scope = payload.get("scope", "final_runs")
         workspace = self.input_workspace(bool(payload.get("examples")))
+        from mlwiz.analysis import tables
+        if tables.is_records(workspace,reference):
+            unfiltered={key:value for key,value in reference.items() if key!="where"}
+            frame,schema,_=tables.load_records(workspace,unfiltered)
+            return tables.record_context(frame,schema)
         available, _, _, _ = inputs.resolve(
             {key: value for key, value in reference.items() if key != "where"},
             selection.experiments, workspace,
@@ -260,7 +265,17 @@ class AnalysisService:
         kind = documents.kind(document)
         result = render.render(document, root, workspace, self.cache, self._context_for)
         if kind == registry.TABLE:
+            import base64
+            from mlwiz.analysis import tables
+            image=render.figure_bytes(tables.figure(result.table),"png")
+            preview="data:image/png;base64,"+base64.b64encode(image).decode()
+            if workspace is not None and not result.data.empty:
+                workspace.save_preview(documents.relative_paths(document,root),preview)
             return {
+                "preview":preview,
+                "columns":result.columns,
+                "configured_columns":result.table.attrs.get("config_columns",result.columns),
+                "display_rows":len(result.table),
                 "kind": "table",
                 "html": render.table_text(result.table, "html"),
                 "markdown": render.table_text(result.table, "markdown"),
@@ -339,6 +354,9 @@ class AnalysisService:
         workspace = self.input_workspace(bool(payload.get("examples")))
         result = render.render(document, root, workspace, self.cache, self._context_for)
         if kind == registry.TABLE:
+            if fmt in ("png","svg","pdf"):
+                from mlwiz.analysis import tables
+                return render.figure_bytes(tables.figure(result.table,max_rows=500),fmt),_DOWNLOAD_TYPES[fmt],name
             if fmt == "csv" and payload.get("data", True):
                 return (
                     result.data.to_csv(index=False).encode(),

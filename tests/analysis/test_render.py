@@ -18,7 +18,14 @@ def _examples():
 
 @pytest.mark.parametrize("routine", _examples(), ids=lambda routine: routine.name)
 def test_every_example_renders(routine, example_root):
-    result = render.render(routine.example(), root=example_root)
+    document=routine.example()
+    workspace=None
+    if document.get("data",{}).get("artifact"):
+        from mlwiz.analysis import input_examples
+        from mlwiz.analysis.workspace import Workspace
+        workspace=Workspace(example_root,example_root.parent/"input-examples")
+        input_examples.build(example_root,workspace)
+    result = render.render(document, root=example_root,workspace=workspace)
     if routine.kind == registry.PLOT:
         assert render.figure_bytes(result.figure, "svg").startswith(b"<?xml")
     else:
