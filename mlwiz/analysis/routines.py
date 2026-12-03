@@ -517,14 +517,16 @@ def trajectory(frame: pd.DataFrame, p: TrajectoryParams, ctx: Context):
         if p.horizontal:
             xlabel, ylabel = ylabel, xlabel
         apply_axes(ax, p, xlabel=xlabel, ylabel=ylabel, title=auto_title)
-        ticks=coordinate.get("ticks", {})
+        ticks = coordinate.get("ticks", {})
         if ticks and not (p.yticks if p.horizontal else p.xticks):
-            positions=[float(value) for value in ticks]
-            limits=ax.get_ylim() if p.horizontal else ax.get_xlim()
+            positions = [float(value) for value in ticks]
+            limits = ax.get_ylim() if p.horizontal else ax.get_xlim()
             if p.horizontal:
-                ax.set_yticks(positions,list(ticks.values()));ax.set_ylim(*limits)
+                ax.set_yticks(positions, list(ticks.values()))
+                ax.set_ylim(*limits)
             else:
-                ax.set_xticks(positions,list(ticks.values()));ax.set_xlim(*limits)
+                ax.set_xticks(positions, list(ticks.values()))
+                ax.set_xlim(*limits)
     outer_labels(axes, min(p.columns, len(axes)) or 1)
     finish_legend(figure, axes, p)
     return figure

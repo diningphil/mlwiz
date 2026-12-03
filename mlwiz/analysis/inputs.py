@@ -101,12 +101,15 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
             )
         metadata = {**schema["coordinates"], **schema["groups"]}[name]
         if "ticks" in metadata:
-            ticks=metadata["ticks"]
-            if not isinstance(ticks,dict) or not all(isinstance(label,str) for label in ticks.values()):
+            ticks = metadata["ticks"]
+            if not isinstance(ticks, dict) or not all(
+                isinstance(label, str) for label in ticks.values()
+            ):
                 raise ValueError("Coordinate ticks must map numeric positions to text labels.")
             try:
-                if not all(np.isfinite(float(value)) for value in ticks):raise ValueError()
-            except (TypeError,ValueError):
+                if not all(np.isfinite(float(value)) for value in ticks):
+                    raise ValueError()
+            except (TypeError, ValueError):
                 raise ValueError("Coordinate tick positions must be finite numbers.") from None
         if metadata.get("type") not in {"number", "string"}:
             raise ValueError(f"Declare type number or string for {name}.")
