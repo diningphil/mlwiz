@@ -88,7 +88,7 @@ FIGURE_KEYS = (
     "objects",
     "panels",
 )
-PANEL_KEYS = ("plot", "data", "options", "show", "visible", "objects")
+PANEL_KEYS = ("plot", "description", "data", "options", "show", "visible", "objects")
 TABLE_KEYS = ("table", "name", "description", "data", "options", "presentation")
 DATA_KEYS = ("experiments", "artifact", "evaluation", "parameters", "coordinate", "where")
 SHOW_KEYS = ("title", "xlabel", "ylabel", "xticklabels", "yticklabels", "legend")
@@ -313,6 +313,7 @@ def _panel(payload, root, style) -> View:
         data,
         options,
         style,
+        description=_text(payload, "description"),
         raw=copy.deepcopy(payload),
         visible=visible,
         show=dict(show),
@@ -754,6 +755,8 @@ def _migrate_panel(panel: dict, shared_data, notes, resolve) -> list[dict]:
         output["data"] = copy.deepcopy(data)
     if options:
         output["options"] = options
+    if panel.get("description"):
+        output["description"] = panel["description"]
     for key in ("show", "visible", "objects"):
         if key in panel:
             output[key] = copy.deepcopy(panel[key])

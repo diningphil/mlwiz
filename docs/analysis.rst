@@ -146,7 +146,7 @@ Figure fields:
     shared legend).
 ``panels``
     The plots. Each one has ``plot``, ``data``, ``options`` and optionally
-    ``show`` (``{title: false, legend: false, ...}``), ``visible: false`` to
+    ``description`` (notes kept with the plot, not drawn), ``show`` (``{title: false, legend: false, ...}``), ``visible: false`` to
     keep it in the document without drawing it, and ``objects``.
 
 ``data`` selects experiment folders relative to the results root (paths that

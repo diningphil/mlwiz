@@ -57,6 +57,20 @@ test("each plot's data, options and appearance are independent and round trip", 
   } finally { h.close(); }
 });
 
+test("a plot keeps its own description, which is not drawn", async () => {
+  const h = setup(withInputs());
+  try {
+    h.app.hooks.openDocument(threePlots(), { selection: 1 });
+    await tick();
+    h.change('[aria-label="Plot description"]', "Independent unit: trained run.");
+    const saved = JSON.parse(JSON.stringify(h.app.hooks.currentDocument()));
+    assert.equal(saved.panels[1].description, "Independent unit: trained run.");
+    assert.equal(saved.panels[0].description, undefined);
+    h.change('[aria-label="Plot description"]', "");
+    assert.equal(JSON.parse(JSON.stringify(h.app.hooks.currentDocument())).panels[1].description, undefined);
+  } finally { h.close(); }
+});
+
 for (const failure of [false, true]) test(`a late ${failure ? "failed" : "successful"} context read cannot change another plot`, async () => {
   const slow = deferred();
   let count = 0;

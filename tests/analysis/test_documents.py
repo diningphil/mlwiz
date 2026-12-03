@@ -145,6 +145,20 @@ def test_migrate_converts_old_plots_figures_and_grids():
     assert same == split and notes == []
 
 
+def test_plot_descriptions_survive_migration_and_do_not_change_previews():
+    figure, _ = documents.migrate(
+        {"views": [{"plot": "trajectory", "name": "A", "description": "Unit: trained run.",
+                    "data": {"experiments": ["a"]}, "options": {"title": "A"}}]}
+    )
+    panel = figure["panels"][0]
+    assert panel["description"] == "Unit: trained run." and "name" not in panel
+    assert parse(figure).panels[0].description == "Unit: trained run."
+    plain = {"panels": [{key: value for key, value in panel.items() if key != "description"}]}
+    assert documents.fingerprint(figure) == documents.fingerprint(plain)
+    with pytest.raises(ValueError, match=r"panels\[0\]: description must be text"):
+        parse({"panels": [{"plot": "curves", "description": 3}]})
+
+
 def test_split_panel_makes_one_titled_panel_per_value():
     figure = {"panels": [
         {"plot": "scatter", "data": {"experiments": ["a"]}},

@@ -46,6 +46,7 @@
       if (item[key] && !Object.keys(item[key]).length) delete item[key];
     }
     if (item.visible !== false) delete item.visible;
+    if (!item.description) delete item.description;
     return item;
   }
 

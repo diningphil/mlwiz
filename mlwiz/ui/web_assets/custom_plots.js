@@ -671,24 +671,26 @@
       return;
     }
     fields.sections(el("cp-fields-data"), definition, ["runs"]);
-    if (definition.kind === "table") {
-      fields.sections(el("cp-fields-plot"), definition, ["data", "axes", "appearance"]);
-      const naming = make("fieldset", "cp-group");
-      naming.append(make("legend", "", "Name"));
-      for (const [key, label] of [["name", "Name"], ["description", "Description"]]) {
-        const control = document.createElement(key === "name" ? "input" : "textarea");
-        control.setAttribute("aria-label", `Table ${key}`);
-        control.value = view[key] || "";
-        control.addEventListener("change", () => { view[key] = control.value; changed("draw"); });
-        const wrapper = make("label", "cp-field cp-wide");
-        wrapper.append(make("span", "", label), control);
-        naming.append(wrapper);
-      }
-      el("cp-fields-plot").prepend(naming);
-    } else {
-      fields.sections(el("cp-fields-plot"), definition, ["data"]);
-      appearance.render();
+    const table = definition.kind === "table";
+    fields.sections(el("cp-fields-plot"), definition, table ? ["data", "axes", "appearance"] : ["data"]);
+    el("cp-fields-plot").prepend(naming(view, table ? [["name", "Name"], ["description", "Description"]] : [["description", "Description (not drawn)"]], table ? "Table" : "Plot"));
+    if (!table) appearance.render();
+  }
+
+  /** Name and description boxes; neither is drawn. */
+  function naming(view, keys, what) {
+    const group = make("fieldset", "cp-group");
+    group.append(make("legend", "", keys.length > 1 ? "Name" : "Notes"));
+    for (const [key, label] of keys) {
+      const control = document.createElement(key === "name" ? "input" : "textarea");
+      control.setAttribute("aria-label", `${what} ${key}`);
+      control.value = view[key] || "";
+      control.addEventListener("change", () => { view[key] = control.value; changed("draw"); });
+      const wrapper = make("label", "cp-field cp-wide");
+      wrapper.append(make("span", "", label), control);
+      group.append(wrapper);
     }
+    return group;
   }
 
   function renderHelp(definition) {
