@@ -513,7 +513,21 @@ def figure(table, max_rows=80):
     width = min(
         30, max(4, sum(min(value, 45) for value in widths) * p["font_size"] * 0.009)
     )
-    height = max(1, (len(shown) + 2) * p["font_size"] * 0.025 * p["row_height"])
+    wrap_widths = [min(45, max(8, value)) for value in widths]
+    headers = [
+        textwrap.fill(str(name), width=wrap_widths[index])
+        for index, name in enumerate(shown.columns)
+    ]
+    cells = [
+        [
+            textwrap.fill(str(value), width=wrap_widths[index])
+            for index, value in enumerate(row)
+        ]
+        for row in shown.itertuples(index=False, name=None)
+    ]
+    weights = [max([text.count("\n") + 1 for text in headers] or [1])]
+    weights += [max([text.count("\n") + 1 for text in row] or [1]) for row in cells]
+    height = max(1, (sum(weights) + 2) * p["font_size"] * 0.025 * p["row_height"])
     with (
         render._RENDER_LOCK,
         matplotlib.rc_context({"text.usetex": False, "text.parse_math": False}),
@@ -522,19 +536,11 @@ def figure(table, max_rows=80):
         result._mlwiz_rc = {"text.usetex": False, "text.parse_math": False}
         ax = result.add_subplot()
         ax.set_axis_off()
-        if len(shown.columns):
+        if len(shown.columns) and not shown.empty:
             artist = ax.table(
-                cellText=[
-                    [
-                        textwrap.fill(str(value), width=min(45, max(12, widths[index])))
-                        for index, value in enumerate(row)
-                    ]
-                    for row in shown.itertuples(index=False, name=None)
-                ],
-                colLabels=[
-                    textwrap.fill(str(name), width=min(45, max(12, widths[index])))
-                    for index, name in enumerate(shown.columns)
-                ],
+                cellText=cells,
+                colLabels=headers,
+                colWidths=[value / sum(wrap_widths) for value in wrap_widths],
                 loc="center",
                 cellLoc="left",
             )
@@ -543,6 +549,7 @@ def figure(table, max_rows=80):
             artist.scale(1, p["row_height"])
             bold = set(tuple(item) for item in table.attrs.get("bold", []))
             for (row, column), cell in artist.get_celld().items():
+                cell.set_height(0.85 * weights[row] / sum(weights))
                 cell.set_edgecolor("#d6dde3")
                 cell.set_linewidth(0.4)
                 if row == 0:
@@ -557,6 +564,15 @@ def figure(table, max_rows=80):
                         str(shown.columns[column]), "left"
                     )
                 )
+        if shown.empty:
+            ax.text(
+                0.5,
+                0.5,
+                "No matching rows",
+                ha="center",
+                va="center",
+                fontsize=p["font_size"],
+            )
         if p["caption"]:
             ax.set_title(p["caption"], fontsize=p["font_size"] + 1, wrap=True)
         if len(table) > max_rows:

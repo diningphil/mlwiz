@@ -245,3 +245,30 @@ def test_common_importer_accepts_a_typed_records_schema(tmp_path):
     )
     assert frame.ID.tolist() == ["0012", "NA"]
     assert frame.Score.tolist() == [12.5, 9.5]
+
+
+def test_empty_table_preview_and_wrapped_rows_render_without_overlapping():
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    empty = tables.configure(
+        pd.DataFrame({"Name": ["A"], "Value": [1]}), {"search": "absent"}
+    )
+    figure = tables.figure(empty)
+    assert figure.axes[0].texts[0].get_text() == "No matching rows"
+    frame = pd.DataFrame(
+        {
+            "Name": ["A"],
+            "Description": [
+                "A lengthy explanation of the measurement protocol and the independent observations included in this comparison."
+            ],
+        }
+    )
+    figure = tables.figure(tables.configure(frame))
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    renderer = canvas.get_renderer()
+    for cell in figure.axes[0].tables[0].get_celld().values():
+        assert (
+            cell.get_text().get_window_extent(renderer).height
+            <= cell.get_window_extent(renderer).height
+        )
