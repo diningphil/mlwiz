@@ -156,8 +156,9 @@
    groups.push(["Results · model selection",metrics(selection,"model_selection",id=>id.startsWith("result:"))]);
    groups.push(["Time and size · final runs",metrics(finals,"final_runs",id=>id.startsWith("derived:"))]);
    groups.push(["Logged curves · final runs",metrics(finals,"final_runs",id=>!/^(result|derived|assessment|hp):/.test(id))]);
-   const parameters=(ctx,values,suffix)=>[...(ctx.hyperparameters || [])].sort((a,b)=>(b.varying-a.varying) || a.name.localeCompare(b.name))
-    .map(item=>[{kind:"hyperparameter",path:item.name,values},item.name+suffix,item.name+suffix+(item.varying ? " · varied" : "")]);
+   const varied=new Set((selection.hyperparameters || []).filter(item=>item.varying).map(item=>item.name));
+   const parameters=(ctx,values,suffix)=>[...(ctx.hyperparameters || [])].sort((a,b)=>(varied.has(b.name)-varied.has(a.name)) || a.name.localeCompare(b.name))
+    .map(item=>[{kind:"hyperparameter",path:item.name,values},item.name+suffix,item.name+suffix+(varied.has(item.name) ? " · varied" : "")]);
    groups.push(["Hyperparameters · selected for final runs",parameters(finals,"selected","")]);
    groups.push(["Hyperparameters · values tried in model selection",parameters(selection,"tried"," (tried)")]);
    if(data?.artifact)groups.push(["Recorded fields",(finals.defaults?.table_columns || []).map(name=>[{kind:"field",field:name},name])]);
