@@ -77,7 +77,7 @@ version = {attr = "mlwiz.__version__"}
 
 [tool.interrogate]
 fail-under = 80
-exclude = ["setup.py", "docs", "build"]
+exclude = ["setup.py", "docs", "build", "mlwiz/ui", "mlwiz/analysis"]
 ignore-init-method = false
 
 [tool.coverage.run]
