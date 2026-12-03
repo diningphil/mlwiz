@@ -681,6 +681,9 @@ class TrainingEngine(EventDispatcher):
 
             self.set_device()
 
+            # Final-evaluation callbacks also need this when no epoch runs.
+            self.state.update(epoch_results={LOSSES: {}, SCORES: {}})
+
             # Restore training from last checkpoint if possible!
             ckpt_filename = Path(self.exp_path, LAST_CHECKPOINT_FILENAME)
             best_ckpt_filename = Path(self.exp_path, BEST_CHECKPOINT_FILENAME)
@@ -723,13 +726,14 @@ class TrainingEngine(EventDispatcher):
             # Loop over the entire dataset dataset
             for epoch in range(self.state.initial_epoch, max_epochs):
                 self._check_termination()
-                if training_timeout_seconds > 0:
-                    # update the current time including the time of the last run
-                    self.state.update(
-                        current_elapsed_time=self.profiler.total_elapsed_time.seconds
-                        + last_run_elapsed_time
-                    )
+                # Preserve cumulative time even when no timeout is configured.
+                # timedelta.seconds drops whole days; total_seconds does not.
+                self.state.update(
+                    current_elapsed_time=self.profiler.total_elapsed_time.total_seconds()
+                    + last_run_elapsed_time
+                )
 
+                if training_timeout_seconds > 0:
                     stop_due_to_timeout = (
                         self.state.current_elapsed_time
                         >= training_timeout_seconds
@@ -1057,6 +1061,12 @@ class TrainingEngine(EventDispatcher):
 
         self.state.update(
             current_elapsed_time=ckpt_dict[LAST_RUN_ELAPSED_TIME]
+        )
+        self.state.update(
+            epoch_results={
+                LOSSES: ckpt_dict.get(LOSSES, {}),
+                SCORES: ckpt_dict.get(SCORES, {}),
+            }
         )
 
         self.state.update(
