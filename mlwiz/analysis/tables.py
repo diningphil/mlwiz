@@ -204,6 +204,22 @@ def configure(source, payload=None):
     for row, column in source.attrs.get("bold", []):
         if row in mask.index and column in mask:
             mask.loc[row, column] = True
+    if p["pivot"]:
+        rows, cols, value = [p["pivot"][key] for key in ("rows", "columns", "value")]
+        _check_columns(frame, [rows, cols, value])
+        if len({rows, cols, value}) != 3 or frame.duplicated([rows, cols]).any():
+            raise ValueError(
+                "Pivot cells must be unique; choose distinct row, column and value fields. No implicit averaging is performed."
+            )
+        frame = frame.pivot(index=rows, columns=cols, values=value).reset_index()
+        frame.columns = [str(column) for column in frame.columns]
+        # Preserve source emphasis at its new row/column coordinates.
+        new_mask = pd.DataFrame(False, index=frame.index, columns=frame.columns)
+        for index, record in source.iterrows():
+            if index in mask.index and mask.loc[index, value]:
+                new_mask.loc[frame[rows].eq(record[rows]), str(record[cols])] = True
+        mask = new_mask
+    config_columns = columns_info(frame)
     _check_columns(
         frame, list(p["where"]) + p["group_by"] + [item["column"] for item in p["sort"]]
     )
@@ -246,22 +262,6 @@ def configure(source, payload=None):
         ).index
         frame = frame.loc[indices]
     mask = mask.loc[frame.index, frame.columns]
-    if p["pivot"]:
-        rows, cols, value = [p["pivot"][key] for key in ("rows", "columns", "value")]
-        _check_columns(frame, [rows, cols, value])
-        if len({rows, cols, value}) != 3 or frame.duplicated([rows, cols]).any():
-            raise ValueError(
-                "Pivot cells must be unique; choose distinct row, column and value fields. No implicit averaging is performed."
-            )
-        frame = frame.pivot(index=rows, columns=cols, values=value).reset_index()
-        frame.columns = [str(column) for column in frame.columns]
-        # Preserve source emphasis at its new row/column coordinates.
-        new_mask = pd.DataFrame(False, index=frame.index, columns=frame.columns)
-        for index, record in source.iterrows():
-            if index in mask.index and mask.loc[index, value]:
-                new_mask.loc[frame[rows].eq(record[rows]), str(record[cols])] = True
-        mask = new_mask
-    config_columns = columns_info(frame)
     if p["columns"]:
         _check_columns(frame, p["columns"])
         frame = frame[p["columns"]]
@@ -285,7 +285,9 @@ def configure(source, payload=None):
     if p["transpose"]:
         frame = frame.T
         mask = mask.T
-        frame.insert(0, "Column", frame.index)
+        frame.insert(
+            0, "Column", [p["labels"].get(str(name), str(name)) for name in frame.index]
+        )
         mask.insert(0, "Column", False)
         frame = frame.reset_index(drop=True)
         mask = mask.reset_index(drop=True)
@@ -315,19 +317,23 @@ def configure(source, payload=None):
     return frame
 
 
-def import_records(workspace, name, frame, provenance=None):
+def import_records(workspace, name, frame, provenance=None, schema=None):
     from mlwiz.analysis import extract, render
 
-    if not len(frame.columns) or frame.columns.duplicated().any() or any(
-        not isinstance(col, str) for col in frame.columns
+    if (
+        not len(frame.columns)
+        or frame.columns.duplicated().any()
+        or any(not isinstance(col, str) for col in frame.columns)
     ):
         raise ValueError("Record tables need unique text column names.")
-    schema = {
+    inferred = {
         "version": 1,
         "kind": "records",
         "columns": {
             col: {
-                "type": "number"
+                "type": "boolean"
+                if pd.api.types.is_bool_dtype(frame[col])
+                else "number"
                 if pd.api.types.is_numeric_dtype(frame[col])
                 else "string",
                 "label": col,
@@ -335,6 +341,39 @@ def import_records(workspace, name, frame, provenance=None):
             for col in frame.columns
         },
     }
+    if schema is not None:
+        if (
+            schema.get("version") != 1
+            or schema.get("kind") != "records"
+            or set(schema) - {"version", "kind", "columns"}
+        ):
+            raise ValueError(
+                "A records schema needs version 1, kind records and declared columns."
+            )
+        if set(schema.get("columns", {})) != set(frame.columns):
+            raise ValueError("Records schema columns must match the imported table.")
+        frame = frame.copy()
+        for column, description in schema["columns"].items():
+            kind = description.get("type")
+            if kind not in {"string", "number", "boolean"}:
+                raise ValueError("Records columns must be string, number or boolean.")
+            if kind == "number":
+                frame[column] = pd.to_numeric(frame[column].replace("", None))
+            elif kind == "string":
+                frame[column] = frame[column].map(
+                    lambda value: str(value) if pd.notna(value) else None
+                )
+            elif not frame[column].dropna().isin([True, False]).all():
+                raise ValueError("Boolean columns must contain true/false values.")
+        schema = {
+            **schema,
+            "columns": {
+                column: copy.deepcopy(schema["columns"][column])
+                for column in frame.columns
+            },
+        }
+    else:
+        schema = inferred
     key = render.evaluation_key(
         "artifact." + name, {}, extract.Source(name, workspace.root)
     )
@@ -347,6 +386,15 @@ def import_records(workspace, name, frame, provenance=None):
             "name": name,
             "schema": schema,
             "provenance": provenance or {},
+            "nulls": {
+                column: [
+                    int(index)
+                    for index, value in enumerate(frame[column])
+                    if pd.isna(value)
+                ]
+                for column in frame.columns
+                if frame[column].isna().any()
+            },
         },
     )
 
@@ -366,7 +414,9 @@ def load_records(workspace, reference):
         raise ValueError("Choose a records-table source for this table type.")
     frame = pd.read_csv(
         csv,
-        header=None, skiprows=1, names=list(schema["columns"]),
+        header=None,
+        skiprows=1,
+        names=list(schema["columns"]),
         keep_default_na=False,
         dtype={
             name: str
@@ -374,6 +424,11 @@ def load_records(workspace, reference):
             if desc["type"] == "string"
         },
     )
+    for column, description in schema["columns"].items():
+        if description["type"] == "number":
+            frame[column] = pd.to_numeric(frame[column].replace("", None))
+    for column, positions in metadata.get("nulls", {}).items():
+        frame.loc[positions, column] = None
     _check_columns(frame, reference.get("where", {}))
     for column, wanted in reference.get("where", {}).items():
         frame = frame[
@@ -431,7 +486,15 @@ def record_context(frame, schema):
         ],
     )
     from mlwiz.analysis import registry
-    result["requirements"]={routine.name:([] if routine.name=="records" else ["Choose an experiment or measurement source for this routine."]) for routine in registry.routines()}
+
+    result["requirements"] = {
+        routine.name: (
+            []
+            if routine.name == "records"
+            else ["Choose an experiment or measurement source for this routine."]
+        )
+        for routine in registry.routines()
+    }
     return result
 
 

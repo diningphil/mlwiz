@@ -189,3 +189,59 @@ def test_records_context_offers_columns_and_filters(stored):
     assert next(item for item in context["data_filters"] if item["name"] == "Dataset")[
         "values"
     ] == ["Moon", "Spiral"]
+
+
+def test_filtered_table_keeps_alternative_column_values_and_pivot_filters(stored):
+    root, workspace, _ = stored
+    result = render.render(document({"where": {"Dataset": "Moon"}}), root, workspace)
+    assert next(
+        item
+        for item in result.table.attrs["config_columns"]
+        if item["name"] == "Dataset"
+    )["values"] == ["Moon", "Spiral"]
+    result = render.render(
+        document(
+            {
+                "pivot": {"rows": "Dataset", "columns": "Model", "value": "Accuracy"},
+                "where": {"A": "9.0 ± 0.3"},
+            }
+        ),
+        root,
+        workspace,
+    )
+    assert result.table.Dataset.tolist() == ["Moon"]
+
+
+def test_records_preserve_nulls_empty_strings_and_boolean_types(tmp_path):
+    workspace = Workspace(tmp_path / "results", tmp_path / "workspace")
+    frame = pd.DataFrame(
+        {
+            "Text": [None, "", "NA"],
+            "Number": [1.0, float("nan"), 3.0],
+            "Flag": [True, False, True],
+        }
+    )
+    tables.import_records(workspace, "missing", frame)
+    actual, _, _ = tables.load_records(
+        workspace, {"kind": "artifact", "name": "missing"}
+    )
+    pd.testing.assert_frame_equal(actual, frame)
+
+
+def test_common_importer_accepts_a_typed_records_schema(tmp_path):
+    from mlwiz.analysis import inputs
+
+    workspace = Workspace(tmp_path / "results", tmp_path / "workspace")
+    path = tmp_path / "records.csv"
+    path.write_text("ID,Score\n0012,12.5\nNA,9.5\n")
+    schema = {
+        "version": 1,
+        "kind": "records",
+        "columns": {"ID": {"type": "string"}, "Score": {"type": "number"}},
+    }
+    inputs.import_frame(workspace, "records", inputs.read_csv(path, schema), schema)
+    frame, _, _ = tables.load_records(
+        workspace, {"kind": "artifact", "name": "records"}
+    )
+    assert frame.ID.tolist() == ["0012", "NA"]
+    assert frame.Score.tolist() == [12.5, 9.5]

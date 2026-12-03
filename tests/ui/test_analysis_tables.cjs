@@ -39,12 +39,13 @@ test("sorting, row groups and explicit pivots are authored without JSON",()=>{
  try{
   h.button("Add sort").click();
   h.change("Sort column 1","Accuracy");h.change("Sort direction 1","descending");
+  assert.deepEqual(clone(h.state.view.presentation.sort),[{column:"Accuracy",direction:"descending"}]);
   h.change("Group rows by","Dataset");
   h.change("Pivot rows","Dataset");h.change("Pivot columns","Model");
   assert.equal(h.state.view.presentation.pivot,undefined,"incomplete pivot does not trigger an invalid render");
   h.change("Pivot values","Accuracy");
   assert.deepEqual(clone(h.state.view.presentation.pivot),{rows:"Dataset",columns:"Model",value:"Accuracy"});
-  assert.deepEqual(clone(h.state.view.presentation.sort),[{column:"Accuracy",direction:"descending"}]);
+  assert.deepEqual(clone(h.state.view.presentation.sort),[]);
   h.button("Clear pivot").click();assert.equal(h.state.view.presentation.pivot,undefined);
  }finally{h.dom.window.close();}
 });

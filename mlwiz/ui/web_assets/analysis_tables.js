@@ -53,7 +53,7 @@
    }
    target.append(make("p","cp-help",metadata.display_rows+" displayed rows. Column controls affect presentation; source data is retained."));
    const base=metadata.columns || [],columns=metadata.configured_columns || base;
-   const choices=[["__none__","None"],...base.map(col=>[col.name,col.name || "(row label)"])];
+   const choices=[["__none__","None"],...columns.map(col=>[col.name,col.name || "(row label)"])];
    const order=disclosure("cp-table-section","Sort, group and pivot","layout");
    const sort=p.sort || [];
    for(let index=0;index<sort.length;index++){
@@ -67,16 +67,17 @@
     button("Remove sort",()=>set("sort",sort.filter((_,other)=>other!==index))));
     order.append(row);
    }
-   order.append(button("Add sort",()=>{const column=base.find(col=>!sort.some(item=>item.column===col.name));if(column)set("sort",[...sort,{column:column.name,direction:"ascending"}]);}));
+   order.append(button("Add sort",()=>{const column=columns.find(col=>!sort.some(item=>item.column===col.name));if(column)set("sort",[...sort,{column:column.name,direction:"ascending"}]);}));
    order.append(field("Group rows by",p.group_by?.[0] ?? "__none__",value=>set("group_by",value==="__none__" ? [] : [value]),choices));
    const pivot={...(p.pivot || {})},pivotFields=make("div","cp-fields");
+   const pivotChoices=[["__none__","None"],...base.map(col=>[col.name,col.name || "(row label)"])];
    const writePivot=()=>{if(["rows","columns","value"].every(key=>key in pivot && pivot[key]!=="__none__")) {
-    const view=active();view.presentation={...view.presentation,pivot:{...pivot},columns:[],labels:{},formats:{}};changed("draw");render();
+    const view=active();view.presentation={...view.presentation,pivot:{...pivot},columns:[],labels:{},formats:{},where:{},sort:[],group_by:[],search:""};changed("draw");render();
    }};
    for(const [name,title] of [["rows","Pivot rows"],["columns","Pivot columns"],["value","Pivot values"]])
-    pivotFields.append(field(title,pivot[name] ?? "__none__",value=>{pivot[name]=value;writePivot();},choices));
+    pivotFields.append(field(title,pivot[name] ?? "__none__",value=>{pivot[name]=value;writePivot();},pivotChoices));
    order.append(make("p","cp-help","Pivot rearranges unique cells without averaging. Choose all three fields to apply."),pivotFields,
-    button("Clear pivot",()=>{const view=active();delete view.presentation.pivot;delete view.presentation.columns;delete view.presentation.labels;delete view.presentation.formats;changed("draw");render();}));
+    button("Clear pivot",()=>{const view=active();delete view.presentation.pivot;delete view.presentation.columns;delete view.presentation.labels;delete view.presentation.formats;delete view.presentation.where;delete view.presentation.sort;delete view.presentation.group_by;delete view.presentation.search;changed("draw");render();}));
    target.append(order);
    const visible=p.columns?.length ? p.columns : columns.map(col=>col.name);
    const arranged=[...visible,...columns.map(col=>col.name).filter(name=>!visible.includes(name))];

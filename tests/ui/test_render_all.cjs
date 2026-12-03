@@ -258,3 +258,11 @@ test("saved group collapse survives refresh and searching temporarily reveals ma
  app.renderSaved();
  assert.equal(e["cp-saved-list"].children[0].open,false);
 });
+
+
+test("missing-preview controls include saved tables",()=>{
+ const h=harness(async()=>response({items:[]}));
+ h.app.state.saved=[{id:"table",updated:1,document:{table:"summary",name:"Table",data:{experiments:[]}},preview:null}];
+ h.app.renderSaved();
+ assert.equal(h.elements["cp-render-missing"].disabled,false);
+});

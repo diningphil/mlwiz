@@ -239,6 +239,8 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
 
 def read_csv(path, schema: dict) -> pd.DataFrame:
     """Preserve source and categorical identifiers when reading a CSV."""
+    if schema.get("kind")=="records":
+        return pd.read_csv(path,keep_default_na=False,dtype={name:str for name,info in schema.get("columns",{}).items() if info.get("type")=="string"})
     metadata = {**schema.get("coordinates", {}), **schema.get("groups", {})}
     dtype = {
         name: str for name, info in metadata.items() if info.get("type") == "string"
@@ -256,6 +258,9 @@ def import_frame(
     """Store an imported frame using exactly the evaluator output format."""
     from mlwiz.analysis.render import evaluation_key
 
+    if schema.get("kind")=="records":
+        from mlwiz.analysis import tables
+        return tables.import_records(workspace,name,frame,provenance,schema=schema)
     frame, schema = validate(frame, schema)
     storage = "artifact." + name
     source = extract.Source(name, workspace.root)
