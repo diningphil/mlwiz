@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import math
@@ -452,13 +453,25 @@ def _read(value, ctx, memo=None):
             int(row.n),
             "reported",
         )
+    narrowed = selection
+    if scope == "model_selection" and selection.where:
+        runs = local.read(
+            extract.runs_table, scope=scope, **routines._run_filter(selection)
+        )
+        configs = routines._restrict(runs, local, selection, []).config.dropna()
+        if configs.empty:
+            raise ValueError("No model-selection runs match the hyperparameter filters.")
+        narrowed = dataclasses.replace(
+            selection, configs=sorted({int(config) for config in configs})
+        )
+
     def endpoints(name):
         frame = local.read(
             extract.endpoint_values,
             quantities=[name],
             scope=scope,
             at=value.get("at", "best"),
-            **routines._run_filter(selection),
+            **routines._run_filter(narrowed),
         )
         frame = routines._restrict(frame, local, selection, []).dropna(subset=["value"])
         if value.get("runs"):
