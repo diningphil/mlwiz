@@ -177,7 +177,7 @@ class SelectionParams:
     )
     where: dict = param(
         {},
-        'Keep runs whose hyperparameters equal these values, e.g. {"theta_prior_scale": 10}.',
+        'Keep runs whose hyperparameters equal these values, e.g. {"theta_prior_scale": 10}; null keeps runs without a value.',
         label="hyperparameter filter",
         widget="where",
         section="runs",
@@ -191,6 +191,8 @@ def _run_filter(params) -> dict[str, Any]:
 
 
 def _same_value(left: Any, right: Any) -> bool:
+    if right is None:
+        return left is None or isinstance(left, float) and math.isnan(left)
     if (
         isinstance(left, (int, float))
         and isinstance(right, (int, float))
@@ -2770,3 +2772,22 @@ def records_data(ctx, params):
 )
 def records(frame, params, ctx):
     return frame.copy()
+
+
+from mlwiz.analysis import comparison  # noqa: E402
+
+register_table(
+    "comparison", params=comparison.ComparisonParams, data=comparison.data,
+    title="Comparison table builder",
+    description="Rows are experiments; columns pick what MLWiz recorded about them, or text typed by hand.",
+    category="Tables",
+    templates=lambda:[{"name":"Experiment comparison table","data":{},
+        "options":{"rows":[{"id":"a","name":"Experiment A","data":{},"cells":{"note":"Choose an experiment or type text."}}],
+                   "columns":[{"id":"name","name":"Experiment","value":{"kind":"row_label"}},{"id":"note","name":"Notes","value":{"kind":"text"}}]}}],
+    help=routine_help("Rows are experiments; columns pick what MLWiz recorded about them.",
+        how_to=["Add a row per experiment.",
+                "Add columns for dataset, data splits, data loader, model and protocol properties, results, time, or hyperparameters selected or tried.",
+                "Type text by hand where MLWiz has no record, or override single cells."],
+        pitfalls=["Test metrics belong to final runs, not model selection.",
+                  "Stored summaries are never averaged again."]),
+)(comparison.table)

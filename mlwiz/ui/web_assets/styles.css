@@ -922,3 +922,10 @@ html[data-theme="dark"] .cp-banner { color: #e8d49a; background: #2d2716; border
 
 .cp-table .table-stripe td { background: #f4f7f9; }
 .cp-table caption { caption-side: top; font-weight: 700; padding: 8px; }
+
+.cp-table-definition { border: 1px solid var(--line); border-radius: 8px; padding: 9px; margin: 8px 0; min-width: 0; }
+.cp-table-definition > summary { cursor: pointer; font-weight: 700; font-size: .6875rem; }
+.cp-table-definition .cp-field, #cp-table-builder > .cp-field { display: grid; gap: 4px; min-width: 0; margin-top: 6px; }
+.cp-table-definition input, .cp-table-definition select { max-width: 100%; min-width: 0; box-sizing: border-box; }
+.cp-table-definition .cp-fields { margin: 8px 0; }
+.cp-table-filters { margin: 8px 0; }

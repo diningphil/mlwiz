@@ -7,7 +7,7 @@ keep their axes, legends, uncertainty calculations and export behavior.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ class FigureResult:
     figure: Any
     data: pd.DataFrame
     warnings: list[str]
+    data_info: dict = field(default_factory=dict)
 
 
 def render_figure(
@@ -39,7 +40,7 @@ def render_figure(
     rows = (len(parsed) + columns - 1) // columns
     style = document.style
     matplotlib, Figure = render._matplotlib()
-    datasets, warnings = [], []
+    datasets, warnings, infos = [], [], []
     with (
         render._RENDER_LOCK,
         matplotlib.rc_context(render.rc_params(style, rows, columns)),
@@ -75,6 +76,7 @@ def render_figure(
             render._explain(item, ctx, frame, context_for)
             drawn.append((index - 1, item, panel))
             datasets.append(frame.assign(figure_view=index))
+            infos.append(ctx.data_info)
             warnings.extend(f"View {index}: {message}" for message in ctx.warnings)
         for panel in panels[len(parsed) :]:
             panel.set_visible(False)
@@ -84,7 +86,18 @@ def render_figure(
         figure._mlwiz_rc = render.rc_params(style, rows, columns)
     from mlwiz.analysis import interaction
     interaction.finish(figure, document, [(index, panel, view) for index, view, panel in drawn])
-    return FigureResult(figure, pd.concat(datasets, ignore_index=True) if datasets else pd.DataFrame(), warnings)
+    stored = [info["stored"] for info in infos if info.get("stored")]
+    info = {
+        "stored": min(stored) if stored else None,
+        "computed": any(info.get("computed") for info in infos),
+        "outdated": any(info.get("outdated") for info in infos),
+    }
+    return FigureResult(
+        figure,
+        pd.concat(datasets, ignore_index=True) if datasets else pd.DataFrame(),
+        warnings,
+        {name: value for name, value in info.items() if value} if stored else {},
+    )
 
 
 def plot_axes(canvas):

@@ -12,10 +12,12 @@ process-global.
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import logging
 import threading
+import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -97,13 +99,25 @@ def _matplotlib():
     return matplotlib, Figure
 
 
+OUTDATED = "Experiment results changed since this data was stored; choose Refresh data to recompute it."
+
+
 class DataCache:
     """Memory-bounded LRU of extracted DataFrames keyed by :func:`document.data_key`."""
+
+    refresh = False
 
     def __init__(self, max_entries: int = 64):
         self.max_entries = max_entries
         self._entries: OrderedDict[str, pd.DataFrame] = OrderedDict()
+        self.info: dict[str, dict] = {}
         self._lock = threading.Lock()
+
+    def refreshed(self) -> "DataCache":
+        """This cache, recomputing (and replacing) data instead of reusing it."""
+        view = copy.copy(self)
+        view.refresh = True
+        return view
 
     def get(self, key: str) -> Optional[pd.DataFrame]:
         with self._lock:
@@ -112,16 +126,18 @@ class DataCache:
                 self._entries.move_to_end(key)
             return frame
 
-    def put(self, key: str, frame: pd.DataFrame) -> None:
+    def put(self, key: str, frame: pd.DataFrame, info: Optional[dict] = None) -> None:
         with self._lock:
             self._entries[key] = frame
+            self.info[key] = dict(info or {})
             self._entries.move_to_end(key)
             while len(self._entries) > self.max_entries:
-                self._entries.popitem(last=False)
+                self.info.pop(self._entries.popitem(last=False)[0], None)
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self.info.clear()
 
 
 @dataclass
@@ -141,6 +157,8 @@ class Context:
     canvas: Any = None
     measurements: list = field(default_factory=list)
     records: Optional[pd.DataFrame] = None
+    data_selection: dict = field(default_factory=dict)
+    data_info: dict = field(default_factory=dict)
 
     def read(self, extractor, **selection) -> pd.DataFrame:
         """Read selected data without making stored tables impersonate experiments."""
@@ -487,6 +505,7 @@ class PlotResult:
     data: pd.DataFrame
     view: documents.View
     warnings: list[str]
+    data_info: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -496,21 +515,69 @@ class TableResult:
     view: documents.View
     warnings: list[str]
     columns: list = field(default_factory=list)
+    data_info: dict = field(default_factory=dict)
+
+
+def _source_paths(parsed: documents.View, ctx: Context) -> list[str]:
+    paths = [str(source.path) for source in parsed.data.experiments]
+    if parsed.definition.name == "comparison":
+        from mlwiz.analysis import comparison
+
+        paths += comparison.source_paths(parsed.options, parsed.data.raw, ctx.root)
+    return paths
 
 
 def _data(
     parsed: documents.View, ctx: Context, cache: Optional[DataCache]
 ) -> pd.DataFrame:
+    """Extracted data of a view: from memory, else the workspace store, else the experiments.
+
+    Stored data is reused until a refresh (``cache.refreshed()``); when the
+    experiments' result files changed since it was stored, a warning says so.
+    """
     key = documents.data_key(parsed) + ctx.input_revision
-    frame = cache.get(key) if cache is not None else None
-    if frame is None:
+    refresh = getattr(cache, "refresh", False)
+    frame = cache.get(key) if cache is not None and not refresh else None
+    if frame is not None:
+        ctx.data_info = dict(cache.info.get(key, {}))
+        for message in ctx.data_info.pop("warnings", []):
+            ctx.warn(message)
+        return frame
+    paths = _source_paths(parsed, ctx)
+    stored = ctx.workspace.read_data(key) if ctx.workspace and paths and not refresh else None
+    if stored is not None:
+        frame, metadata = stored
+        info = {"stored": metadata.get("stored"), "computed": False, "warnings": metadata.get("warnings", [])}
+        if metadata.get("fingerprint") != extract.results_fingerprint(paths):
+            info["outdated"] = True
+    else:
+        before = len(ctx.warnings)
         frame = parsed.definition.data(ctx, parsed.options)
         if not isinstance(frame, pd.DataFrame):
             raise TypeError(
                 f"Routine '{parsed.definition.name}' data() must return a DataFrame."
             )
-        if cache is not None:
-            cache.put(key, frame)
+        info = {"stored": time.time(), "computed": True, "warnings": ctx.warnings[before:]}
+        if ctx.workspace and paths:
+            ctx.workspace.write_data(
+                key,
+                frame,
+                {
+                    "fingerprint": extract.results_fingerprint(paths),
+                    "definition": parsed.definition.name,
+                    "stored": info["stored"],
+                    "warnings": info["warnings"],
+                },
+            )
+        elif not paths:
+            info = {"warnings": info["warnings"]}
+    if info.get("outdated"):
+        info["warnings"] = info["warnings"] + [OUTDATED]
+    for message in info["warnings"] if stored is not None else []:
+        ctx.warn(message)
+    ctx.data_info = {name: value for name, value in info.items() if name != "warnings"}
+    if cache is not None:
+        cache.put(key, frame, info)
     return frame
 
 
@@ -522,7 +589,12 @@ def _context(
         style=parsed.style,
         root=root,
         workspace=workspace,
+        data_selection=parsed.data.raw,
     )
+    if parsed.definition.name=="comparison":
+        from mlwiz.analysis import comparison
+        ctx.input_revision=comparison.input_revision(parsed.options,parsed.data.raw,root,workspace)
+        return ctx
     if parsed.data.reference:
         from mlwiz.analysis import inputs
 
@@ -543,7 +615,7 @@ def _context(
 def _diagnosis(parsed: documents.View, ctx: Context, context_for) -> list[str]:
     from mlwiz.analysis import diagnose
 
-    if ctx.input_schema.get("kind")=="records":
+    if parsed.definition.name=="comparison" or ctx.input_schema.get("kind")=="records":
         return []
     try:
         if ctx.input_schema:
@@ -644,7 +716,7 @@ def render_plot(
     present(figure, parsed)
     from mlwiz.analysis import interaction
     interaction.finish(figure, parsed, [(None, figure, parsed)])
-    return PlotResult(figure, frame, parsed, ctx.warnings)
+    return PlotResult(figure, frame, parsed, ctx.warnings, ctx.data_info)
 
 
 def render_table(
@@ -672,7 +744,7 @@ def render_table(
         stage[0] = "formatting the table"
         table=tables.configure(table,parsed.presentation)
     _explain(parsed, ctx, frame, context_for)
-    return TableResult(table, frame, parsed, ctx.warnings, columns)
+    return TableResult(table, frame, parsed, ctx.warnings, columns, ctx.data_info)
 
 
 def render(

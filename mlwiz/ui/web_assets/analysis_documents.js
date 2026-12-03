@@ -16,6 +16,11 @@
       view.data.experiments = (view.data.experiments || []).map((item) =>
         typeof item === "string" ? {path: item, label: ""} : {path: item.path, label: item.label || ""});
       view.options = {...defaults, ...(view.options || {})};
+      if(view.table==="comparison") {
+        for(const row of view.options.rows || [])row.data=copy(row.data===undefined ? view.data : row.data);
+        view.data={experiments:[]};
+      }
+
       view.style = {...registry.style_defaults, ...(shared.style || {}), ...(view.style || {})};
     };
     if (output.views) {

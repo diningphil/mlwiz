@@ -122,6 +122,8 @@ class AnalysisService:
         scope = payload.get("scope", "final_runs")
         workspace = self.input_workspace(bool(payload.get("examples")))
         from mlwiz.analysis import tables
+        if not reference:
+            return self._context_for(selection.experiments,scope)
         if tables.is_records(workspace,reference):
             unfiltered={key:value for key,value in reference.items() if key!="where"}
             frame,schema,_=tables.load_records(workspace,unfiltered)
@@ -207,6 +209,11 @@ class AnalysisService:
             return cached
         payload = context_module.experiment_context(sources, scope, self.splits_roots)
         payload["requirements"] = context_module.requirements(payload)
+        from mlwiz.analysis import profile
+
+        payload["properties"] = profile.catalog(
+            [source.path for source in sources], self.splits_roots
+        )
         payload["data_splits"] = {
             label: {
                 **info,
@@ -263,10 +270,12 @@ class AnalysisService:
         documents.validate(document, root)
         workspace = self.input_workspace(bool(payload.get("examples")))
         kind = documents.kind(document)
-        result = render.render(document, root, workspace, self.cache, self._context_for)
+        cache = self.cache.refreshed() if payload.get("refresh") else self.cache
+        result = render.render(document, root, workspace, cache, self._context_for)
+        data_info = getattr(result, "data_info", {})
         if kind == registry.TABLE:
             import base64
-            from mlwiz.analysis import tables
+            from mlwiz.analysis import tables,comparison
             image=render.figure_bytes(tables.figure(result.table),"png")
             preview="data:image/png;base64,"+base64.b64encode(image).decode()
             if workspace is not None and not result.data.empty:
@@ -276,12 +285,14 @@ class AnalysisService:
                 "columns":result.columns,
                 "configured_columns":result.table.attrs.get("config_columns",result.columns),
                 "display_rows":len(result.table),
+                "editable":comparison.from_records(result.table) if len(result.table)<=1000 else None,
                 "kind": "table",
                 "html": render.table_text(result.table, "html"),
                 "markdown": render.table_text(result.table, "markdown"),
                 "latex": render.table_text(result.table, "latex"),
                 "rows": len(result.data),
                 "warnings": result.warnings,
+                "data_info": data_info,
                 "document": documents.relative_paths(document, root),
             }
         fmt = payload.get("format", "svg")
@@ -311,6 +322,7 @@ class AnalysisService:
             "image": image_payload,
             "rows": len(result.data),
             "warnings": result.warnings,
+            "data_info": data_info,
             "document": documents.relative_paths(document, root),
         }
 

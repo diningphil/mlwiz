@@ -30,6 +30,13 @@ requirements the selected experiments do not meet say why. Axis limits,
 scales, labels and the legend are re-rendered without re-reading results; data
 parameters (quantities, scope, grouping) re-extract and are cached.
 
+Extracted data is stored in the workspace (``data/``) for each plot, table and
+figure panel, so **Render** — also after restarting the dashboard — reuses it
+instead of reading the experiments again. **Refresh data** reads the
+experiments again and replaces the stored copy. When the result files of the
+experiments changed since the data was stored (new or rerun runs), the render
+says so; the status line tells whether the data was stored or just fetched.
+
 Every routine has a help panel (what it shows, what it needs, how to plot it,
 common pitfalls); the :doc:`analysis_routines` lists the same text with every
 parameter.
@@ -787,3 +794,114 @@ retain original source rows; formatted CSV is available as **CSV table** in the 
 serialization API. Image previews show at most 80 rows; image downloads show at
 most 500 rows, with an explicit truncation note. Text and data exports retain
 all selected rows.
+
+
+Building rows and value columns
+-------------------------------
+
+The ``comparison`` table assumes that what MLWiz records about an experiment is
+what a table reports. Each row is an experiment; each column picks one thing
+MLWiz recorded about it, or text typed by hand. **Rows and column values** offers
+**Add row** and **Add column**. A row chooses its experiment; the column's
+**value** list is grouped by what the first row's experiment provides:
+
+- **Dataset**: dataset class, samples, input features, target dimension,
+  storage folder and dataset getter.
+- **Data splits**: splits file, splitter, outer/inner folds, seed,
+  stratification, shuffling, ratios and training/validation/test samples.
+- **Data loader**: data loader class, batch size, shuffling and its arguments.
+- **Model** and **Protocol**: model class, training engine, configurations
+  tried, runs per configuration and final runs per outer fold.
+- **Results**: final-run or model-selection metrics, time and size
+  (``derived:`` quantities) and logged curves at their best or last epoch.
+- **Hyperparameters**: the value selected for the final runs, or every value
+  tried in model selection.
+- **Typed by hand**: manual text or the row name.
+
+Properties are read from the files MLWiz writes: the selected configuration,
+``model_manifest.json``, ``experiment_manifest.json`` and the data splits
+file; older experiments without a launch manifest use their result folders.
+A property that an experiment did not record is reported as unavailable.
+
+For example::
+
+    table: comparison
+    options:
+      rows:
+        - id: moons
+          name: Moons
+          data:
+            experiments: [fixed_mlp]
+          cells: {type: Synthetic}
+      columns:
+        - {id: dataset, name: Dataset, value: {kind: row_label}}
+        - {id: type, name: Type, value: {kind: text}}
+        - id: samples
+          name: Samples
+          value: {kind: property, path: dataset.samples}
+        - id: accuracy
+          name: Test accuracy
+          value:
+            kind: metric
+            quantity: result:test_main_score
+            scope: final_runs
+            spread: sample_std
+        - id: width
+          name: Selected width
+          value: {kind: hyperparameter, path: hidden_units, values: selected}
+        - id: widths
+          name: Widths tried
+          value: {kind: hyperparameter, path: hidden_units, values: tried}
+
+A hyperparameter set to null in the configuration reads as none; unavailable
+means it was never recorded for the selected runs. Metric cells reuse the native
+extractors and aggregation; test metrics are rejected in model-selection cells,
+and stored summaries keep their supplied mean, spread and count. Automatic
+sampling units use outer-fold means when several outer folds exist, otherwise
+runs. **Run selection** in a row restricts the outer folds, run IDs,
+configurations and hyperparameter values its result columns read; a null
+hyperparameter filter keeps runs without a value.
+
+A row may hold several labelled experiments, for instance the fixed, adaptive
+and proposed model trained on one dataset. A column's **reads experiment**
+picks one label, so a single row fills a column per model::
+
+    rows:
+      - id: dilbert
+        name: Dilbert
+        data:
+          experiments:
+            - {path: MLP/mlp_fixed_Dilbert, label: Fixed}
+            - {path: MLP/mlp_soap_Dilbert, label: SOAP}
+        cells:
+          soap: {runs: [2, 6, 7]}
+    columns:
+      - {id: dataset, name: Dataset, value: {kind: row_label}}
+      - id: fixed
+        name: Fixed
+        value: {kind: metric, quantity: result:test_main_score, experiment: Fixed}
+      - id: soap
+        name: SOAP
+        value: {kind: metric, quantity: result:test_main_score, experiment: SOAP}
+
+A cell override without ``kind`` changes only the listed settings of its
+column's value, here the final runs averaged for one cell. Metric values also
+accept ``statistic: sum``; ``per``, another quantity dividing each run's value
+before aggregation (width per layer); ``divide_by``, a unit divisor (60 for
+minutes, 1000 for thousands); ``style: "()"`` for ``mean (spread)``; and
+``relative_to``, a column whose text groups rows, which divides each value by
+the same value of the group's first row (search time relative to a baseline).
+
+Columns use their row's experiment. **Source and run selection** inside a column
+fixes a different source for every row, and **Customize** overrides a single
+cell. Changing a column's value replaces its cell overrides; a column still
+named "Column N" takes the chosen value's name. Rows without an experiment hold
+text typed by hand. Unavailable cells keep an explicit diagnostic;
+**Stop on unavailable cells** instead fails the render. Recorded tables remain
+available as row sources, with their fields as values; other table types offer
+an explicit editable-copy action that copies the displayed values.
+
+The shared presentation controls still arrange the resulting table. CSV data
+for comparison tables contains per-cell sources, scopes, quantities,
+statistics, counts, sampling units and diagnostics. The saved definition retains
+the complete row/column bindings. **Refresh data** fetches fresh values.
