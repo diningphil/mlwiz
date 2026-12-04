@@ -316,6 +316,7 @@
       }
       if (field.type === "dict") {
         const area = document.createElement("textarea");
+        area.className = "cp-code";
         area.rows = 3;
         area.value = JSON.stringify(value || {}, null, 1);
         area.addEventListener("change", () => {
