@@ -1,58 +1,78 @@
-/* Native document operations. Editor state, saved items and HTTP use this shape. */
+/* Documents as the editor holds them: a figure ({panels: [...]}) or a table.
+   hydrate fills every option with its default so controls can bind to it;
+   compact drops defaults again, giving the document that is saved and sent. */
 (() => {
   const copy = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  const name = (view) => view?.plot || view?.table;
-  const kind = (view) => view?.table ? "table" : "plot";
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const name = (item) => item?.plot || item?.table;
+  const kind = (document) => document?.table ? "table" : "plot";
   const stored = (data) => Boolean(data?.artifact || data?.evaluation);
+  const definitionOf = (registry, item) => registry.routines.find((entry) => entry.name === name(item));
+
+  function defaults(definition) {
+    return Object.fromEntries((definition?.params || []).map((field) => [field.name, copy(field.default)]));
+  }
+
+  function hydrateItem(item, registry) {
+    const definition = definitionOf(registry, item);
+    if (!definition) throw new Error(`No plot or table named '${name(item)}'.`);
+    item.data = copy(item.data || {});
+    item.data.experiments = (item.data.experiments || []).map((source) =>
+      typeof source === "string" ? { path: source, label: "" } : { path: source.path, label: source.label || "" });
+    item.options = { ...defaults(definition), ...(item.options || {}) };
+    if (item.table === "comparison") {
+      for (const row of item.options.rows || []) row.data = copy(row.data === undefined ? item.data : row.data);
+      item.data = { experiments: [] };
+    }
+    return item;
+  }
+
   function hydrate(document, registry) {
     const output = copy(document);
-    const expand = (view, shared = {}) => {
-      const definition = registry.routines.find((item) => item.name === name(view));
-      if (!definition) throw new Error("Unregistered view: " + name(view));
-      const defaults = Object.fromEntries(definition.params.map((field) => [field.name, copy(field.default)]));
-      view.name ||= "";
-      view.description ||= "";
-      view.data = copy(view.data === undefined ? (shared.data || {}) : (view.data || {}));
-      view.data.experiments = (view.data.experiments || []).map((item) =>
-        typeof item === "string" ? {path: item, label: ""} : {path: item.path, label: item.label || ""});
-      view.options = {...defaults, ...(view.options || {})};
-      if(view.table==="comparison") {
-        for(const row of view.options.rows || [])row.data=copy(row.data===undefined ? view.data : row.data);
-        view.data={experiments:[]};
-      }
+    if (output.table) return hydrateItem(output, registry);
+    if (!Array.isArray(output.panels) || !output.panels.length) throw new Error("A figure needs at least one plot.");
+    output.panels.forEach((panel) => hydrateItem(panel, registry));
+    output.style = { ...registry.style_defaults, ...(output.style || {}) };
+    output.name ||= "";
+    output.description ||= "";
+    return output;
+  }
 
-      view.style = {...registry.style_defaults, ...(shared.style || {}), ...(view.style || {})};
-    };
-    if (output.views) {
-      output.views.forEach((view) => expand(view, output));
-      // A figure-level data block is only an import default, never a live link.
-      delete output.data;
+  function compactItem(item, registry) {
+    const fallback = defaults(definitionOf(registry, item));
+    item.options = Object.fromEntries(Object.entries(item.options || {}).filter(([key, value]) => !same(value, fallback[key])));
+    if (item.data?.experiments) item.data.experiments = item.data.experiments.filter((source) => source.path);
+    for (const key of ["options", "show", "objects", "presentation"]) {
+      if (item[key] && !Object.keys(item[key]).length) delete item[key];
     }
-    else expand(output);
-    return output;
+    if (item.visible !== false) delete item.visible;
+    if (!item.description) delete item.description;
+    return item;
   }
-  function compact(document, registry, inherited = {}) {
+
+  function compact(document, registry) {
     const output = copy(document);
-    const clean = (view, shared = {}) => {
-      const definition = registry.routines.find((item) => item.name === name(view));
-      const defaults = Object.fromEntries((definition?.params || []).map((field) => [field.name, field.default]));
-      const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
-      view.options = Object.fromEntries(Object.entries(view.options || {}).filter(([key,value]) => !same(value,defaults[key])));
-      view.style = Object.fromEntries(Object.entries(view.style || {}).filter(([key,value]) =>
-        !same(value,shared.style?.[key] ?? registry.style_defaults?.[key])));
-      if (view.data?.experiments) view.data.experiments = view.data.experiments.filter((source) => source.path);
-      for (const key of ["options","style"]) if (!Object.keys(view[key]).length) delete view[key];
-      for (const key of ["name","description"]) if (!view[key]) delete view[key];
-    };
-    if (output.views) {
-      output.views.forEach((view) => {
-        if (view.data === undefined) view.data = copy(output.data || {});
-        clean(view,output);
-      });
-      delete output.data;
+    if (output.table) {
+      compactItem(output, registry);
+      for (const key of ["name", "description"]) if (!output[key]) delete output[key];
+      return output;
     }
-    else clean(output,inherited);
+    output.panels.forEach((panel) => compactItem(panel, registry));
+    output.style = Object.fromEntries(Object.entries(output.style || {}).filter(([key, value]) => !same(value, registry.style_defaults?.[key])));
+    for (const key of ["style", "objects"]) if (output[key] && !Object.keys(output[key]).length) delete output[key];
+    for (const key of ["name", "description", "xlabel", "ylabel"]) if (!output[key]) delete output[key];
     return output;
   }
-  window.MLWizAnalysisDocuments = {copy, name, kind, stored, hydrate, compact};
+
+  /** A one-panel figure around ``panel``. */
+  const figure = (panel, extra = {}) => ({ ...extra, panels: [panel] });
+
+  /** Every experiment a document reads, for search and summaries. */
+  function sources(document) {
+    const items = document.panels || [document];
+    return [...new Set(items.flatMap((item) => (item.data?.experiments || []).map((source) =>
+      typeof source === "string" ? source : source.label || source.path)))];
+  }
+
+  window.MLWizAnalysisDocuments = { copy, same, name, kind, stored, hydrate, compact, figure, sources };
 })();

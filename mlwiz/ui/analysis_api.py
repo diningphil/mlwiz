@@ -1,8 +1,8 @@
-"""Dashboard service behind the "Custom plots" tab and its Examples gallery.
+"""Dashboard service behind the "Custom plots" tab and its Examples.
 
-The browser only sends JSON items naming registered routines; everything
-is validated by :mod:`mlwiz.analysis.document` and rendered server-side with
-matplotlib, so the dashboard shows exactly the figure that
+The browser only sends JSON documents naming registered plots and tables;
+everything is validated by :mod:`mlwiz.analysis.documents` and rendered
+server-side with matplotlib, so the dashboard shows exactly the figure that
 ``mlwiz-plot render`` writes.
 """
 
@@ -153,7 +153,10 @@ class AnalysisService:
         except render.MissingDependency:
             plotting = False
         return {
-            "routines": [r.describe() for r in registry.routines()],
+            "routines": [
+                r.describe() | ({"split_by": documents.split_options(r)} if r.kind == registry.PLOT else {})
+                for r in registry.routines()
+            ],
             "categories": list(registry.CATEGORIES),
             "bundles": list(documents.BUNDLES),
             "palettes": list(documents.PALETTES),
@@ -270,8 +273,10 @@ class AnalysisService:
         documents.validate(document, root)
         workspace = self.input_workspace(bool(payload.get("examples")))
         kind = documents.kind(document)
-        cache = self.cache.refreshed() if payload.get("refresh") else self.cache
-        result = render.render(document, root, workspace, cache, self._context_for)
+        refresh = payload.get("refresh", False)
+        if not isinstance(refresh, (bool, list)):
+            raise ValueError("refresh is true, false or a list of panel indices.")
+        result = render.render(document, root, workspace, self.cache, self._context_for, refresh)
         data_info = getattr(result, "data_info", {})
         if kind == registry.TABLE:
             import base64
@@ -323,8 +328,21 @@ class AnalysisService:
             "rows": len(result.data),
             "warnings": result.warnings,
             "data_info": data_info,
+            "panels": result.panels,
             "document": documents.relative_paths(document, root),
         }
+
+    def split(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Split one panel of a figure into one panel per value of ``by`` (see :func:`documents.split_panel`)."""
+        document = payload.get("document")
+        if not isinstance(document, dict):
+            raise ValueError("Send {'document': {...}, 'panel': index, 'by': grouping}.")
+        root = self._root_for(payload)
+        index, by = payload.get("panel", 0), payload.get("by", "")
+        if type(index) is not int:
+            raise ValueError("panel must be an integer.")
+        values = payload.get("values") or documents.split_values(document, index, by, root)
+        return {"document": documents.split_panel(document, index, by, values), "values": values}
 
     def download(self, payload: dict[str, Any]) -> tuple[bytes, str, str]:
         """Return ``(body, content type, file name)`` for a download format."""
@@ -337,13 +355,7 @@ class AnalysisService:
         root = self._root_for(payload)
         documents.validate(document, root)
         kind = documents.kind(document)
-        stem = render.workspace_slug(
-            document.get("name")
-            or document.get("routine")
-            or document.get("plot")
-            or document.get("table")
-            or "figure"
-        )
+        stem = render.workspace_slug(document.get("name") or document.get("table") or "figure")
         name = f"{stem}.{_EXTENSIONS.get(fmt, fmt)}"
         if fmt == "json":
             import json
@@ -399,7 +411,7 @@ class AnalysisService:
     # ------------------------------------------------------------------ #
 
     def examples(self) -> list[dict[str, Any]]:
-        """Every routine template, rendered on the synthetic example experiments."""
+        """Built-in examples on the synthetic experiments: every plot and table template, then figures."""
         self._examples_root()
         output = []
         for routine in registry.routines():
@@ -407,64 +419,28 @@ class AnalysisService:
                 output.append(
                     {
                         "id": f"{routine.name}:{index}",
-                        "routine": routine.name,
                         "kind": routine.kind,
                         "title": routine.title,
-                        "description": routine.description,
                         "category": routine.category,
                         "tier": routine.tier,
-                        "origin": routine.origin,
                         "name": document.get("name", routine.title),
+                        "description": document.get("description", routine.description),
                         "document": document,
                     }
                 )
-        from mlwiz.analysis.input_examples import templates
-
-        for item in templates():
-            routine = registry.get(item["routine"])
+        for index, document in enumerate(example_figures()):
             output.append(
                 {
-                    **item,
-                    "kind": routine.kind,
-                    "title": routine.title,
-                    "category": routine.category,
-                    "tier": routine.tier,
-                    "origin": routine.origin,
+                    "id": f"figure:{index}",
+                    "kind": registry.PLOT,
+                    "title": "Figure",
+                    "category": "Figures",
+                    "tier": registry.STANDARD,
+                    "name": document["name"],
+                    "description": document["description"],
+                    "document": document,
                 }
             )
-        output.append(
-            {
-                "id": "figures:accuracy-capacity",
-                "routine": "trajectory",
-                "kind": "plot",
-                "title": "Combined figure",
-                "name": "Accuracy and capacity",
-                "description": "Two ordinary plot views in one figure. Edit each panel with the same controls used for a standalone plot.",
-                "category": "Comparisons",
-                "tier": "standard",
-                "origin": "mlwiz.analysis",
-                "document": {
-                    "name": "Accuracy and capacity",
-                    "description": "Synthetic example combining learning curves and an accuracy–size comparison.",
-                    "data": {"experiments": ["fixed_mlp", "adaptive_mlp"]},
-                    "columns": 2,
-                    "size": [9, 4],
-                    "views": [
-                        {
-                            "plot": "trajectory",
-                            "options": {"quantities": ["scores:validation_main_score"]},
-                        },
-                        {
-                            "plot": "scatter",
-                            "options": {
-                                "x_quantity": "derived:parameter_count",
-                                "y_quantity": "result:test_main_score",
-                            },
-                        },
-                    ],
-                },
-            }
-        )
         return output
 
     def thumbnail(self, template_id: str) -> dict[str, Any]:
@@ -512,3 +488,55 @@ class AnalysisService:
         self.cache.clear()
         artifacts.clear_caches()
         return {"cleared": True}
+
+
+def example_figures() -> list[dict[str, Any]]:
+    """Figures of several panels on the synthetic experiments, each panel with its own data."""
+    from mlwiz.analysis.examples import example_sources
+
+    accuracy = {
+        "name": "Accuracy over training and against size",
+        "description": "Two panels with their own data: validation curves of two models, and test accuracy against parameters of three.",
+        "style": {"width": "full"},
+        "columns": 2,
+        "panels": [
+            {
+                "plot": "curves",
+                "data": {"experiments": example_sources(2)},
+                "options": {"quantities": ["scores:validation_main_score"], "title": "Validation accuracy"},
+            },
+            {
+                "plot": "scatter",
+                "data": {"experiments": example_sources(3)},
+                "options": {
+                    "x_quantity": "scores:test_Parameters",
+                    "y_quantity": "scores:test_main_score",
+                    "xscale": "log",
+                    "title": "Test accuracy and size",
+                },
+            },
+        ],
+    }
+    per_rate = documents.split_panel(
+        {
+            "name": "Validation accuracy per learning rate",
+            "description": "One curves panel split into a panel per learning rate, with a shared y axis and legend.",
+            "style": {"width": "full"},
+            "columns": 1,
+            "panels": [
+                {
+                    "plot": "curves",
+                    "data": {"experiments": example_sources(2)[1:]},
+                    "options": {
+                        "scope": "model_selection",
+                        "quantities": ["scores:validation_main_score"],
+                        "group_by": ["hp:hidden_units"],
+                    },
+                }
+            ],
+        },
+        0,
+        "hp:optimizer.args.lr",
+        [0.001, 0.01],
+    )
+    return [accuracy, per_rate]

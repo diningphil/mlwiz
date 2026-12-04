@@ -216,23 +216,26 @@ def _defaults(context: dict[str, Any]) -> dict[str, Any]:
     validation_result = _first(results, lambda q: q == "result:validation_main_score") or _first(results, lambda q: q.startswith("result:validation_"))
     choose_on = extract.selection_split(extract.quantity_split(q) for q in histories + results)
     selection_result = _first(results, lambda q: q == f"result:{choose_on}_main_score") or _first(results, lambda q: q.startswith(f"result:{choose_on}_"))
+    # Logged histories come first: they are what every MLWiz run records.
+    test_history = history("test", "score")
     selection_size = (
-        _first(results, lambda q: q.startswith(f"result:{choose_on}_") and _SIZE.search(q))
-        or _first(histories, lambda q: extract.quantity_split(q) in (None, choose_on) and _SIZE.search(q))
+        _first(histories, lambda q: extract.quantity_split(q) in (None, choose_on) and _SIZE.search(q))
+        or _first(results, lambda q: q.startswith(f"result:{choose_on}_") and _SIZE.search(q))
         or "derived:parameter_count"
     )
     size = (
-        _first(results, lambda q: q.startswith("result:test_") and _SIZE.search(q))
-        or _first(results, lambda q: _SIZE.search(q))
+        _first(histories, lambda q: extract.quantity_split(q) == "test" and _SIZE.search(q))
         or _first(histories, lambda q: _SIZE.search(q))
+        or _first(results, lambda q: q.startswith("result:test_") and _SIZE.search(q))
+        or _first(results, lambda q: _SIZE.search(q))
         or "derived:parameter_count"
     )
     data_hp = _first(numeric, lambda name: _DATA_AMOUNT.search(name.rsplit(".", 1)[-1])) or _first(numeric)
     series = [f"hp:{name}" for name in categorical if name != data_hp][:1]
     if not series and len(context["sources"]) > 1:
         series = ["source"]
-    endpoint = test_result or selection_score
-    objectives = [q for q in (selection_size, selection_result or selection_score) if q]
+    endpoint = test_history or test_result or selection_score
+    objectives = [q for q in (selection_size, selection_score or selection_result) if q]
     config_metric = None
     for split in extract.SELECTION_SPLITS:
         metrics = context["config_metrics"]

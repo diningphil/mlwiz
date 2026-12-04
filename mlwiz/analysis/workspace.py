@@ -11,7 +11,7 @@ Layout::
     items/<id>.json         saved items, with created/updated timestamps
     evaluations/<name>/<key>.csv + .json   evaluator outputs and their inputs
     previews/<hash>.json    last rendered PNG and timestamp per exact document
-    data/<hash>.pkl + .json extracted data per view, reused until refreshed
+    data/<hash>.pkl + .json data of each plot or table and the files it was read from
     renders/                files written by "save render"
 """
 
@@ -87,8 +87,32 @@ class Workspace:
 
     def _item_path(self, item_id: str) -> Path:
         if not _ID_PATTERN.fullmatch(item_id):
-            raise ValueError("Spec ids use lowercase letters, digits, '-' and '_'.")
+            raise ValueError("Saved item ids use lowercase letters, digits, '-' and '_'.")
         return self.items_folder / f"{item_id}.json"
+
+    def _read_item(self, path: Path) -> dict[str, Any]:
+        """Read a saved item, upgrading (and rewriting) documents saved by older versions.
+
+        The original document is kept under ``previous_document`` and the
+        upgrade notes under ``migration_notes``.
+        """
+        from mlwiz.analysis import documents
+
+        record = json.loads(path.read_text(encoding="utf-8"))
+        original = record.get("document")
+        migrated, notes = documents.migrate(original, self._split_values)
+        if migrated is not original:
+            record.update(document=migrated, previous_document=original, migration_notes=notes)
+            _atomic_write(path, json.dumps(record, indent=2, sort_keys=True))
+        return record
+
+    def _split_values(self, document, index, by):
+        from mlwiz.analysis import documents
+
+        try:
+            return documents.split_values(document, index, by, self.root)
+        except (ValueError, LookupError, OSError):
+            return None
 
     def list_items(self) -> list[dict[str, Any]]:
         """Return saved items, most recently updated first."""
@@ -96,7 +120,7 @@ class Workspace:
         if self.items_folder.is_dir():
             for path in self.items_folder.glob("*.json"):
                 try:
-                    record = json.loads(path.read_text(encoding="utf-8"))
+                    record = self._read_item(path)
                 except (OSError, json.JSONDecodeError):
                     continue
                 items.append(record)
@@ -106,7 +130,7 @@ class Workspace:
         path = self._item_path(item_id)
         if not path.is_file():
             raise FileNotFoundError(item_id)
-        return json.loads(path.read_text(encoding="utf-8"))
+        return self._read_item(path)
 
     def save_item(
         self, document: dict[str, Any], item_id: Optional[str] = None
@@ -114,7 +138,7 @@ class Workspace:
         """Create or overwrite a saved document and return its record."""
         now = time.time()
         if item_id is None:
-            base = slug(document.get("name") or document.get("routine", "document"))
+            base = slug(document.get("name") or document.get("table") or "figure")
             item_id, counter = base, 2
             while self._item_path(item_id).exists():
                 item_id, counter = f"{base}-{counter}", counter + 1

@@ -194,7 +194,7 @@ def _collect(canvas, owner, overrides, axes=True):
     entries = []
     seen = set()
 
-    def add(artist, key, kind, label, style_artist=None):
+    def add(artist, key, kind, label, style_artist=None, series=""):
         if id(artist) in seen:
             return
         seen.add(id(artist))
@@ -214,9 +214,10 @@ def _collect(canvas, owner, overrides, axes=True):
                 "target": target,
                 "key": key,
                 "element_id": element,
-                "view_index": owner,
+                "panel": owner,
                 "kind": kind,
                 "label": label,
+                "series": series,
                 "override": overrides.get(key, {}),
             }
         )
@@ -324,6 +325,7 @@ def _collect(canvas, owner, overrides, axes=True):
                     counts[stem] += 1
                     key = f"{base}/{stem}/{number}"
                     kind = family
+                    series = label if family in ("line", "collection") else ""
                     if family == "collection":
                         kind = (
                             "points"
@@ -335,13 +337,14 @@ def _collect(canvas, owner, overrides, axes=True):
                             else "image"
                         )
                     if id(artist) in bar_names:
-                        series, index = bar_names[id(artist)]
-                        key = f"{base}/bar/{_slug(series)}/{index}"
+                        bars, index = bar_names[id(artist)]
+                        key = f"{base}/bar/{_slug(bars)}/{index}"
                         label = (
-                            f"{series} · bar {index + 1}"
-                            if not series.startswith("_")
+                            f"{bars} · bar {index + 1}"
+                            if not bars.startswith("_")
                             else str(index + 1)
                         )
+                        series = "" if bars.startswith("_") else bars
                         kind = "bar"
                     description = {
                         "points": "Point series (all points)",
@@ -367,6 +370,7 @@ def _collect(canvas, owner, overrides, axes=True):
                         kind,
                         description + (": " + label if label else ""),
                         target,
+                        series,
                     )
                     arrow = getattr(artist, "arrow_patch", None)
                     if arrow is not None:
@@ -511,7 +515,7 @@ def describe(figure):
         output.append(
             {
                 key: entry[key]
-                for key in ("key", "element_id", "view_index", "kind", "label")
+                for key in ("key", "element_id", "panel", "kind", "label", "series")
             }
             | {"properties": properties}
         )

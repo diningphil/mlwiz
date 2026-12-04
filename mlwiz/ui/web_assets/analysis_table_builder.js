@@ -279,7 +279,7 @@
    options.columns.forEach((column,index)=>{
     const prefix="Column "+(index+1),card=details(column.name || prefix,"column:"+column.id);
     card.classList.add("cp-builder-column");card.dataset.columnId=column.id;
-    const controls=make("div","cp-grid-actions");
+    const controls=make("div","cp-button-row");
     controls.append(button("Remove column",()=>{
      options.columns.splice(index,1);for(const row of options.rows)if(row.cells)delete row.cells[column.id];
      const p=view().presentation;if(p){if(p.columns)p.columns=p.columns.filter(name=>name!==column.name);for(const key of ["labels","formats","where"])if(p[key])delete p[key][column.name];
@@ -336,7 +336,7 @@
       selection(prefix,row,row.data,"model_selection",()=>{}));
      card.append(runs);
     }
-    const actions=make("div","cp-grid-actions");
+    const actions=make("div","cp-button-row");
     actions.append(button("Duplicate row",()=>{const next=copy(row);next.id=nextId(options.rows,"row");options.rows.splice(index+1,0,next);expanded.add("row:"+next.id);commit();}),
      button("Remove row",()=>{options.rows.splice(index,1);commit();}),
      button("Move row up",()=>{if(index){[options.rows[index-1],options.rows[index]]=[row,options.rows[index-1]];commit();}}),

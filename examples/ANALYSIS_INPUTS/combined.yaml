@@ -1,14 +1,16 @@
 name: Accuracy and capacity
-description: Compare learning curves with the final accuracy–size trade-off.
-data:
-  experiments: [fixed_mlp, adaptive_mlp]
+description: Learning curves next to the final accuracy–size trade-off; each plot reads its own data.
 columns: 2
 size: [9, 4]
-views:
-  - plot: trajectory
+panels:
+  - plot: curves
+    data:
+      experiments: [fixed_mlp, adaptive_mlp]
     options:
       quantities: [scores:validation_main_score]
   - plot: scatter
+    data:
+      experiments: [fixed_mlp, adaptive_mlp]
     options:
       x_quantity: derived:parameter_count
       y_quantity: result:test_main_score

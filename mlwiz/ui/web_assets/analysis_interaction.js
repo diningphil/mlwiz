@@ -1,4 +1,4 @@
-/* Clickable SVG previews. Style edits change native documents, never SVG data. */
+/* Clickable SVG previews. Edits are written to the document (objects or series_styles), never to the SVG. */
 (() => {
   const safeTags=new Set(["svg","g","defs","path","use","rect","clipPath","image","text","tspan","line","polyline","polygon","circle","ellipse","title","desc","metadata","linearGradient","radialGradient","stop","style","pattern","symbol","mask"]);
   function svgDocument(text) {
@@ -20,7 +20,7 @@
 
   function patchDocument(document,object,patch,reset=false) {
     const next=JSON.parse(JSON.stringify(document));
-    const owner=object.view_index==null ? next : next.views?.[object.view_index];
+    const owner=object.panel==null ? next : next.panels?.[object.panel];
     if(!owner)throw new Error("The selected plot is no longer available.");
     const allowed=new Set(object.properties.map(property=>property.name));
     if(Object.keys(patch).some(key=>!allowed.has(key)))throw new Error("Unsupported object style.");
@@ -31,13 +31,48 @@
     return next;
   }
 
+  const where=object=>object.panel==null ? "Figure" : "Plot "+(object.panel+1);
+
+  /* A clicked line, point set or bar series edits options.series_styles[label] of its plot. */
+  const SERIES_PROPERTIES={color:"color",linewidth:"line_width",linestyle:"linestyle",marker:"marker",markersize:"marker_size",alpha:"opacity",visible:"visible"};
+  function seriesKey(styles,label) {
+    return Object.keys(styles || {}).find(key=>styles[key]?.label===label) || label;
+  }
+  function seriesObject(object,styles) {
+    const key=seriesKey(styles,object.series),current=styles?.[key] || {};
+    const properties=object.properties.filter(property=>property.name in SERIES_PROPERTIES).map(property=>{
+      const name=SERIES_PROPERTIES[property.name];
+      return {...property,name,value:current[name] ?? property.value};
+    });
+    properties.unshift({name:"label",label:"Name in the legend",type:"text",value:current.label ?? object.series});
+    return {...object,key,label:"Series “"+object.series+"”",properties,
+      hint:where(object)+" · Applies to this series wherever it is drawn in the plot."};
+  }
+  function patchSeries(document,object,patch,reset=false) {
+    const next=JSON.parse(JSON.stringify(document));
+    const panel=next.panels?.[object.panel];
+    if(!panel)throw new Error("The selected plot is no longer available.");
+    panel.options ||= {};
+    const styles={...(panel.options.series_styles || {})};
+    if(reset)delete styles[object.key];
+    else {
+      const merged={...(styles[object.key] || {}),...patch};
+      if(merged.label===object.key)delete merged.label;
+      if(merged.visible===true)delete merged.visible;
+      styles[object.key]=merged;
+      if(!Object.keys(merged).length)delete styles[object.key];
+    }
+    if(Object.keys(styles).length)panel.options.series_styles=styles;else delete panel.options.series_styles;
+    return next;
+  }
+
   let dialogNumber=0;
   function editDialog(object,{isCurrent,apply}) {
     const dialog=document.createElement("dialog");dialog.className="cp-dialog cp-object-dialog";
     const form=document.createElement("form");form.method="dialog";
     const title=document.createElement("h2");title.textContent=object.label;title.id="cp-object-title-"+(++dialogNumber);dialog.setAttribute("aria-labelledby",title.id);
     const hint=document.createElement("p");hint.className="cp-help";
-    hint.textContent=(object.view_index==null ? "Figure" : "Plot "+(object.view_index+1))+" · Changes apply to this rendered object and are saved with the figure.";
+    hint.textContent=object.hint || where(object)+" · Saved with the figure. Reset removes this change.";
     const fields=document.createElement("div");fields.className="cp-fields";
     const changed={};
     for(const property of object.properties) {
@@ -81,7 +116,7 @@
       if(!isCurrent()){error.textContent="The figure changed while this dialog was open. Close it and use the latest preview.";return;}
       apply(object,changed,reset);dialog.close();
     }
-    actions.append(button("Reset object style",()=>commit(true)),button("Cancel",()=>dialog.close()),button("Apply style",()=>commit()));
+    actions.append(button("Reset",()=>commit(true)),button("Cancel",()=>dialog.close()),button("Apply",()=>commit()));
     form.addEventListener("submit",event=>{event.preventDefault();commit();});
     form.append(title,hint,fields,error,actions);dialog.append(form);document.body.append(dialog);
     dialog.addEventListener("close",()=>dialog.remove(),{once:true});
@@ -89,26 +124,27 @@
     return dialog;
   }
 
-  function mount({target,result,isCurrent,apply,notice}) {
+  function mount({target,result,isCurrent,apply,notice,edit=null}) {
     if(result.format!=="svg" || !Array.isArray(result.objects))return false;
     const svg=svgDocument(result.image);
-    svg.classList.add("cp-clickable-figure");svg.setAttribute("role","img");svg.setAttribute("aria-label","Rendered figure. Click an object to edit its style.");
+    svg.classList.add("cp-clickable-figure");svg.setAttribute("role","img");svg.setAttribute("aria-label","Figure preview. Click a curve, bar or label to change how it looks.");
     const objects=new Map(result.objects.map(object=>[object.element_id,object]));
     const bar=document.createElement("div");bar.className="cp-object-toolbar";
-    const hint=document.createElement("span");hint.textContent="Click a curve, bar, label or other object to edit its style.";
-    const choose=document.createElement("select");choose.setAttribute("aria-label","Choose a plot object to style");
-    choose.append(new Option("Choose an object…",""));
-    for(const object of result.objects)choose.append(new Option((object.view_index==null ? "Figure" : "Plot "+(object.view_index+1))+" · "+object.label,object.element_id));
+    const hint=document.createElement("span");hint.textContent="Click a curve, bar or label to change how it looks.";
+    const choose=document.createElement("select");choose.setAttribute("aria-label","Choose something to style");
+    choose.append(new Option("Or choose from a list…",""));
+    for(const object of result.objects)choose.append(new Option(where(object)+" · "+object.label,object.element_id));
     function open(id) {
-      if(!isCurrent()){notice("The preview is out of date. Wait for the new render before editing an object.","info");return;}
-      const object=objects.get(id);if(object)editDialog(object,{isCurrent,apply});
+      if(!isCurrent()){notice("The preview is being updated. Try again when it has rendered.","info");return;}
+      const object=objects.get(id);
+      if(object && !(edit && edit(object)))editDialog(object,{isCurrent,apply});
     }
     choose.addEventListener("change",()=>{open(choose.value);choose.value="";});
     bar.append(hint,choose);target.append(bar,svg);
     for(const [id,object] of objects) {
       const group=svg.querySelector("#"+id);if(!group)continue;
       group.dataset.plotObject=id;group.classList.add("cp-clickable-object");
-      const title=document.createElementNS("http://www.w3.org/2000/svg","title");title.textContent=object.label+" — click to style";group.prepend(title);
+      const title=document.createElementNS("http://www.w3.org/2000/svg","title");title.textContent=object.label;group.prepend(title);
       if(object.kind==="line") {
         for(const path of [...group.querySelectorAll("path")]) {
           if(path.closest("defs"))continue;
@@ -133,5 +169,5 @@
     });
     return true;
   }
-  window.MLWizAnalysisInteraction={mount,editDialog,svgDocument,patchDocument};
+  window.MLWizAnalysisInteraction={mount,editDialog,svgDocument,patchDocument,seriesObject,patchSeries,seriesKey};
 })();

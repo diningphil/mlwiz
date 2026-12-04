@@ -1,0 +1,23 @@
+{
+  "panels": [
+    {
+      "plot": "curves",
+      "data": {
+        "artifact": "demo.compression",
+        "coordinate": "fraction"
+      },
+      "options": {
+        "quantities": [
+          "result:test_accuracy"
+        ],
+        "group_by": [
+          "source",
+          "method"
+        ],
+        "unit": "step",
+        "spread": "sample_std",
+        "xlabel": "Retained width fraction"
+      }
+    }
+  ]
+}

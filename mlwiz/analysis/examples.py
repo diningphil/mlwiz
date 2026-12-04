@@ -9,13 +9,13 @@ never next to real results:
   over learning rate and hidden units with two outer folds, custom ``width``
   and ``depth`` histories like the ones adaptive-architecture models log, and
   a ``Parameters`` metric (the model's parameter count, logged like any other
-  score);
+  score); final runs also log the test split every epoch;
 * ``scaling/<model>_f<fraction>``: one experiment per model and amount of
   training data, recorded in the ``data_fraction`` hyperparameter, for
   data-scaling plots.
 
-Every routine's templates read these folders, so the dashboard's template
-picker and Examples gallery work before any real experiment is selected.
+The built-in examples read these folders, so the dashboard's Examples work
+before any real experiment is selected.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-EXAMPLE_VERSION = 3
+EXAMPLE_VERSION = 4
 EXPERIMENTS = {
     # label: (accuracy ceiling, final width, final depth, learning speed)
     "fixed_mlp": (0.86, 64, 2, 0.08),
@@ -96,6 +96,15 @@ def _run(folder: Path, rng, ceiling, speed, width_end, depth_end, units, lr, tes
         },
         "depth_distribution": {"mu": (depth - 0.3).tolist(), "sigma": np.linspace(1.5, 0.6, epochs).tolist()},
     }
+    if final:
+        # Final runs log the test split every epoch (MLWiz's eval_test_every_epoch).
+        test_acc_history = np.clip(100 * val_acc + test_shift + rng.normal(0, 0.4, epochs), 0, 100)
+        metrics["losses"]["test_main_loss"] = (val_loss + 0.02).tolist()
+        metrics["scores"].update(
+            test_main_score=test_acc_history.tolist(),
+            test_Depth=depth.tolist(),
+            test_Parameters=parameters.tolist(),
+        )
     torch.save(metrics, folder / "metrics_data.torch")
     best = int(np.argmax(val_acc))
     hidden = int(width_1[best]), int(width_2[best])
@@ -117,7 +126,7 @@ def _run(folder: Path, rng, ceiling, speed, width_end, depth_end, units, lr, tes
         },
         folder / "best_checkpoint.pth",
     )
-    test_acc = float(100 * val_acc[best] + test_shift + rng.normal(0, 0.4))
+    test_acc = float(test_acc_history[best]) if final else float(100 * val_acc[best] + test_shift)
     count = float(parameters[best])
 
     def split(acc, loss):

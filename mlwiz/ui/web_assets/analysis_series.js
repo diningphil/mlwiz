@@ -1,4 +1,4 @@
-/* Per-series appearance is shared by standard views, independent of data loading. */
+/* Per-series appearance (options.series_styles), keyed by the legend name of each series. */
 (() => {
   function control({value, labels, onChange, make}) {
     let styles=JSON.parse(JSON.stringify(value || {}));
@@ -47,10 +47,10 @@
       row.append(fields);rows.append(row);
     }
     root.append(rows);
-    if(!names.length)root.append(make("p","cp-help","Add an existing legend label to customize that series."));
-    const add=make("div","cp-grid-actions");const name=document.createElement("input");name.type="text";name.placeholder="Existing legend label";
+    if(!names.length)root.append(make("p","cp-help","Click a curve or bar in the preview to style its series, or type its legend name below."));
+    const add=make("div","cp-button-row");const name=document.createElement("input");name.type="text";name.placeholder="Legend name";
     name.setAttribute("aria-label","Series legend label");
-    const button=make("button","cp-small","Customize series");button.type="button";
+    const button=make("button","cp-small","Style this series");button.type="button";
     button.addEventListener("click",()=>{
       const label=name.value.trim();if(!label || names.includes(label))return;
       styles[label] ||= {visible:true};onChange(JSON.parse(JSON.stringify(styles)));

@@ -1,15 +1,19 @@
 {
-  "plot": "scatter",
-  "options": {
-    "x_quantity": "result:test_parameters",
-    "y_quantity": "result:test_accuracy",
-    "color_by": [
-      "source",
-      "method"
-    ]
-  },
-  "data": {
-    "artifact": "demo.compression",
-    "coordinate": "fraction"
-  }
+  "panels": [
+    {
+      "plot": "scatter",
+      "data": {
+        "artifact": "demo.compression",
+        "coordinate": "fraction"
+      },
+      "options": {
+        "x_quantity": "result:test_parameters",
+        "y_quantity": "result:test_accuracy",
+        "color_by": [
+          "source",
+          "method"
+        ]
+      }
+    }
+  ]
 }

@@ -10,7 +10,7 @@ function setup(){
  w.eval(fs.readFileSync(path.join(assets,"analysis_interaction.js"),"utf8"));
  return {dom,w,api:w.MLWizAnalysisInteraction,target:w.document.getElementById("preview")};
 }
-const object=(kind="line")=>({key:"axes/0/"+kind+"/Series/0",element_id:"mlwiz-object",view_index:1,kind,label:"Series",
+const object=(kind="line")=>({key:"axes/0/"+kind+"/Series/0",element_id:"mlwiz-object",panel:1,kind,label:"Series",
  properties:[{name:"alpha",label:"Opacity",type:"number",value:1,minimum:0,maximum:1},
              {name:"visible",label:"Visible",type:"checkbox",value:true},
              {name:"color",label:"Colour",type:"color",value:"#0072b2"}]});
@@ -24,8 +24,8 @@ for(const kind of ["line","points","bar","band","text","image","patch","legend"]
    target.querySelector('[data-plot-object] path, [data-plot-object] rect, [data-plot-object] text').dispatchEvent(new w.MouseEvent("click",{bubbles:true}));
    const dialog=w.document.querySelector("dialog");assert.ok(dialog.open);
    const input=dialog.querySelector('[aria-label="Opacity"]');input.value=".4";input.dispatchEvent(new w.Event("input"));
-   [...dialog.querySelectorAll("button")].find(button=>button.textContent==="Apply style").click();
-   assert.equal(edit[0].view_index,1);assert.equal(edit[1].alpha,.4);
+   [...dialog.querySelectorAll("button")].find(button=>button.textContent==="Apply").click();
+   assert.equal(edit[0].panel,1);assert.equal(edit[1].alpha,.4);
    assert.deepEqual(Object.keys(edit[1]),["alpha"]);
    assert.equal(w.document.querySelector("dialog"),null);
   }finally{dom.window.close();}
@@ -37,10 +37,10 @@ test("cancel, reset and stale-preview guards prevent unintended edits",()=>{
   api.mount({target,result:{format:"svg",image:svg("line"),objects:[object()]},isCurrent:()=>current,apply:(o,p,r)=>{edits++;reset=r;},notice:()=>notices++});
   const click=()=>target.querySelector('[data-plot-object] path').dispatchEvent(new w.MouseEvent("click",{bubbles:true}));
   click();[...w.document.querySelectorAll("dialog button")].find(button=>button.textContent==="Cancel").click();assert.equal(edits,0);
-  click();current=false;[...w.document.querySelectorAll("dialog button")].find(button=>button.textContent==="Apply style").click();
+  click();current=false;[...w.document.querySelectorAll("dialog button")].find(button=>button.textContent==="Apply").click();
   assert.equal(edits,0);assert.match(w.document.querySelector('[role="alert"]').textContent,/figure changed/);
   w.document.querySelector("dialog").close();click();assert.equal(notices,1);assert.equal(w.document.querySelector("dialog"),null);
-  current=true;click();[...w.document.querySelectorAll("dialog button")].find(button=>button.textContent==="Reset object style").click();
+  current=true;click();[...w.document.querySelectorAll("dialog button")].find(button=>button.textContent==="Reset").click();
   assert.equal(edits,1);assert.equal(reset,true);
  }finally{dom.window.close();}
 });
@@ -55,50 +55,37 @@ test("SVG previews remove active content and external resources",()=>{
   assert.equal(clean.querySelector("path").getAttribute("style"),null);
  }finally{dom.window.close();}
 });
-test("object patches target the correct grid plot, preserve other styles and survive JSON round trips",()=>{
+test("object patches target the correct plot, preserve other styles and survive JSON round trips",()=>{
  const {dom,api}=setup();
  try{
-  const original={views:[{plot:"trajectory"},{plot:"scatter",objects:{other:{alpha:.2}}}]};
+  const original={panels:[{plot:"curves"},{plot:"scatter",objects:{other:{alpha:.2}}}]};
   const next=api.patchDocument(original,object(),{alpha:.4});
-  assert.equal(original.views[1].objects[object().key],undefined);
-  assert.equal(next.views[0].objects,undefined);
-  assert.equal(next.views[1].objects[object().key].alpha,.4);
-  assert.equal(next.views[1].objects.other.alpha,.2);
-  const reopened=JSON.parse(JSON.stringify(next));
-  assert.equal(reopened.views[1].objects[object().key].alpha,.4);
-  const cleared=api.patchDocument(reopened,object(),{},true);
-  assert.equal(cleared.views[1].objects[object().key],undefined);
-  const first=api.patchDocument(original,{...object(),view_index:0},{visible:false});
-  assert.equal(first.views[0].objects[object().key].visible,false);
-  const shared=api.patchDocument(original,{...object(),view_index:null},{alpha:.5});
+  assert.equal(original.panels[1].objects[object().key],undefined);
+  assert.equal(next.panels[0].objects,undefined);
+  assert.equal(next.panels[1].objects[object().key].alpha,.4);
+  assert.equal(next.panels[1].objects.other.alpha,.2);
+  const cleared=api.patchDocument(JSON.parse(JSON.stringify(next)),object(),{},true);
+  assert.equal(cleared.panels[1].objects[object().key],undefined);
+  const shared=api.patchDocument(original,{...object(),panel:null},{alpha:.5});
   assert.equal(shared.objects[object().key].alpha,.5);
-  assert.throws(()=>api.patchDocument(original,{...object(),view_index:3},{alpha:.4}),/no longer/);
+  assert.throws(()=>api.patchDocument(original,{...object(),panel:3},{alpha:.4}),/no longer/);
  }finally{dom.window.close();}
 });
-
-test("clicking the actual dashboard preview updates the clicked grid plot and supports undo",()=>{
- const dom=new JSDOM(fs.readFileSync(path.join(assets,"index.html"),"utf8"),{runScripts:"outside-only",url:"http://localhost"});
- const w=dom.window,d=w.document;
- w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
- w.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new w.Event("close"));};
- w.fetch=async()=>({ok:true,text:async()=>JSON.stringify({inputs:[],sources:[],defaults:{},outer_folds:[],hyperparameters:[],varying_hyperparameters:[]})});
+test("series edits are keyed by legend name, follow renamed series and drop no-op values",()=>{
+ const {dom,api}=setup();
  try{
-  for(const file of ["analysis_documents.js","analysis_jobs.js","analysis_grid.js","analysis_series.js","analysis_interaction.js"])w.eval(fs.readFileSync(path.join(assets,file),"utf8"));
-  w.eval(fs.readFileSync(path.join(assets,"custom_plots.js"),"utf8").replace("activate: initialize,","activate: initialize, testShow:showResult, testCurrent:currentDocument, testBind:bind,"));
-  const app=w.MLWizCustomPlots;
-  app.state.registry={routines:["trajectory","scatter"].map(name=>({name,kind:"plot",title:name,params:[],layout:[],help:{}})),style_defaults:{}};
-  app.state.document=w.MLWizAnalysisDocuments.hydrate({data:{artifact:"example"},views:[{plot:"trajectory"},{plot:"scatter"}]},app.state.registry);
-  app.state.savedId="saved-grid";app.testBind();
-  const before=app.testCurrent();
-  app.testShow({kind:"plot",format:"svg",image:svg("line"),objects:[object()]},d.getElementById("cp-preview"),{snapshot:before});
-  d.querySelector('[data-plot-object] path').dispatchEvent(new w.MouseEvent("click",{bubbles:true}));
-  const input=d.querySelector('dialog [aria-label="Opacity"]');input.value=".6";input.dispatchEvent(new w.Event("input"));
-  [...d.querySelectorAll("dialog button")].find(button=>button.textContent==="Apply style").click();
-  assert.equal(app.state.document.views[1].objects[object().key].alpha,.6);
-  assert.equal(app.state.document.views[0].objects,undefined);
-  assert.equal(app.state.savedId,"saved-grid");
-  assert.equal(app.state.viewIndex,1);
-  d.getElementById("cp-undo-object-style").click();
-  assert.equal(app.testCurrent().views[1].objects,undefined);
+  const line={...object(),series:"Model",properties:[{name:"color",label:"Colour",type:"color",value:"#0072b2"},{name:"linewidth",label:"Line width",type:"number",value:1}]};
+  const target=api.seriesObject(line,{});
+  assert.equal(target.key,"Model");
+  assert.deepEqual(target.properties.map(p=>p.name),["label","color","line_width"]);
+  const document={panels:[{plot:"curves"},{plot:"curves",options:{series_styles:{Other:{color:"#000"}}}}]};
+  let next=api.patchSeries(document,target,{color:"#ff0000",label:"Model"});
+  assert.deepEqual(JSON.parse(JSON.stringify(next.panels[1].options.series_styles)),{Other:{color:"#000"},Model:{color:"#ff0000"}});
+  next=api.patchSeries(next,{...target,key:"Model"},{label:"Renamed"});
+  const renamed=api.seriesObject({...line,series:"Renamed"},next.panels[1].options.series_styles);
+  assert.equal(renamed.key,"Model","a renamed series still edits its original entry");
+  next=api.patchSeries(next,renamed,{},true);
+  assert.deepEqual(JSON.parse(JSON.stringify(next.panels[1].options.series_styles)),{Other:{color:"#000"}});
+  assert.equal(document.panels[1].options.series_styles.Model,undefined);
  }finally{dom.window.close();}
 });

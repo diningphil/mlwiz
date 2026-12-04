@@ -1,5 +1,36 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- custom plots: a figure is a list of plots (`panels`), each with its own
+  data and options; figure layout (columns, size, shared labels and legend,
+  shared axis ranges, outer tick labels) lives on the figure. Documents in the
+  old format (`plot` at the top level, `views`, `panel_by`) are converted when
+  a saved item is opened, or with `mlwiz-plot migrate`
+- plot types merged and renamed: `trajectory` → `curves`,
+  `endpoint_distribution` → `distribution`, `metric_vs_hyperparameter` and
+  `data_scaling` → `sweep`, `pareto_frontier` → `scatter` with `objectives`,
+  `model_size` → `summary`
+- three-column editor (outline, preview, inspector with Data, Plot and
+  Appearance tabs), a list of every changed setting with per-item reset, and
+  clicking a series in the preview styles it via `options.series_styles`
+- out-of-date checks per plot, from the files each plot actually read
+  (including `metrics_data.torch`); **Reload** re-reads only those plots and
+  **Update previews** renders only saved items that are new or out of date
+- the built-in examples read logged metrics only; imported data is described
+  in the docs
+- plain-language interface text, checked by a UI test
+
+### Added
+
+- **Split into panels…** (`mlwiz-plot split`, `POST /api/analysis/split`):
+  one plot per quantity, experiment, outer fold, configuration or
+  hyperparameter value, with a faceted example figure
+- `mlwiz-plot schema` prints the document structure; validation errors name
+  the field path and the valid choices
+
 ## [1.8.3]
 
 ### Added

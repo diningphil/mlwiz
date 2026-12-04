@@ -14,14 +14,15 @@ from mlwiz.analysis.registry import param  # noqa: E402
 
 
 def _warnings(example_root, routine, params, kind="plot", sources=("fixed_mlp",)):
-    spec = {kind: routine, "data": {"experiments": list(sources)}, "options": params}
+    item = {kind: routine, "data": {"experiments": list(sources)}, "options": params}
+    spec = {"panels": [item]} if kind == "plot" else item
     result = render.render(spec, root=example_root)
     return len(result.data), result.warnings
 
 
 def test_missing_values_name_the_field_and_the_closest_match(example_root):
     rows, warnings = _warnings(
-        example_root, "trajectory", {"quantities": ["scores:validation_main_scor"]}
+        example_root, "curves", {"quantities": ["scores:validation_main_scor"]}
     )
     assert rows == 0
     assert warnings == [
@@ -30,7 +31,7 @@ def test_missing_values_name_the_field_and_the_closest_match(example_root):
     ]
     rows, warnings = _warnings(
         example_root,
-        "trajectory",
+        "curves",
         {"quantities": ["scores:validation_main_score", "scores:nope"]},
     )
     assert rows and any("'scores:nope'" in warning for warning in warnings)
@@ -39,7 +40,7 @@ def test_missing_values_name_the_field_and_the_closest_match(example_root):
 def test_values_found_in_the_other_scope_say_how_to_switch(example_root):
     _, warnings = _warnings(
         example_root,
-        "endpoint_distribution",
+        "distribution",
         {"scope": "model_selection", "quantity": "result:test_main_score"},
     )
     assert any(
@@ -48,7 +49,7 @@ def test_values_found_in_the_other_scope_say_how_to_switch(example_root):
     )
     _, warnings = _warnings(
         example_root,
-        "metric_vs_hyperparameter",
+        "sweep",
         {"hyperparameter": "optimizer.args.lr"},
     )
     assert any(
@@ -58,38 +59,38 @@ def test_values_found_in_the_other_scope_say_how_to_switch(example_root):
 
 
 def test_run_filters_and_experiments_are_checked(example_root):
-    _, warnings = _warnings(example_root, "trajectory", {"outer_folds": [9]})
+    _, warnings = _warnings(example_root, "curves", {"outer_folds": [9]})
     assert (
         "outer fold 9 is not in the final runs of the selected experiments. Available: 1, 2."
         in warnings[0]
     )
     _, warnings = _warnings(
         example_root,
-        "trajectory",
+        "curves",
         {"scope": "model_selection", "where": {"optimizer.args.lrr": 0.01}},
     )
     assert any("Did you mean 'optimizer.args.lr'" in warning for warning in warnings)
     _, warnings = _warnings(
         example_root,
-        "trajectory",
+        "curves",
         {"scope": "model_selection", "where": {"optimizer.args.lr": 0.5}},
     )
     assert any("no run has optimizer.args.lr = 0.5" in warning for warning in warnings)
     (example_root / "empty_folder").mkdir(exist_ok=True)
-    _, warnings = _warnings(example_root, "trajectory", {}, sources=("empty_folder",))
+    _, warnings = _warnings(example_root, "curves", {}, sources=("empty_folder",))
     assert any(
         "Experiment 'empty_folder' was not found" in warning for warning in warnings
     )
 
 
-def test_spec_mistakes_suggest_the_intended_name():
+def test_document_mistakes_suggest_the_intended_name():
     registry.ensure_builtins()
     with pytest.raises(ValueError, match=r"'quantity' \(did you mean 'quantities'\?\)"):
-        registry.parse_params(registry.get("trajectory").params, {"quantity": "x"})
+        registry.parse_params(registry.get("curves").params, {"quantity": "x"})
     with pytest.raises(ValueError, match="got 'inner'"):
-        registry.parse_params(registry.get("trajectory").params, {"scope": "inner"})
-    with pytest.raises(KeyError, match="Did you mean 'trajectory'"):
-        registry.get("trajectori")
+        registry.parse_params(registry.get("curves").params, {"scope": "inner"})
+    with pytest.raises(KeyError, match="Did you mean 'curves'"):
+        registry.get("curvse")
 
 
 @dataclass
@@ -102,7 +103,7 @@ class _CrashParams:
     )
 
 
-def test_routine_failures_say_where_and_why(example_root, monkeypatch):
+def test_failures_say_where_and_why(example_root, monkeypatch):
     registry.ensure_builtins()
     monkeypatch.setattr(registry, "_ROUTINES", dict(registry._ROUTINES))
     registry.register_table(
@@ -119,7 +120,7 @@ def test_routine_failures_say_where_and_why(example_root, monkeypatch):
         error.value.message
         == "Crashing table failed while laying out the table: KeyError: 'missing'"
     )
-    assert "probably a bug in routine 'test_crashing_table'" in error.value.details[0]
+    assert "probably a bug in 'test_crashing_table'" in error.value.details[0]
     with pytest.raises(render.RenderError) as error:
         render.render(
             {**spec, "options": {"quantity": "scores:nope"}}, root=example_root

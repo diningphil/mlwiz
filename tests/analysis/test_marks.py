@@ -7,6 +7,10 @@ from mlwiz.analysis import inputs, documents, render
 from mlwiz.analysis.workspace import Workspace
 
 
+def single(panel):
+    return {"panels": [panel]}
+
+
 def workspace_with_curve(tmp_path, kind="summary", reported=False):
     root = tmp_path / "results"
     root.mkdir()
@@ -60,12 +64,11 @@ def workspace_with_curve(tmp_path, kind="summary", reported=False):
 def test_summary_marks_keep_means_counts_and_spreads_when_changing_geometry(tmp_path):
     root, workspace = workspace_with_curve(tmp_path)
     base = {
-        "plot": "trajectory",
+        "plot": "curves",
         "data": {"artifact": "curve", "coordinate": "coordinate"},
         "options": {
             "quantities": ["result:accuracy"],
             "group_by": ["source"],
-            "panel_by": "none",
             "spread": "sample_std",
         },
     }
@@ -76,7 +79,7 @@ def test_summary_marks_keep_means_counts_and_spreads_when_changing_geometry(tmp_
         document["options"].update(
             mark=mark, uncertainty="bars", horizontal=mark == "bar"
         )
-        result = render.render(document, root=root, workspace=workspace)
+        result = render.render(single(document), root=root, workspace=workspace)
         outputs.append(result.data)
         assert list(result.data["mean"]) == [10, 20, 30]
         assert set(result.data.n) == {7}
@@ -92,29 +95,27 @@ def test_reported_uncertainty_is_preserved_and_cannot_be_relabelled_as_sample_sd
 ):
     root, workspace = workspace_with_curve(tmp_path, reported=True)
     view = {
-        "plot": "trajectory",
+        "plot": "curves",
         "data": {"artifact": "curve", "coordinate": "coordinate"},
         "options": {
             "quantities": ["result:accuracy"],
-            "panel_by": "none",
             "spread": "stored",
         },
     }
-    result = render.render(view, root=root, workspace=workspace)
+    result = render.render(single(view), root=root, workspace=workspace)
     assert set(result.data.spread_type) == {"reported"}
     view["options"]["spread"] = "sample_std"
     with pytest.raises(ValueError, match="spread_type"):
-        render.render(view, root=root, workspace=workspace)
+        render.render(single(view), root=root, workspace=workspace)
 
 
 def test_individual_observation_bars_and_mean_share_one_standard_profile(tmp_path):
     root, workspace = workspace_with_curve(tmp_path, kind="observations")
     view = {
-        "plot": "trajectory",
+        "plot": "curves",
         "data": {"artifact": "curve", "coordinate": "coordinate"},
         "options": {
             "quantities": ["result:accuracy"],
-            "panel_by": "none",
             "show_runs": True,
             "run_mark": "bar",
             "run_labels": True,
@@ -123,7 +124,7 @@ def test_individual_observation_bars_and_mean_share_one_standard_profile(tmp_pat
             "uncertainty": "bars",
         },
     }
-    result = render.render(view, root=root, workspace=workspace)
+    result = render.render(single(view), root=root, workspace=workspace)
     assert len(result.figure.axes[0].patches) == 6
     assert len(result.data) == 6
     assert set(result.data.run) == {1, 2}
@@ -149,7 +150,7 @@ def test_shared_scatter_controls_add_mean_overlay_without_changing_observations(
             "reference_lines": {"horizontal": [{"value": 12, "label": "Baseline"}]},
         },
     }
-    result = render.render(view, root=root, workspace=workspace)
+    result = render.render(single(view), root=root, workspace=workspace)
     assert len(result.data) == 6
     ax = result.figure.axes[0]
     assert [tick.get_text() for tick in ax.get_xticklabels()] == ["Small", "Large"]
@@ -161,11 +162,10 @@ def test_shared_scatter_controls_add_mean_overlay_without_changing_observations(
 def test_display_floor_and_per_series_overrides_do_not_modify_exported_data(tmp_path):
     root, workspace = workspace_with_curve(tmp_path)
     view = {
-        "plot": "trajectory",
+        "plot": "curves",
         "data": {"artifact": "curve", "coordinate": "coordinate"},
         "options": {
             "quantities": ["result:accuracy"],
-            "panel_by": "none",
             "spread": "none",
             "value_floor": 25,
             "point_labels": {"1": "Original value 10"},
@@ -174,13 +174,12 @@ def test_display_floor_and_per_series_overrides_do_not_modify_exported_data(tmp_
             },
         },
     }
-    result = render.render(view, root=root, workspace=workspace)
+    result = render.render(single(view), root=root, workspace=workspace)
     assert list(result.data["mean"]) == [10, 20, 30]
     assert list(result.figure.axes[0].lines[0].get_ydata()) == [25, 25, 30]
     assert result.figure.axes[0].lines[0].get_label() == "Edited label"
     assert result.figure.axes[0].texts[0].get_text() == "Original value 10"
     changed = copy.deepcopy(view)
     changed["options"]["mark"] = "bar"
-    assert documents.data_key(documents.parse(view, root)) == documents.data_key(
-        documents.parse(changed, root)
-    )
+    key = lambda panel: documents.data_key(documents.views(single(panel), root)[0])
+    assert key(view) == key(changed)

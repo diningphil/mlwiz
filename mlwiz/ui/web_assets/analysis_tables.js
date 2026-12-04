@@ -85,7 +85,7 @@
    for(const name of arranged){
     const column=columns.find(col=>col.name===name);if(!column)continue;
     const card=disclosure("cp-table-column",p.labels?.[name] || name || "(row label)","column:"+name);
-    const tools=make("div","cp-grid-actions");
+    const tools=make("div","cp-button-row");
     tools.append(field("Show column: "+name,visible.includes(name),value=>{
      const next=value ? [...visible,name] : visible.filter(item=>item!==name);
      if(next.length)set("columns",next);

@@ -26,6 +26,7 @@ from typing import Any, Optional, Sequence
 
 import pandas as pd
 
+from mlwiz.analysis import artifacts
 from mlwiz.analysis import registry
 from mlwiz.analysis import documents
 from mlwiz.analysis import extract
@@ -99,7 +100,7 @@ def _matplotlib():
     return matplotlib, Figure
 
 
-OUTDATED = "Experiment results changed since this data was stored; choose Refresh data to recompute it."
+OUTDATED = "Results changed since this data was read; reload it to see them."
 
 
 class DataCache:
@@ -501,11 +502,13 @@ def readable(quantity: str) -> str:
 
 @dataclass
 class PlotResult:
+    """A drawn figure, the data of all panels (column ``panel``) and per-panel data status."""
+
     figure: Any
     data: pd.DataFrame
-    view: documents.View
     warnings: list[str]
     data_info: dict = field(default_factory=dict)
+    panels: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -530,55 +533,92 @@ def _source_paths(parsed: documents.View, ctx: Context) -> list[str]:
 def _data(
     parsed: documents.View, ctx: Context, cache: Optional[DataCache]
 ) -> pd.DataFrame:
-    """Extracted data of a view: from memory, else the workspace store, else the experiments.
+    """Data of one panel or table: from memory, else the workspace store, else the experiments.
 
-    Stored data is reused until a refresh (``cache.refreshed()``); when the
-    experiments' result files changed since it was stored, a warning says so.
+    Reading records every file and folder it touches (histories, checkpoints,
+    run results, run folders) with its modification time and size. Stored data
+    is reused until a refresh (``cache.refreshed()``) and is out of date as
+    soon as one of those paths changes, so each panel knows whether its own
+    curves are current.
     """
     key = documents.data_key(parsed) + ctx.input_revision
     refresh = getattr(cache, "refresh", False)
-    frame = cache.get(key) if cache is not None and not refresh else None
-    if frame is not None:
-        ctx.data_info = dict(cache.info.get(key, {}))
-        for message in ctx.data_info.pop("warnings", []):
-            ctx.warn(message)
-        return frame
     paths = _source_paths(parsed, ctx)
-    stored = ctx.workspace.read_data(key) if ctx.workspace and paths and not refresh else None
-    if stored is not None:
-        frame, metadata = stored
-        info = {"stored": metadata.get("stored"), "computed": False, "warnings": metadata.get("warnings", [])}
-        if metadata.get("fingerprint") != extract.results_fingerprint(paths):
-            info["outdated"] = True
-    else:
+    frame, info = None, None
+    if cache is not None and not refresh:
+        frame = cache.get(key)
+        info = dict(cache.info.get(key, {})) if frame is not None else None
+    if frame is None and ctx.workspace and paths and not refresh:
+        stored = ctx.workspace.read_data(key)
+        if stored is not None:
+            frame, metadata = stored
+            info = {
+                "stored": metadata.get("stored"),
+                "computed": False,
+                "warnings": metadata.get("warnings", []),
+                "reads": metadata.get("reads"),
+            }
+            if cache is not None:
+                cache.put(key, frame, info)
+    if frame is None:
         before = len(ctx.warnings)
-        frame = parsed.definition.data(ctx, parsed.options)
+        with artifacts.tracked_reads() as read:
+            frame = parsed.definition.data(ctx, parsed.options)
         if not isinstance(frame, pd.DataFrame):
-            raise TypeError(
-                f"Routine '{parsed.definition.name}' data() must return a DataFrame."
-            )
-        info = {"stored": time.time(), "computed": True, "warnings": ctx.warnings[before:]}
+            raise TypeError(f"{parsed.definition.name}: data() must return a DataFrame.")
+        info = {
+            "stored": time.time(),
+            "computed": True,
+            "warnings": ctx.warnings[before:],
+            "reads": artifacts.signatures(read) if paths else {},
+        }
         if ctx.workspace and paths:
             ctx.workspace.write_data(
                 key,
                 frame,
                 {
-                    "fingerprint": extract.results_fingerprint(paths),
                     "definition": parsed.definition.name,
                     "stored": info["stored"],
                     "warnings": info["warnings"],
+                    "reads": info["reads"],
                 },
             )
-        elif not paths:
-            info = {"warnings": info["warnings"]}
-    if info.get("outdated"):
-        info["warnings"] = info["warnings"] + [OUTDATED]
-    for message in info["warnings"] if stored is not None else []:
-        ctx.warn(message)
-    ctx.data_info = {name: value for name, value in info.items() if name != "warnings"}
-    if cache is not None:
-        cache.put(key, frame, info)
+        if cache is not None:
+            cache.put(key, frame, {**info, "computed": False})
+    else:
+        for message in info.get("warnings", []):
+            ctx.warn(message)
+    if not paths:
+        ctx.data_info = {}
+        return frame
+    reads = info.get("reads")
+    changed = [] if info["computed"] else (artifacts.changed_paths(reads) if reads is not None else ["(unknown)"])
+    ctx.data_info = {"stored": info["stored"], "computed": info["computed"]}
+    if changed:
+        ctx.data_info.update(outdated=True, changed=len(changed))
+        ctx.warn(OUTDATED)
     return frame
+
+
+def outdated(document, root: Optional[Path], workspace: Optional[Workspace]) -> list[int]:
+    """Panels (or ``[0]`` for a table) whose stored data was read from files that changed since."""
+    if workspace is None:
+        return []
+    output = []
+    for index, view in enumerate(documents.views(document, root)):
+        try:
+            ctx = _context(view, root, workspace)
+        except (ValueError, LookupError, OSError):
+            continue
+        if not _source_paths(view, ctx):
+            continue
+        stored = workspace.read_data(documents.data_key(view) + ctx.input_revision)
+        if stored is None:
+            continue
+        reads = stored[1].get("reads")
+        if reads is None or artifacts.changed_paths(reads):
+            output.append(index)
+    return output
 
 
 def _context(
@@ -662,7 +702,7 @@ def _explained(parsed: documents.View, ctx: Context, context_for):
                 f" ({parsed.definition.origin})" if parsed.definition.origin else ""
             )
             details = [
-                f"No setting looks wrong, so this is probably a bug in routine '{parsed.definition.name}'{origin}; the traceback is in the dashboard log."
+                f"No setting looks wrong, so this is probably a bug in '{parsed.definition.name}'{origin}; the traceback is in the dashboard log."
             ]
         message = f"{parsed.definition.title} failed while {stage[0]}: {type(error).__name__}: {error}"
         raise RenderError(message, details) from error
@@ -682,41 +722,16 @@ def _explain(
 
 
 def render_plot(
-    payload: dict[str, Any] | documents.View,
+    panel: dict[str, Any],
     root: Optional[Path] = None,
     workspace: Optional[Workspace] = None,
     cache: Optional[DataCache] = None,
     context_for=None,
+    style: Optional[dict] = None,
 ) -> PlotResult:
-    """Validate a plot document, extract (or reuse) its data and draw it.
-
-    Settings that find nothing in the experiments are reported as warnings
-    (:func:`mlwiz.analysis.diagnose.explain`), and failures raise
-    :class:`RenderError` with the same reasons. ``context_for(sources, scope)``
-    may supply a cached :func:`~mlwiz.analysis.context.experiment_context`.
-    """
-    parsed = (
-        payload
-        if isinstance(payload, documents.View)
-        else documents.parse(payload, root)
-    )
-    if parsed.kind != registry.PLOT:
-        raise ValueError("render_plot needs a plot document.")
-    ctx = _context(parsed, root, workspace)
-    matplotlib, _ = _matplotlib()
-    with _explained(parsed, ctx, context_for) as stage:
-        frame = _data(parsed, ctx, cache)
-        stage[0] = "drawing"
-        with _RENDER_LOCK:
-            with matplotlib.rc_context(rc_params(parsed.style)):
-                figure = parsed.definition.render(frame, parsed.options, ctx)
-    _explain(parsed, ctx, frame, context_for)
-    from mlwiz.analysis.figures import present
-
-    present(figure, parsed)
-    from mlwiz.analysis import interaction
-    interaction.finish(figure, parsed, [(None, figure, parsed)])
-    return PlotResult(figure, frame, parsed, ctx.warnings, ctx.data_info)
+    """Render one panel (``{"plot": ..., "data": ..., "options": ...}``) as a one-panel figure."""
+    document = {"panels": [panel], "columns": 1, **({"style": style} if style else {})}
+    return render(document, root, workspace, cache, context_for)
 
 
 def render_table(
@@ -726,7 +741,12 @@ def render_table(
     cache: Optional[DataCache] = None,
     context_for=None,
 ) -> TableResult:
-    """Validate a table document, extract (or reuse) its data and lay it out (see :func:`render_plot`)."""
+    """Validate a table document, extract (or reuse) its data and lay it out.
+
+    Settings that find nothing are reported as warnings
+    (:func:`mlwiz.analysis.diagnose.explain`); failures raise
+    :class:`RenderError` with the same reasons.
+    """
     parsed = (
         payload
         if isinstance(payload, documents.View)
@@ -753,16 +773,23 @@ def render(
     workspace: Optional[Workspace] = None,
     cache: Optional[DataCache] = None,
     context_for=None,
+    refresh: bool | Sequence[int] = False,
 ):
-    """Render a native view or composed figure through the same pipeline."""
+    """Render a figure (:class:`PlotResult`) or a table (:class:`TableResult`).
+
+    ``refresh`` rereads the experiments instead of reusing stored data: ``True``
+    for everything, or a list of panel indices of a figure.
+    ``context_for(sources, scope)`` may supply a cached
+    :func:`~mlwiz.analysis.context.experiment_context` for diagnostics.
+    """
     parsed = documents.parse(payload, root)
     if isinstance(parsed, documents.Figure):
         from mlwiz.analysis.figures import render_figure
 
-        return render_figure(parsed, root, workspace, cache, context_for)
-    if parsed.kind == registry.TABLE:
-        return render_table(parsed, root, workspace, cache, context_for)
-    return render_plot(parsed, root, workspace, cache, context_for)
+        return render_figure(parsed, root, workspace, cache, context_for, refresh)
+    if refresh:
+        cache = (cache or DataCache()).refreshed()
+    return render_table(parsed, root, workspace, cache, context_for)
 
 
 def figure_bytes(figure, fmt: str = "svg") -> bytes:
