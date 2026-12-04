@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.8.4]
 
 ### Changed
 
@@ -35,6 +35,14 @@
   hyperparameter value, with a faceted example figure
 - `mlwiz-plot schema` prints the document structure; validation errors name
   the field path and the valid choices
+- every plot in a figure keeps its own `description`, a note that is saved
+  with the figure but not drawn
+
+### Fixed
+
+- the editor's outline and preview no longer slide over the inspector when
+  it wraps below them on narrower windows; a long outline scrolls in its own
+  column
 
 ## [1.8.3]
 
