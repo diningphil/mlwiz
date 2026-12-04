@@ -1772,7 +1772,8 @@ def test_http_server_serves_frontend_and_api(tmp_path):
         assert ".plot-code-button" in stylesheet
         assert ".smoothing-control" in stylesheet
         assert "--app-font:" in stylesheet
-        assert "font-size: 0.75rem" in stylesheet
+        assert "--t-label: 0.7222rem" in stylesheet
+        assert "font-size: var(--t-label)" in stylesheet
         assert "bundles.${options.bundle}" in plot_export_script
         assert "palettes.${options.palette}" in plot_export_script
         assert 'palette: "paultol_muted"' in plot_export_script

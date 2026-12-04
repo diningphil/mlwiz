@@ -22,6 +22,11 @@
 - the built-in examples read logged metrics only; imported data is described
   in the docs
 - plain-language interface text, checked by a UI test
+- dashboard design: one set of tokens for colour, type, spacing, radius and
+  motion, with the dark theme as a token swap; no text under 13px at the
+  default size, sentence-case labels, one primary and one secondary button,
+  one tab indicator, one focus ring on every control, flat surfaces, and
+  figure previews kept on white in both themes
 
 ### Added
 
