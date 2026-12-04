@@ -53,7 +53,7 @@ test("column details stay open after edits and stale metadata cannot replace ano
  const h=setup();
  try{
   let card=Array.from(h.d.querySelectorAll(".cp-table-column")).find(node=>node.textContent.includes("Accuracy"));
-  card.open=true;await new Promise(r=>setTimeout(r,5));
+  const toggled=new Promise(r=>card.addEventListener("toggle",r,{once:true}));card.open=true;await toggled;
   h.change("Decimals: Accuracy","3");
   card=Array.from(h.d.querySelectorAll(".cp-table-column")).find(node=>node.textContent.includes("Accuracy"));
   assert.equal(card.open,true);
