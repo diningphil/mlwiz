@@ -22,6 +22,7 @@ Grouping names used by ``group_by`` style parameters: ``source``,
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
@@ -1751,6 +1752,24 @@ def summary_data(ctx: Context, p: SummaryParams) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def _distinct_labels(quantities: list[str], labels: dict) -> dict:
+    """Column label per quantity, adding what differs when several quantities share one.
+
+    Cells are stored by label, so without this one column would replace another.
+    """
+    chosen = {q: labels.get(q, readable(q)) for q in dict.fromkeys(quantities)}
+
+    def shared() -> set:
+        counts = Counter(chosen.values())
+        return {q for q, label in chosen.items() if counts[label] > 1}
+
+    for q in shared():
+        chosen[q] = f"{chosen[q]} ({q.partition(':')[0]})"
+    for q in shared():
+        chosen[q] = f"{labels.get(q, readable(q))} ({q})"
+    return chosen
+
+
 def _pivot_summary(records: list[dict], means: dict, p: SummaryParams) -> pd.DataFrame:
     """Lay out ``row<split>column`` source labels as a row × column table."""
     rows: dict[str, dict] = {}
@@ -1845,6 +1864,10 @@ def summary(frame: pd.DataFrame, p: SummaryParams, ctx: Context):
     if ctx.input_schema:
         labels = {q: ctx.quantity_label(q) for q in p.quantities}
         p = replace(p, column_labels={**labels, **p.column_labels})
+    p = replace(
+        p,
+        column_labels={**p.column_labels, **_distinct_labels(p.quantities, p.column_labels)},
+    )
     rows_by = aggregate.group_label_columns(p.rows_by)
     groups = (
         _sorted_groups(frame, rows_by, _source_order(ctx)) if not frame.empty else []
