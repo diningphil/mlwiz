@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reproducible MLWiz Prototyping"
+  short_description: "Build robust, reproducible MLWiz experiments"
+  default_prompt: "Use $reproducible-prototyping-mlwiz to create a leakage-safe ML experiment project with uv."
