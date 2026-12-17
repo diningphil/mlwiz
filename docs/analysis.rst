@@ -273,6 +273,11 @@ it:
     Split a plot into panels; convert a document saved by an older MLWiz.
 ``mlwiz-plot render``, ``mlwiz-plot script``, ``mlwiz-table``
     Render a document, print a Python script that renders it, render a table.
+``--strict``
+    With ``mlwiz-plot render`` and ``mlwiz-table``: exit with status 1 and write
+    nothing when the render gives a warning. Without it, missing experiments or
+    quantities are reported on stderr and the output, possibly empty, is still
+    written.
 ``mlwiz-plot docs``
     The help of every plot and table type as reStructuredText
     (:doc:`analysis_routines`).
@@ -282,8 +287,8 @@ be fixed without reading the source. The dashboard API takes the same
 documents: ``POST /api/analysis/render {document}`` and
 ``POST /api/analysis/split {document, panel, by}``.
 
-Older documents (a single ``plot`` at the top level, ``views``, or
-``panel_by`` options) are converted when a saved item is opened, and the
+Older documents (a single ``plot`` at the top level, ``views``, ``panel_by``
+options, or the ``routine`` specs of 1.8.0 and 1.8.1) are converted when a saved item is opened, and the
 editor shows what changed. Files outside the workspace are converted with
 ``mlwiz-plot migrate``; the renderer refuses the old format.
 

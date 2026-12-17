@@ -23,6 +23,9 @@ from mlwiz.analysis.extract import Source
 from mlwiz.analysis.workspace import Workspace
 
 
+STRICT_HELP = "Exit with status 1 and write nothing when the render gives a warning, such as missing data."
+
+
 def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--plugins",
@@ -49,6 +52,8 @@ def _read_document(path: str, root: Optional[Path] = None) -> dict:
     payload = documents.loads(text)
     if isinstance(payload, dict) and "document" in payload:
         payload = payload["document"]
+    elif isinstance(payload, dict) and "spec" in payload and "routine" not in payload:
+        payload = payload["spec"]
     resolve = (lambda d, i, by: documents.split_values(d, i, by, root)) if root else None
     migrated, notes = documents.migrate(payload, resolve)
     if migrated is not payload:
@@ -56,6 +61,16 @@ def _read_document(path: str, root: Optional[Path] = None) -> dict:
         for note in notes:
             print(f"warning: {note}", file=sys.stderr)
     return migrated
+
+
+def _report(warnings: list[str], strict: bool) -> bool:
+    """Print render warnings; return whether the output may be written."""
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    if strict and warnings:
+        print("error: nothing was written because --strict treats warnings as errors.", file=sys.stderr)
+        return False
+    return True
 
 
 def _workspace(args, root: Path) -> Optional[Workspace]:
@@ -86,7 +101,9 @@ def _schema(args) -> int:
 
 def _migrate(args) -> int:
     root = Path(args.root).expanduser().resolve()
-    print(json.dumps(_read_document(args.document, root), indent=2))
+    document = _read_document(args.document, root)
+    print(json.dumps(document, indent=2))
+    documents.validate(document, root)
     return 0
 
 
@@ -114,14 +131,14 @@ def _render_plot(args) -> int:
     if documents.kind(payload) != "plot":
         raise ValueError("Use mlwiz-table for a table document.")
     result = render.render(payload, root=root, workspace=_workspace(args, root))
+    if not _report(result.warnings, args.strict):
+        return 1
     output = Path(args.output)
     output.write_bytes(
         render.figure_bytes(result.figure, output.suffix.lstrip(".") or "pdf")
     )
     if args.data:
         result.data.to_csv(args.data, index=False)
-    for warning in result.warnings:
-        print(f"warning: {warning}", file=sys.stderr)
     print(output)
     return 0
 
@@ -279,6 +296,7 @@ def plot_main(argv: Optional[list[str]] = None) -> int:
     rendering.add_argument(
         "--workspace", help="Workspace folder holding evaluator outputs."
     )
+    rendering.add_argument("--strict", action="store_true", help=STRICT_HELP)
     _common(rendering)
     rendering.set_defaults(handler=_render_plot)
 
@@ -361,6 +379,7 @@ def table_main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("-o", "--output", help="Output file (default: stdout).")
     parser.add_argument("--data", help="Also write the underlying data as CSV.")
     parser.add_argument("--workspace")
+    parser.add_argument("--strict", action="store_true", help=STRICT_HELP)
     _common(parser)
     args = parser.parse_args(argv)
     _setup(args)
@@ -373,6 +392,8 @@ def table_main(argv: Optional[list[str]] = None) -> int:
     except (ValueError, KeyError, LookupError, FileNotFoundError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    if not _report(result.warnings, args.strict):
+        return 1
     text = render.table_text(result.table, args.format, args.caption, args.label)
     if args.output:
         Path(args.output).write_text(text, encoding="utf-8")
@@ -380,8 +401,6 @@ def table_main(argv: Optional[list[str]] = None) -> int:
         sys.stdout.write(text)
     if args.data:
         result.data.to_csv(args.data, index=False)
-    for warning in result.warnings:
-        print(f"warning: {warning}", file=sys.stderr)
     return 0
 
 

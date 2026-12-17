@@ -781,18 +781,71 @@ def _migrate_panel(panel: dict, shared_data, notes, resolve) -> list[dict]:
     return split_panel({"panels": [output]}, 0, by, values)["panels"]
 
 
+# Defaults of MLWiz 1.8.0-1.8.1 that differ from those of the plot or table that replaced them.
+_SPEC_DEFAULTS = {
+    "compare_experiments": {"quantity": "result:test_main_score"},
+    "endpoint_distribution": {"quantity": "result:test_main_score"},
+    "pareto_frontier": {"x_quantity": "", "y_quantity": ""},
+    "scatter": {"y_quantity": "result:test_main_score"},
+    "summary": {"quantities": ["result:test_main_score", "derived:parameter_count"]},
+}
+
+
+def _migrate_spec(spec: dict, resolve: Optional[Callable]) -> tuple[dict, list[str]]:
+    """Convert a spec of MLWiz 1.8.0-1.8.1 (``routine``, ``sources`` and ``params``)."""
+    name = spec["routine"]
+    options = {**_SPEC_DEFAULTS.get(name, {}), **copy.deepcopy(spec.get("params") or {})}
+    item = {"data": {"experiments": copy.deepcopy(spec.get("sources") or [])}, "options": options}
+    output = {}
+    if spec.get("name"):
+        output["name"] = spec["name"]
+    if spec.get("notes"):
+        output["description"] = spec["notes"]
+    is_table = spec.get("kind") == registry.TABLE or name == "model_size"
+    if "kind" not in spec and not is_table:
+        try:
+            is_table = registry.get(name).kind == registry.TABLE
+        except KeyError:
+            pass  # a renamed plot, or a plugin that is not loaded
+    if is_table:
+        return migrate({**output, "table": name, **item}, resolve)[0], []
+
+    if spec.get("style"):
+        output["style"] = copy.deepcopy(spec["style"])
+    columns = sharey = None
+    if name in ("trajectory", "pareto_frontier"):
+        columns, sharey = options.pop("columns", None), options.pop("sharey", None)
+    if name == "pareto_frontier" and "connect" in options:
+        options["connector"] = "step" if options.pop("connect") else "none"
+    dropped = []
+    if name == "compare_experiments" and options.pop("show_runs", False):
+        dropped.append("Single runs are no longer drawn over the bars of an experiment comparison.")
+    figure, notes = migrate({**output, "columns": 1, "views": [{"plot": name, **item}]}, resolve)
+    if len(figure["panels"]) > 1:
+        if columns:
+            figure["columns"] = min(len(figure["panels"]), columns)
+        if sharey:
+            figure["sharey"] = True
+    return figure, dropped + notes
+
+
 def migrate(payload: dict, resolve: Optional[Callable] = None) -> tuple[dict, list[str]]:
     """Convert a document saved by an older MLWiz version; returns ``(document, notes)``.
 
     Single plots become one-panel figures, ``views`` become ``panels``,
     figure-level data moves into each panel, merged plot types get their new
-    names, and ``panel_by`` grids become separate panels.
+    names, and ``panel_by`` grids become separate panels. Specs of MLWiz
+    1.8.0-1.8.1 (``routine``, ``sources``, ``params``) are converted too.
     ``resolve(document, index, by)`` may supply the split values that need the
-    experiments (see :func:`split_values`). Current documents are returned
-    unchanged.
+    experiments (see :func:`split_values`). Current documents, and anything
+    that is not a known format, are returned unchanged.
     """
     notes: list[str] = []
     if not isinstance(payload, dict):
+        return payload, notes
+    if isinstance(payload.get("routine"), str) and not {"plot", "table", "panels", "views"} & set(payload):
+        return _migrate_spec(payload, resolve)
+    if not {"plot", "table", "panels", "views"} & set(payload):
         return payload, notes
     if "table" in payload:
         if payload["table"] != "model_size":

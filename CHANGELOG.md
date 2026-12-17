@@ -4,8 +4,19 @@
 
 ### Added
 
+- `--strict` for `mlwiz-plot render` and `mlwiz-table`: exit with status 1 and
+  write nothing when the render gives a warning, such as missing data
 - `SKILLS/reproducible-prototyping-mlwiz`, a skill for coding agents that build
   and audit MLWiz experiments
+
+### Fixed
+
+- summary tables keep one column per quantity when several quantities have the
+  same label (`assessment:test_main_score` and `scores:test_main_score`);
+  before, one silently replaced the other
+- `mlwiz-plot migrate` converts the specs of 1.8.0 and 1.8.1 (`routine`,
+  `sources`, `params`), keeping the defaults of that version, instead of
+  returning a figure without plots; it reports documents it cannot convert
 
 ## [1.8.4]
 
