@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `SKILLS/reproducible-prototyping-mlwiz`, a skill for coding agents that build
+  and audit MLWiz experiments
+
 ## [1.8.4]
 
 ### Changed
