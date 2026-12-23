@@ -45,7 +45,8 @@ dependencies = [
     "tqdm>=4.47.0",
     "ray[default]>=2.6.0",
     "torchvision>=0.18.1",
-    "torch>=2.5.0",
+    # Released PyG versions still use TorchScript APIs removed in PyTorch 2.16.
+    "torch>=2.5.0,<2.16",
     "torch-geometric>=2.6.0",
     "gpustat",
     "matplotlib>=3.7",

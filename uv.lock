@@ -1773,6 +1773,8 @@ source = { editable = "." }
 dependencies = [
     { name = "dill" },
     { name = "gpustat" },
+    { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "matplotlib", version = "3.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pandas", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "pandas", version = "3.0.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pyyaml" },
@@ -1787,12 +1789,6 @@ dependencies = [
     { name = "torch-geometric" },
     { name = "torchvision" },
     { name = "tqdm" },
-]
-
-[package.optional-dependencies]
-plots = [
-    { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "matplotlib", version = "3.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "tueplots" },
 ]
 
@@ -1800,18 +1796,18 @@ plots = [
 requires-dist = [
     { name = "dill", specifier = ">=0.3.8" },
     { name = "gpustat" },
-    { name = "matplotlib", marker = "extra == 'plots'", specifier = ">=3.7" },
+    { name = "matplotlib", specifier = ">=3.7" },
     { name = "pandas", specifier = ">=2.0.0" },
     { name = "pyyaml", specifier = ">=5.4" },
     { name = "ray", extras = ["default"], specifier = ">=2.6.0" },
     { name = "requests", specifier = ">=2.31.0" },
     { name = "scikit-learn", specifier = ">=1.3.0" },
     { name = "scipy", specifier = ">=1.15.3" },
-    { name = "torch", specifier = ">=2.5.0" },
+    { name = "torch", specifier = ">=2.5.0,<2.16" },
     { name = "torch-geometric", specifier = ">=2.6.0" },
     { name = "torchvision", specifier = ">=0.18.1" },
     { name = "tqdm", specifier = ">=4.47.0" },
-    { name = "tueplots", marker = "extra == 'plots'", specifier = ">=0.2.6" },
+    { name = "tueplots", specifier = ">=0.2.6" },
 ]
 provides-extras = ["plots"]
 

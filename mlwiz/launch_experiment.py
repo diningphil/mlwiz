@@ -156,6 +156,10 @@ def evaluation(options: argparse.Namespace):
     device = resources_config[DEVICE]
     use_cuda = CUDA in device
 
+    if device == "cpu":
+        # Optimizers can query CUDA even when all model parameters are on CPU.
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
     if not use_cuda:
         max_gpus = 0
         gpus_per_task = 0
