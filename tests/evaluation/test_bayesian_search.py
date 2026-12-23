@@ -227,7 +227,7 @@ def _run_bayesopt_evaluator(
     ray.init(
         ignore_reinit_error=True,
         num_cpus=max(2, outer_folds * inner_folds * model_selection_training_runs),
-        num_gpus=1,
+        num_gpus=0,
     )
     try:
         evaluator = BayesOptRiskAssesser(
