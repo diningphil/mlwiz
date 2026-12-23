@@ -1366,7 +1366,9 @@ class RiskAssesser:
                                 )
                             else:
                                 # Launch the job and append to list of outer jobs
-                                future = run_valid.remote(
+                                future = run_valid.options(
+                                    num_gpus=self.gpus_per_task
+                                ).remote(
                                     self.experiment_class,
                                     dataset_getter,
                                     config,
@@ -1620,7 +1622,9 @@ class RiskAssesser:
                     )
                 else:
                     # Launch the job and append to list of final runs jobs
-                    future = run_test.remote(
+                    future = run_test.options(
+                        num_gpus=self.gpus_per_task
+                    ).remote(
                         self.experiment_class,
                         dataset_getter,
                         best_config,
@@ -2571,7 +2575,9 @@ class BayesOptRiskAssesser(RiskAssesser):
                             },
                         )
                     else:
-                        future = run_valid.remote(
+                        future = run_valid.options(
+                            num_gpus=self.gpus_per_task
+                        ).remote(
                             self.experiment_class,
                             dataset_getter,
                             config,
