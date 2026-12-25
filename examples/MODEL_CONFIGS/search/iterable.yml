@@ -17,5 +17,4 @@ early_stopper:
         - 10
       monitor: validation_main_score
       mode: max
-      checkpoint: true
 plotter: null

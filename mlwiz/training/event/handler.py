@@ -84,10 +84,6 @@ class EventHandler:
               * ``state.initial_epoch``: the initial epoch from which
                 to start/resume training
               * ``state.stop_training``: do/don't train the model
-              * ``state.optimizer_state``: the internal state of the
-                optimizer (can be ``None``)
-              * ``state.scheduler_state``: the internal state of the
-                scheduler (can be  ``None``)
               * ``state.best_epoch_results``: a dictionary with the best
                 results computed so far (can be used when resuming training,
                 either for early stopping or to keep some information about
@@ -153,10 +149,6 @@ class EventHandler:
         Post-condition:
             The following fields have been initialized:
                 * ``state.stop_training``: do/don't train the model
-                * ``state.optimizer_state``: the internal state of the
-                    optimizer (can be ``None``)
-                * ``state.scheduler_state``: the internal state of the
-                    scheduler (can be  ``None``)
                 * ``state.best_epoch_results``: a dictionary with the best
                     results computed so far (can be used when resuming
                     training, either for early stopping or to keep some

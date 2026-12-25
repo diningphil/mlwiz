@@ -45,28 +45,6 @@ class Scheduler(EventHandler):
         """
         self.scheduler = s2c(scheduler_class_name)(optimizer, **kwargs)
 
-    def on_fit_start(self, state: State):
-        """
-        Loads the scheduler state if already present in the state_dict
-        of a checkpoint
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        if self.scheduler and state.scheduler_state is not None:
-            self.scheduler.load_state_dict(state.scheduler_state)
-
-    def on_epoch_end(self, state: State):
-        """
-        Updates the scheduler state with the current one for checkpointing
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        state.update(scheduler_state=self.scheduler.state_dict())
-
 
 class EpochScheduler(Scheduler):
     """
@@ -133,9 +111,7 @@ class MetricScheduler(Scheduler):
 
     def on_epoch_end(self, state: State):
         """
-        Updates the state of the scheduler according to a metric to monitor
-        at each epoch. Finally, loads the scheduler state if already present
-        in the state_dict of a checkpoint
+        Updates the scheduler according to a metric to monitor at each epoch.
 
         Args:
             state (:class:`~training.event.state.State`):
@@ -147,6 +123,3 @@ class MetricScheduler(Scheduler):
             raise ValueError(f"{self.monitor} not found in epoch_results")
         metric = state.epoch_results[monitor_main_key][self.monitor]
         self.scheduler.step(metric)
-
-        # Do not forget to store dict
-        super().on_epoch_end(state)

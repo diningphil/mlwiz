@@ -36,7 +36,6 @@ FINAL_RUN_PATTERN = re.compile(r"final_run_?(\d+)$")
 ELAPSED_PATTERN = re.compile(
     r"Total time of the experiment in seconds: (\d+(?:\.\d+)?)"
 )
-METRICS_FILENAME = "metrics_data.torch"
 READ_ERRORS = (
     OSError,
     RuntimeError,

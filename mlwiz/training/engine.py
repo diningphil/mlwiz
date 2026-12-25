@@ -3,7 +3,6 @@
 Defines :class:`~mlwiz.training.engine.TrainingEngine` and helpers for checkpointing, metric reporting, and batching.
 """
 
-import os
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable, Tuple, Optional
@@ -21,15 +20,15 @@ from mlwiz.static import (
     BATCH_PROGRESS,
     BEST_CHECKPOINT_FILENAME,
     BEST_EPOCH,
-    BEST_OPTIMIZER_CHECKPOINT_FILENAME,
+    BEST_EPOCH_RESULTS,
     CUMULATIVE_UNSENT_DELTA,
     EPOCH,
     LAST_CHECKPOINT_FILENAME,
-    LAST_OPTIMIZER_CHECKPOINT_FILENAME,
     LAST_RUN_ELAPSED_TIME,
     LOSSES,
     MAIN_LOSS,
     MAIN_SCORE,
+    METRICS_FILENAME,
     MODE,
     MODEL_STATE,
     OPTIMIZER_STATE,
@@ -40,6 +39,7 @@ from mlwiz.static import (
     SCORES,
     START_CONFIG,
     STOP_TRAINING,
+    STORED_METRICS,
     TEST,
     TIME_DELTA,
     TOTAL_BATCHES,
@@ -58,7 +58,11 @@ from mlwiz.training.event.dispatcher import EventDispatcher
 from mlwiz.training.event.handler import EventHandler
 from mlwiz.training.event.state import State
 from mlwiz.training.profiler import Profiler
-from mlwiz.training.util import record_model_graph_input_spec
+from mlwiz.training.util import (
+    atomic_torch_save,
+    numpy_to_python,
+    record_model_graph_input_spec,
+)
 from mlwiz.training.distributed import (
     dist_is_initialized as _dist_is_initialized,
     is_main_process as _is_main_process,
@@ -104,8 +108,8 @@ class TrainingEngine(EventDispatcher):
         engine_callback
             (Callable[...,
             :class:`~mlwiz.training.callback.engine_callback.EngineCallback`]):
-            the engine callback object to be used for data fetching and
-            checkpoints (or even other purposes if necessary)
+            the engine callback object to be used for data fetching (or even
+            other purposes if necessary)
         model (:class:`~mlwiz.model.interface.ModelInterface`):
             the model to be trained
         loss (:class:`~mlwiz.training.callback.metric.Metric`):
@@ -124,7 +128,8 @@ class TrainingEngine(EventDispatcher):
             ): the gradient clipper to be used. Default is ``None``.
         device (str): the device on which to train. Default is ``cpu``.
         plotter (:class:`~mlwiz.training.callback.plotter.Plotter`):
-            the plotter to be used. Default is ``None``.
+            the plotter to be used. If ``None``, a default one records losses
+            and scores.
         exp_path (str): the path of the experiment folder.
             Default is ``None`` but it is always instantiated.
         evaluate_every (int): the frequency of logging epoch results.
@@ -140,12 +145,11 @@ class TrainingEngine(EventDispatcher):
             False because one should not care about test performance until the
             very end of risk assessment. However, set this to True if you want
             to log test metrics during training.
-        store_last_checkpoint (bool): whether to store a checkpoint at
-            the end of each epoch. Allows to resume training from last epoch.
-            Default is ``False``.
-        store_log_every_N_epochs (int): flush buffered experiment logs to disk
-            every ``N`` epochs. Remaining buffered logs are always flushed on
-            termination and at the end of training. Default is ``1``.
+        checkpoint (bool): whether to save the last and best checkpoints. Allows
+            to resume training from the last save. Default is ``False``.
+        save_every_N_seconds (float): save the run at the first epoch end after
+            this time, as well as after the first and last epochs. ``0`` saves
+            at every epoch. Default is ``60``.
     """
 
     cumulative_batch_unsent_time: float = 0.0
@@ -168,8 +172,8 @@ class TrainingEngine(EventDispatcher):
         eval_training: bool = False,
         skip_final_training_validation_inference: bool = False,
         eval_test_every_epoch: bool = False,
-        store_last_checkpoint: bool = False,
-        store_log_every_N_epochs: int = 1,
+        checkpoint: bool = False,
+        save_every_N_seconds: float = 60,
         mixed_precision: bool = False,
         mixed_precision_dtype: str = "torch.float16",
     ):
@@ -189,8 +193,7 @@ class TrainingEngine(EventDispatcher):
                 callback.
             device (str): Device identifier (e.g., ``'cpu'`` or ``'cuda:0'``).
             plotter (Plotter, optional): Plotting callback.
-            exp_path (str, optional): Experiment output folder used by some
-                callbacks for logging and checkpoints.
+            exp_path (str, optional): Experiment folder where the run is saved.
             evaluate_every (int): Frequency (in epochs) at which epoch-level
                 results are reported/logged.
             eval_training (bool): Whether to re-evaluate loss/score on the
@@ -200,10 +203,8 @@ class TrainingEngine(EventDispatcher):
                 instead of performing final inference on those splits.
             eval_test_every_epoch (bool): Whether to evaluate on the test set
                 after each epoch (if available).
-            store_last_checkpoint (bool): Whether to store a checkpoint at the
-                end of each epoch.
-            store_log_every_N_epochs (int): Flush buffered log lines to disk
-                every ``N`` epochs.
+            checkpoint (bool): Whether to save the last and best checkpoints.
+            save_every_N_seconds (float): Minimum time between two saves.
             mixed_precision (bool): Whether to enable torch AMP autocast for
                 training/evaluation on CUDA/CPU.
             mixed_precision_dtype (str): Dotted path to a ``torch.dtype``
@@ -227,7 +228,7 @@ class TrainingEngine(EventDispatcher):
         self.early_stopper = early_stopper
         self.gradient_clipper = gradient_clipper
         self.device = device
-        self.plotter = plotter
+        self.plotter = plotter or Plotter(exp_path)
         self.exp_path = exp_path
         self.evaluate_every = evaluate_every
         self.eval_training = eval_training
@@ -235,8 +236,8 @@ class TrainingEngine(EventDispatcher):
             skip_final_training_validation_inference
         )
         self.eval_test_every_epoch = eval_test_every_epoch
-        self.store_last_checkpoint = store_last_checkpoint
-        self.store_log_every_N_epochs = store_log_every_N_epochs
+        self.checkpoint = checkpoint
+        self.save_every_N_seconds = save_every_N_seconds
         self.mixed_precision = mixed_precision
         self.mixed_precision_dtype = mixed_precision_dtype
         self.amp_dtype = s2c(self.mixed_precision_dtype)
@@ -265,16 +266,8 @@ class TrainingEngine(EventDispatcher):
         self._should_terminate = None
         self._model_graph_input_spec_recorded = False
 
+        self._saved_best_epoch = None
         self.profiler = Profiler(threshold=1e-5)
-        self._pending_log_lines = []
-
-        if (
-            not isinstance(self.store_log_every_N_epochs, int)
-            or self.store_log_every_N_epochs <= 0
-        ):
-            raise ValueError(
-                "`store_log_every_N_epochs` must be a positive integer."
-            )
 
         # Now register the callbacks (IN THIS ORDER, KNOWN TO THE USER)
         # Decorate with a profiler
@@ -294,13 +287,7 @@ class TrainingEngine(EventDispatcher):
 
         # Add an Engine specific callback to profile different passages of
         # _loop
-        self.callbacks.append(
-            self.profiler(
-                self.engine_callback(
-                    store_last_checkpoint=self.store_last_checkpoint
-                )
-            )
-        )
+        self.callbacks.append(self.profiler(self.engine_callback()))
 
         for c in self.callbacks:
             self.register(c)
@@ -311,27 +298,102 @@ class TrainingEngine(EventDispatcher):
         self.state.update(
             exp_path=self.exp_path,
             grad_scaler=self.grad_scaler,
-            scaler_state=None,
         )
 
-    def _buffer_log(self, msg, logger: Logger):
-        """
-        Buffer one log line in memory for periodic disk flushes.
-        """
-        if logger is None or not _is_main_process():
-            return
-        self._pending_log_lines.append(msg)
+    def _log(self, message: str):
+        """Write an event to the log of the run."""
+        if self.logger is not None and _is_main_process():
+            self.logger.log(message)
 
-    def _flush_buffered_logs(self, logger: Logger):
+    def _save(self):
         """
-        Flush buffered log lines to disk.
+        Save the run so that it can resume after the current epoch.
+
+        The last checkpoint also holds the curves: everything needed to resume
+        is replaced at once, so its parts always refer to the same epoch.
         """
-        if logger is None or not _is_main_process():
-            self._pending_log_lines.clear()
+        # state_dict() may synchronize DDP models, so every rank must call it.
+        model_state = _unwrap_model(self.model).state_dict()
+        if self.checkpoint and _is_main_process():
+            # The best goes first: the last checkpoint must never refer to a
+            # best epoch that is not on disk yet.
+            best = self.state[BEST_EPOCH_RESULTS]
+            if best is not None and best[BEST_EPOCH] != self._saved_best_epoch:
+                atomic_torch_save(
+                    best, Path(self.exp_path, BEST_CHECKPOINT_FILENAME)
+                )
+                self._saved_best_epoch = best[BEST_EPOCH]
+
+            atomic_torch_save(
+                {
+                    EPOCH: self.state.epoch,
+                    STOP_TRAINING: self.state.stop_training,
+                    LAST_RUN_ELAPSED_TIME: self.state.current_elapsed_time,
+                    MODEL_STATE: model_state,
+                    OPTIMIZER_STATE: self.optimizer.optimizer.state_dict(),
+                    SCHEDULER_STATE: (
+                        self.scheduler.scheduler.state_dict()
+                        if self.scheduler is not None
+                        else None
+                    ),
+                    SCALER_STATE: (
+                        self.grad_scaler.state_dict()
+                        if self.grad_scaler is not None
+                        else None
+                    ),
+                    STORED_METRICS: numpy_to_python(
+                        self.plotter.stored_metrics
+                    ),
+                },
+                Path(self.exp_path, LAST_CHECKPOINT_FILENAME),
+            )
+        self._save_metrics()
+
+    def _save_metrics(self):
+        """Write a copy of the curves for the dashboard."""
+        if self.exp_path is not None and _is_main_process():
+            atomic_torch_save(
+                numpy_to_python(self.plotter.stored_metrics),
+                Path(self.exp_path, METRICS_FILENAME),
+            )
+
+    def _restore(self):
+        """Continue from the last save, if there is one."""
+        if not self.checkpoint:
             return
-        for line in self._pending_log_lines:
-            logger.log(line)
-        self._pending_log_lines.clear()
+        path = Path(self.exp_path, LAST_CHECKPOINT_FILENAME)
+        if not path.exists():
+            return
+
+        last = torch.load(path, map_location="cpu", weights_only=True)
+        if STORED_METRICS not in last:
+            raise RuntimeError(
+                f"{path} was saved by MLWiz 1.x and cannot be resumed. "
+                "Finish this run with MLWiz 1.8, or delete its folder to "
+                "start it again."
+            )
+        _unwrap_model(self.model).load_state_dict(last[MODEL_STATE])
+        self.optimizer.load_state_dict(last[OPTIMIZER_STATE])
+        if self.scheduler is not None:
+            self.scheduler.scheduler.load_state_dict(last[SCHEDULER_STATE])
+        if self.grad_scaler is not None:
+            self.grad_scaler.load_state_dict(last[SCALER_STATE])
+        self.plotter.stored_metrics = last[STORED_METRICS]
+        self.state.update(
+            epoch=last[EPOCH],
+            initial_epoch=last[EPOCH] + 1,
+            stop_training=last[STOP_TRAINING],
+            current_elapsed_time=last[LAST_RUN_ELAPSED_TIME],
+        )
+
+        path = Path(self.exp_path, BEST_CHECKPOINT_FILENAME)
+        if path.exists():
+            self.state.update(
+                best_epoch_results=torch.load(
+                    path, map_location="cpu", weights_only=True
+                )
+            )
+        self._log(f"START AGAIN FROM EPOCH {self.state.initial_epoch}")
 
     def _check_termination(self):
         """
@@ -612,7 +674,6 @@ class TrainingEngine(EventDispatcher):
         validation_loader: DataLoader = None,
         test_loader: DataLoader = None,
         max_epochs: int = 100,
-        zero_epoch: bool = False,
         logger: Logger = None,
         training_timeout_seconds: int = -1,
         progress_callback: Callable[[dict], None] = None,
@@ -638,8 +699,6 @@ class TrainingEngine(EventDispatcher):
                 the DataLoader associated with test data, if any
             max_epochs (int): maximum number of training epochs.
                 Default is ``100``
-            zero_epoch: if ``True``, starts again from epoch 0 and resets
-                optimizer and scheduler states. Default is ``False``
             logger: the logger
             progress_callback: optional callable that receives dictionaries
                 with progress information for external consumers
@@ -673,49 +732,18 @@ class TrainingEngine(EventDispatcher):
 
         final_epoch = None
 
+        self.set_device()
+        # Final-evaluation callbacks also need this when no epoch runs.
+        self.state.update(epoch_results={LOSSES: {}, SCORES: {}})
+        self._restore()
+
         try:
             self._check_termination()
             # Initialize variables
             val_loss, val_score = None, None
             test_loss, test_score = None, None
 
-            self.set_device()
-
-            # Final-evaluation callbacks also need this when no epoch runs.
-            self.state.update(epoch_results={LOSSES: {}, SCORES: {}})
-
-            # Restore training from last checkpoint if possible!
-            ckpt_filename = Path(self.exp_path, LAST_CHECKPOINT_FILENAME)
-            best_ckpt_filename = Path(self.exp_path, BEST_CHECKPOINT_FILENAME)
-            is_early_stopper_ckpt = (
-                self.early_stopper.checkpoint
-                if self.early_stopper is not None
-                else False
-            )
-            # If one changes the options in the config file, the existence of
-            # a checkpoint is not enough to
-            # decide whether to resume training or not!
-            if os.path.exists(ckpt_filename) and (
-                self.store_last_checkpoint or is_early_stopper_ckpt
-            ):
-                self._restore_checkpoint_and_best_results(
-                    ckpt_filename, best_ckpt_filename, zero_epoch
-                )
-                self._buffer_log(
-                    f"START AGAIN FROM EPOCH {self.state.initial_epoch}",
-                    logger,
-                )
-
             self._dispatch(EventHandler.ON_FIT_START, self.state)
-            if (
-                self.grad_scaler is not None
-                and self.state.scaler_state is not None
-                and not zero_epoch
-            ):
-                self.grad_scaler.load_state_dict(self.state.scaler_state)
-
-            # In case we already have a trained model
-            epoch = self.state.initial_epoch
 
             self.state.update(TOTAL_EPOCHS=max_epochs)
             _notify_progress(START_CONFIG, {TOTAL_EPOCHS: max_epochs})
@@ -723,8 +751,12 @@ class TrainingEngine(EventDispatcher):
             last_run_elapsed_time = self.state.current_elapsed_time
 
             epoch_progress_time = time.time()
+            next_save_time = time.monotonic()
+            unsaved = False
             # Loop over the entire dataset dataset
             for epoch in range(self.state.initial_epoch, max_epochs):
+                if self.state.stop_training:
+                    break  # The resumed run had already stopped early.
                 self._check_termination()
                 # Preserve cumulative time even when no timeout is configured.
                 # timedelta.seconds drops whole days; total_seconds does not.
@@ -751,8 +783,7 @@ class TrainingEngine(EventDispatcher):
 
                     if stop_due_to_timeout:
                         msg = f"Skipping training of new epoch {epoch + 1} because time limit of {training_timeout_seconds} has been reached. Current time elapsed: {self.state.current_elapsed_time}"
-                        self._buffer_log(msg, logger)
-                        self.state.update(stop_training=True)
+                        self._log(msg)
                         break
 
                 self.state.update(epoch=epoch)
@@ -819,11 +850,6 @@ class TrainingEngine(EventDispatcher):
                                 for k, v in val_score.items()
                             }
                         )
-                        val_msg_str = (
-                            f", VL loss: {val_loss} VL score: {val_score}"
-                        )
-                    else:
-                        val_msg_str = ""
 
                     if test_loader is not None and self.eval_test_every_epoch:
                         epoch_results[LOSSES].update(
@@ -832,11 +858,6 @@ class TrainingEngine(EventDispatcher):
                         epoch_results[SCORES].update(
                             {f"{TEST}_{k}": v for k, v in test_score.items()}
                         )
-                        test_msg_str = (
-                            f", TE loss: {test_loss} TE score: {test_score}"
-                        )
-                    else:
-                        test_msg_str = ""
 
                     # Message for Progress Manager
                     tr_loss = fmt(train_loss[MAIN_LOSS].item())
@@ -888,38 +909,38 @@ class TrainingEngine(EventDispatcher):
 
                     epoch_progress_time = time.time()
 
-                    # Log performances
-                    logger_msg = (
-                        f"Epoch: {epoch + 1}, TR loss: {train_loss} "
-                        f"TR score: {train_score}" + val_msg_str + test_msg_str
-                    )
-                    self._buffer_log(logger_msg, logger)
-
                 # Update state with the result of this epoch
                 self.state.update(epoch_results=epoch_results)
 
                 # We can apply early stopping here
                 self._dispatch(EventHandler.ON_EPOCH_END, self.state)
+                save_due = time.monotonic() >= next_save_time
                 if _dist_is_initialized():
-                    # Share stop flag across ranks so they all exit together.
-                    stop_flag = torch.tensor(
-                        int(bool(self.state.stop_training)),
+                    # MAX means: if any rank asks to stop or save, all ranks do.
+                    flags = torch.tensor(
+                        [bool(self.state.stop_training), save_due],
+                        dtype=torch.int,
                         device=self.device,
                     )
-                    # MAX means: if any rank asks to stop, everybody stops.
                     torch.distributed.all_reduce(
-                        stop_flag, op=torch.distributed.ReduceOp.MAX
+                        flags, op=torch.distributed.ReduceOp.MAX
                     )
-                    self.state.update(stop_training=bool(stop_flag.item()))
+                    stop_training, save_due = flags.bool().tolist()
+                    self.state.update(stop_training=stop_training)
 
-                if (epoch + 1) % self.store_log_every_N_epochs == 0:
-                    self._flush_buffered_logs(logger)
+                unsaved = not save_due
+                if save_due:
+                    self._save()
+                    next_save_time = (
+                        time.monotonic() + self.save_every_N_seconds
+                    )
 
                 if self.state.stop_training:
-                    self._buffer_log(
-                        f"Stopping at epoch {self.state.epoch}.", logger
-                    )
+                    self._log(f"Stopping at epoch {self.state.epoch}.")
                     break
+
+            if unsaved:
+                self._save()
 
             # Needed to indicate that training has ended
             self.state.update(stop_training=True)
@@ -931,7 +952,9 @@ class TrainingEngine(EventDispatcher):
                 # Restore the model according to the best validation score!
                 _unwrap_model(self.model).load_state_dict(ber[MODEL_STATE])
             else:
-                self.state.update(best_epoch_results={BEST_EPOCH: epoch})
+                self.state.update(
+                    best_epoch_results={BEST_EPOCH: self.state.epoch}
+                )
                 ber = self.state.best_epoch_results
 
             final_epoch = self.state.epoch
@@ -942,16 +965,13 @@ class TrainingEngine(EventDispatcher):
                 and self.early_stopper is not None
             )
             if reuse_best_metrics:
-                self._buffer_log(
+                self._log(
                     "Skipping final inference on the training set; reusing "
                     "best-epoch metrics captured by the early stopper.",
-                    logger,
                 )
                 train_loss, train_score = self._split_metrics(ber, TRAINING)
             else:
-                self._buffer_log(
-                    "Performing final inference on the training set.", logger
-                )
+                self._log("Performing final inference on the training set.")
                 train_loss, train_score = self.infer(
                     train_loader, TRAINING, _notify_progress
                 )
@@ -961,17 +981,15 @@ class TrainingEngine(EventDispatcher):
             # Compute validation output
             if validation_loader is not None:
                 if reuse_best_metrics:
-                    self._buffer_log(
+                    self._log(
                         "Skipping final inference on the validation set; "
                         "reusing best-epoch metrics captured by the early "
                         "stopper.",
-                        logger,
                     )
                     val_loss, val_score = self._split_metrics(ber, VALIDATION)
                 else:
-                    self._buffer_log(
+                    self._log(
                         "Performing final inference on the validation set.",
-                        logger,
                     )
                     val_loss, val_score = self.infer(
                         validation_loader, VALIDATION, _notify_progress
@@ -985,9 +1003,7 @@ class TrainingEngine(EventDispatcher):
 
             # Compute test output
             if test_loader is not None:
-                self._buffer_log(
-                    "Performing final inference on the test set.", logger
-                )
+                self._log("Performing final inference on the test set.")
                 test_loss, test_score = self.infer(
                     test_loader, TEST, _notify_progress
                 )
@@ -996,14 +1012,12 @@ class TrainingEngine(EventDispatcher):
 
             self._dispatch(EventHandler.ON_FIT_END, self.state)
 
-            self._buffer_log(
+            self._log(
                 f"Chosen is Epoch {ber[BEST_EPOCH] + 1} "
                 f"TR loss: {train_loss} TR score: {train_score}, "
                 f"VL loss: {val_loss} VL score: {val_score} "
                 f"TE loss: {test_loss} TE score: {test_score}",
-                logger,
             )
-            self._flush_buffered_logs(logger)
 
             self.state.update(set=None)
 
@@ -1011,17 +1025,16 @@ class TrainingEngine(EventDispatcher):
             raise
         except (KeyboardInterrupt, RuntimeError, FileNotFoundError) as e:
             report = self.profiler.report()
-            self._buffer_log(str(e), logger)
-            self._buffer_log(report, logger)
+            self._log(str(e))
+            self._log(report)
             raise e
         finally:
-            self._flush_buffered_logs(logger)
             self._dispatch(EventHandler.ON_TERMINATION, self.state)
+            self._save_metrics()
 
         # Log profile results
         report = self.profiler.report()
-        self._buffer_log(report, logger)
-        self._flush_buffered_logs(logger)
+        self._log(report)
 
         _notify_progress(
             RUN_COMPLETED,
@@ -1043,115 +1056,6 @@ class TrainingEngine(EventDispatcher):
             test_loss,
             test_score,
         )
-
-    def _restore_checkpoint_and_best_results(
-        self, ckpt_filename, best_ckpt_filename, zero_epoch
-    ):
-        """
-        Restores the (best or last) checkpoint from a given file, and loads
-        the best results so far into the state if any.
-        """
-        # Always load checkpoints on CPU first to avoid loading full checkpoint
-        # tensors directly into GPU memory.
-        ckpt_dict = torch.load(
-            ckpt_filename,
-            map_location="cpu",
-            weights_only=True,
-        )
-
-        self.state.update(
-            current_elapsed_time=ckpt_dict[LAST_RUN_ELAPSED_TIME]
-        )
-        self.state.update(
-            epoch_results={
-                LOSSES: ckpt_dict.get(LOSSES, {}),
-                SCORES: ckpt_dict.get(SCORES, {}),
-            }
-        )
-
-        self.state.update(
-            initial_epoch=int(ckpt_dict[EPOCH]) + 1 if not zero_epoch else 0
-        )
-        self.state.update(stop_training=ckpt_dict[STOP_TRAINING])
-
-        model_state = ckpt_dict[MODEL_STATE]
-
-        # Needed only when moving from cpu to cuda (due to changes in config
-        # file). Move all parameters to cuda.
-        for param in model_state.keys():
-            model_state[param] = model_state[param].to(self.device)
-
-        _unwrap_model(self.model).load_state_dict(model_state)
-
-        if not zero_epoch:
-            optimizer_ckpt_filename = Path(ckpt_filename).with_name(
-                LAST_OPTIMIZER_CHECKPOINT_FILENAME
-            )
-            if optimizer_ckpt_filename.is_file():
-                optimizer_ckpt_dict = torch.load(
-                    optimizer_ckpt_filename,
-                    map_location="cpu",
-                    weights_only=True,
-                )
-                if (
-                    EPOCH in optimizer_ckpt_dict
-                    and int(optimizer_ckpt_dict[EPOCH])
-                    != int(ckpt_dict[EPOCH])
-                ):
-                    raise RuntimeError(
-                        "Model and optimizer checkpoints refer to different epochs."
-                    )
-            else:
-                # Release <=1.6 stored optimizer-related state in the model
-                # checkpoint.  Keep those runs resumable without migration.
-                optimizer_ckpt_dict = ckpt_dict
-            if OPTIMIZER_STATE not in optimizer_ckpt_dict:
-                raise RuntimeError(
-                    "Optimizer state is missing from both the optimizer-state "
-                    "checkpoint and the legacy model checkpoint."
-                )
-            optimizer_state = optimizer_ckpt_dict[OPTIMIZER_STATE]
-            self.state.update(optimizer_state=optimizer_state)
-            self.state.update(
-                scaler_state=optimizer_ckpt_dict.get(SCALER_STATE, None)
-            )
-
-        if os.path.exists(best_ckpt_filename):
-            best_ckpt_dict = torch.load(
-                best_ckpt_filename,
-                map_location="cpu",
-                weights_only=True,
-            )
-            best_optimizer_ckpt_filename = Path(best_ckpt_filename).with_name(
-                BEST_OPTIMIZER_CHECKPOINT_FILENAME
-            )
-            if best_optimizer_ckpt_filename.is_file():
-                best_optimizer_ckpt = torch.load(
-                    best_optimizer_ckpt_filename,
-                    map_location="cpu",
-                    weights_only=True,
-                )
-                if (
-                    BEST_EPOCH in best_optimizer_ckpt
-                    and BEST_EPOCH in best_ckpt_dict
-                    and int(best_optimizer_ckpt[BEST_EPOCH])
-                    != int(best_ckpt_dict[BEST_EPOCH])
-                ):
-                    raise RuntimeError(
-                        "Best model and optimizer checkpoints refer to different epochs."
-                    )
-                best_ckpt_dict.update(best_optimizer_ckpt)
-            # If no optimizer file exists, ``best_ckpt_dict`` is deliberately
-            # left untouched: legacy checkpoints already contain those keys.
-            self.state.update(best_epoch_results=best_ckpt_dict)
-
-        if self.scheduler is not None and not zero_epoch:
-            scheduler_state = optimizer_ckpt_dict.get(SCHEDULER_STATE)
-            if scheduler_state is None:
-                raise RuntimeError(
-                    "Checkpoint is missing scheduler state, but a scheduler is configured."
-                )
-            self.state.update(scheduler_state=scheduler_state)
 
 
 class DataStreamTrainingEngine(TrainingEngine):

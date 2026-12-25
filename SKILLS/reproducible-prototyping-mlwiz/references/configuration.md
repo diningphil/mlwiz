@@ -112,7 +112,7 @@ grid:
     class_name: mlwiz.training.callback.plotter.Plotter
 ```
 
-Keep the plotter enabled: it writes the per-epoch histories (`metrics_data.torch`) that training curves need, and they cannot be recovered after the run. See [plots-and-tables.md](plots-and-tables.md).
+Per-epoch losses and scores are always recorded in `metrics_data.torch`. Configure a plotter only for step-level or custom curves; they cannot be recovered after the run. See [plots-and-tables.md](plots-and-tables.md).
 
 Confirm the emitted metric key before relying on `main_score`, especially for `MultiScore` or a custom metric. Choose `direction: min` for loss-like metrics and `max` for utility-like metrics.
 

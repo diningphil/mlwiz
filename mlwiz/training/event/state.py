@@ -38,11 +38,8 @@ class State:
         self.model = model
         self.device = device
         self.optimizer = optimizer
-        self.optimizer_state = None
         self.scheduler = None
-        self.scheduler_state = None
         self.grad_scaler = None
-        self.scaler_state = None
         self.stop_training = False
         self.set = None
         self.current_elapsed_time = 0

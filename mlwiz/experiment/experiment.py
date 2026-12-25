@@ -666,21 +666,10 @@ class Experiment:
             else None
         )
 
-        store_last_checkpoint = config.get("checkpoint", False)
         engine_class, engine_args = return_class_and_args(config, "engine")
+        engine_args = dict(engine_args)
         engine_callback = s2c(
-            engine_args.get("engine_callback", DEFAULT_ENGINE_CALLBACK)
-        )
-        eval_training = engine_args.get("eval_training", False)
-        skip_final_training_validation_inference = engine_args.get(
-            "skip_final_training_validation_inference", False
-        )
-        store_log_every_N_epochs = engine_args.get(
-            "store_log_every_N_epochs", 1
-        )
-        mixed_precision = engine_args.get("mixed_precision", False)
-        mixed_precision_dtype = engine_args.get(
-            "mixed_precision_dtype", "torch.float16"
+            engine_args.pop("engine_callback", DEFAULT_ENGINE_CALLBACK)
         )
 
         engine = engine_class(
@@ -696,14 +685,8 @@ class Experiment:
             plotter=plotter,
             exp_path=self.exp_path,
             evaluate_every=evaluate_every,
-            eval_training=eval_training,
-            skip_final_training_validation_inference=(
-                skip_final_training_validation_inference
-            ),
-            store_last_checkpoint=store_last_checkpoint,
-            store_log_every_N_epochs=store_log_every_N_epochs,
-            mixed_precision=mixed_precision,
-            mixed_precision_dtype=mixed_precision_dtype,
+            checkpoint=config.get("checkpoint", False),
+            **engine_args,
         )
         return engine
 

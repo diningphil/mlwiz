@@ -5,30 +5,21 @@ Provides :class:`~mlwiz.training.callback.early_stopping.EarlyStopper` and :clas
 
 import operator
 from copy import deepcopy
-from pathlib import Path
 
 from mlwiz.static import (
-    BEST_CHECKPOINT_FILENAME,
     BEST_EPOCH,
     BEST_EPOCH_RESULTS,
-    BEST_OPTIMIZER_CHECKPOINT_FILENAME,
     LOSSES,
     MAX,
     MIN,
     MODEL_STATE,
-    OPTIMIZER_STATE,
-    SCALER_STATE,
-    SCHEDULER_STATE,
     SCORES,
     TEST,
 )
-from mlwiz.training.distributed import (
-    is_main_process as _is_main_process,
-    unwrap_model as _unwrap_model,
-)
+from mlwiz.training.distributed import unwrap_model as _unwrap_model
 from mlwiz.training.event.handler import EventHandler
 from mlwiz.training.event.state import State
-from mlwiz.training.util import atomic_save_split_checkpoint, clone_to_cpu
+from mlwiz.training.util import clone_to_cpu
 
 
 class EarlyStopper(EventHandler):
@@ -42,11 +33,9 @@ class EarlyStopper(EventHandler):
             ``TRAINING`` and ``VALIDATION`` are defined in ``mlwiz.static``
         mode (str): can be ``MIN``
             or ``MAX`` (as defined in ``mlwiz.static``)
-        checkpoint (bool): whether we are interested in the
-            checkpoint of the "best" epoch or not
     """
 
-    def __init__(self, monitor: str, mode: str, checkpoint: bool = False):
+    def __init__(self, monitor: str, mode: str):
         """
         Initialize the early stopper.
 
@@ -56,8 +45,6 @@ class EarlyStopper(EventHandler):
             mode (str): Comparison direction. Use ``MIN`` to stop based on
                 non-increasing metrics (e.g., loss) or ``MAX`` to stop based on
                 non-decreasing metrics (e.g., accuracy).
-            checkpoint (bool): If ``True``, write a checkpoint for the best
-                epoch to disk (see :meth:`on_epoch_end`).
 
         Raises:
             NotImplementedError: If ``mode`` is not understood.
@@ -69,8 +56,6 @@ class EarlyStopper(EventHandler):
         """
         super().__init__()
         self.monitor = monitor
-        self.best_metric = None
-        self.checkpoint = checkpoint
 
         if MIN in mode:
             self.operator = operator.le
@@ -84,91 +69,40 @@ class EarlyStopper(EventHandler):
 
     def on_epoch_end(self, state: State):
         """
-        At the end of an epoch, check that the validation score improves over
-        the current best validation score. If so, store the necessary info
-        in a dictionary and save it into the "best_epoch_results" property
-        of the state. If it is time to stop, updates the
-        `stop_training` field of the state.
+        At the end of an epoch, keep its results and model weights in
+        ``state.best_epoch_results`` if the monitored metric improved. If it
+        is time to stop, updates the `stop_training` field of the state.
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
         """
+        results = state.epoch_results
         # it is possible that we evaluate every `n` epochs
-        if not (
-            self.monitor in state.epoch_results[SCORES]
-            or self.monitor in state.epoch_results[LOSSES]
-        ):
+        if self.monitor in results[SCORES]:
+            score_or_loss = SCORES
+        elif self.monitor in results[LOSSES]:
+            score_or_loss = LOSSES
+        else:
             return
 
-        if self.monitor in state.epoch_results[SCORES]:
-            score_or_loss = SCORES
-        else:
-            score_or_loss = LOSSES
-        metric_to_compare = state.epoch_results[score_or_loss][self.monitor]
-
-        if not hasattr(state, BEST_EPOCH_RESULTS):
-            state.update(best_epoch_results=deepcopy(state.epoch_results))
-            state.best_epoch_results[BEST_EPOCH] = state.epoch
-            state.best_epoch_results[score_or_loss][self.monitor] = (
-                state.epoch_results[score_or_loss][self.monitor]
-            )
-            # Keep best-epoch snapshots on CPU to avoid GPU memory spikes.
-            state.best_epoch_results[MODEL_STATE] = clone_to_cpu(
-                _unwrap_model(state.model).state_dict()
-            )
-            state.best_epoch_results[OPTIMIZER_STATE] = clone_to_cpu(
-                state[OPTIMIZER_STATE]
-            )  # computed by optimizer
-            state.best_epoch_results[SCHEDULER_STATE] = clone_to_cpu(
-                state[SCHEDULER_STATE]
-            )  # computed by scheduler
-            state.best_epoch_results[SCALER_STATE] = clone_to_cpu(
-                getattr(state, SCALER_STATE, None)
-            )
-            if self.checkpoint and _is_main_process():
-                atomic_save_split_checkpoint(
-                    state.best_epoch_results,
-                    Path(state.exp_path, BEST_CHECKPOINT_FILENAME),
-                    Path(
-                        state.exp_path,
-                        BEST_OPTIMIZER_CHECKPOINT_FILENAME,
+        metric = results[score_or_loss][self.monitor]
+        best = state[BEST_EPOCH_RESULTS]
+        if best is None or self.operator(
+            metric, best[score_or_loss][self.monitor]
+        ):
+            state.update(
+                best_epoch_results={
+                    **deepcopy(results),
+                    BEST_EPOCH: state.epoch,
+                    # On CPU, to avoid GPU memory spikes.
+                    MODEL_STATE: clone_to_cpu(
+                        _unwrap_model(state.model).state_dict()
                     ),
-                )
-        else:
-            best_metric = state.best_epoch_results[score_or_loss][self.monitor]
+                }
+            )
 
-            if self.operator(metric_to_compare, best_metric):
-                state.update(best_epoch_results=deepcopy(state.epoch_results))
-                state.best_epoch_results[BEST_EPOCH] = state.epoch
-                state.best_epoch_results[score_or_loss][
-                    self.monitor
-                ] = metric_to_compare
-                state.best_epoch_results[MODEL_STATE] = clone_to_cpu(
-                    _unwrap_model(state.model).state_dict()
-                )
-                state.best_epoch_results[OPTIMIZER_STATE] = clone_to_cpu(
-                    state[OPTIMIZER_STATE]
-                )  # computed by optimizer
-                state.best_epoch_results[SCHEDULER_STATE] = clone_to_cpu(
-                    state[SCHEDULER_STATE]
-                )  # computed by scheduler
-                state.best_epoch_results[SCALER_STATE] = clone_to_cpu(
-                    getattr(state, SCALER_STATE, None)
-                )
-                if self.checkpoint and _is_main_process():
-                    atomic_save_split_checkpoint(
-                        state.best_epoch_results,
-                        Path(state.exp_path, BEST_CHECKPOINT_FILENAME),
-                        Path(
-                            state.exp_path,
-                            BEST_OPTIMIZER_CHECKPOINT_FILENAME,
-                        ),
-                    )
-
-        # Regarless of improvement or not
-        stop_training = self.stop(state, score_or_loss, metric_to_compare)
-        state.update(stop_training=stop_training)
+        state.update(stop_training=self.stop(state, score_or_loss, metric))
 
     def stop(self, state: State, score_or_loss: str, metric: str) -> bool:
         """
@@ -202,11 +136,9 @@ class PatienceEarlyStopper(EarlyStopper):
         mode (str): can be ``MIN`` or ``MAX``
             (as defined in ``mlwiz.static``)
         patience (int): the number of epochs of patience
-        checkpoint (bool): whether we are interested in the checkpoint
-            of the "best" epoch or not
     """
 
-    def __init__(self, monitor, mode, patience=30, checkpoint=False):
+    def __init__(self, monitor, mode, patience=30):
         """
         Initialize a patience-based early stopper.
 
@@ -215,13 +147,12 @@ class PatienceEarlyStopper(EarlyStopper):
             mode (str): Comparison direction (``MIN`` or ``MAX``).
             patience (int): Number of epochs without improvement before
                 stopping.
-            checkpoint (bool): Whether to write the best-epoch checkpoint.
 
         Side effects:
             Stores the patience value and delegates monitoring setup to
             :class:`EarlyStopper`.
         """
-        super().__init__(monitor, mode, checkpoint)
+        super().__init__(monitor, mode)
         self.patience = patience
 
     def stop(self, state, score_or_loss, metric):

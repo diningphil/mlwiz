@@ -9,16 +9,12 @@ import os
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from mlwiz.static import (
     ATOMIC_SAVE_EXTENSION,
-    BEST_EPOCH,
-    EPOCH,
     MODEL_GRAPH_INPUT_SPEC_FILENAME,
-    OPTIMIZER_STATE,
-    SCALER_STATE,
-    SCHEDULER_STATE,
 )
 
 
@@ -121,7 +117,8 @@ def _unsupported_model_graph_input_spec(batch_input: Any) -> dict[str, Any]:
 def atomic_torch_save(data: dict, filepath: str):
     r"""
     Atomically stores a dictionary that can be serialized by
-    :func:`torch.save`, exploiting the atomic :func:`os.replace`.
+    :func:`torch.save`, exploiting the atomic :func:`os.replace`. The data
+    reaches the disk first, so a crash leaves either the old or the new file.
 
     Args:
         data (dict): the dictionary to be stored
@@ -129,7 +126,11 @@ def atomic_torch_save(data: dict, filepath: str):
     """
     try:
         tmp_path = str(filepath) + ATOMIC_SAVE_EXTENSION
-        torch.save(data, tmp_path)
+        Path(filepath).parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp_path, "wb") as stream:
+            torch.save(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(tmp_path, filepath)
     except Exception as e:
         if os.path.exists(tmp_path):
@@ -137,38 +138,21 @@ def atomic_torch_save(data: dict, filepath: str):
         raise e
 
 
-def atomic_save_split_checkpoint(
-    checkpoint: dict,
-    model_filepath: str | os.PathLike,
-    optimizer_filepath: str | os.PathLike,
-):
-    """Atomically save model and resumable optimizer state separately.
-
-    The model payload deliberately excludes optimizer, scheduler, and AMP
-    scaler state so inference and dashboard consumers never deserialize those
-    potentially large tensors.  The optimizer payload is written first and
-    carries the epoch marker needed to diagnose mismatched partial writes.
-
-    Args:
-        checkpoint: Complete in-memory training checkpoint.
-        model_filepath: Existing-compatible model checkpoint filename.
-        optimizer_filepath: Parallel optimizer-state checkpoint filename.
+def numpy_to_python(obj):
     """
-    optimizer_keys = (OPTIMIZER_STATE, SCHEDULER_STATE, SCALER_STATE)
-    model_checkpoint = {
-        key: value
-        for key, value in checkpoint.items()
-        if key not in optimizer_keys
-    }
-    optimizer_checkpoint = {
-        key: checkpoint.get(key) for key in optimizer_keys
-    }
-    for epoch_key in (EPOCH, BEST_EPOCH):
-        if epoch_key in checkpoint:
-            optimizer_checkpoint[epoch_key] = checkpoint[epoch_key]
+    Recursively convert NumPy values to Python numbers and lists.
 
-    atomic_torch_save(optimizer_checkpoint, optimizer_filepath)
-    atomic_torch_save(model_checkpoint, model_filepath)
+    :func:`torch.load` refuses NumPy values when ``weights_only=True``.
+    """
+    if isinstance(obj, (np.generic, np.ndarray)):
+        return obj.tolist()
+    if isinstance(obj, dict):
+        return {numpy_to_python(k): numpy_to_python(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [numpy_to_python(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(numpy_to_python(v) for v in obj)
+    return obj
 
 
 def clone_to_cpu(obj):

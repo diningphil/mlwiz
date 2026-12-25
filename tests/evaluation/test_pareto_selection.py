@@ -327,12 +327,10 @@ def test_mlp_pareto_example_records_dashboard_histories(tmp_path):
     )
     search = Grid(load_experiment_config(config_path))
     assert len(search) == 4
-    for config_id, candidate in enumerate(search):
+    for candidate in search:
         plotter_class, args = return_class_and_args(candidate, "plotter")
         assert plotter_class is not None
-        folder = tmp_path / f"config_{config_id}"
-        folder.mkdir()
-        plotter = plotter_class(str(folder), **args)
+        plotter = plotter_class(str(tmp_path), **args)
         state = SimpleNamespace(
             epoch=0,
             batch_loss={"main_loss": torch.tensor(.8)},
@@ -345,7 +343,7 @@ def test_mlp_pareto_example_records_dashboard_histories(tmp_path):
         for _ in range(10):
             plotter.on_training_batch_end(state)
         plotter.on_epoch_end(state)
-        metrics = torch.load(folder / "metrics_data.torch", weights_only=True)
+        metrics = plotter.stored_metrics
         assert metrics["losses"]["validation_main_loss"] == pytest.approx([.9])
         assert metrics["scores"]["validation_main_score"] == pytest.approx([.5])
         assert metrics["step"]["steps"] == [10]

@@ -151,10 +151,6 @@ def test_optimizer_and_gradient_clipper_use_scaler_hooks():
     assert scaler.step_calls == 1
     assert scaler.update_calls == 1
 
-    optimizer_cb.on_epoch_end(state)
-    assert state.scaler_state == {"dummy_scaler": True}
-    assert isinstance(state.optimizer_state, dict)
-
 
 @pytest.mark.parametrize(
     ("dtype_path", "expected_dtype"),

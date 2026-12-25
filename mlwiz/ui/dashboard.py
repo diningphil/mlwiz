@@ -332,11 +332,8 @@ class ResultsRepository:
             raise ValueError("Checkpoint must be 'auto', 'best', or 'last'.")
         if graph_mode not in _GRAPH_MODES:
             raise ValueError("Graph mode must be 'architecture' or 'operators'.")
-        preferred = (
-            [BEST_CHECKPOINT_FILENAME, LAST_CHECKPOINT_FILENAME]
-            if status == "completed"
-            else [LAST_CHECKPOINT_FILENAME, BEST_CHECKPOINT_FILENAME]
-        )
+        # The best checkpoint is smaller: it does not contain the optimizer.
+        preferred = [BEST_CHECKPOINT_FILENAME, LAST_CHECKPOINT_FILENAME]
         if checkpoint_kind == "auto":
             checkpoint = next(
                 (
@@ -454,7 +451,7 @@ class ResultsRepository:
             loadable,
             cache_limit,
         ) = self._model_graph_context(relative_path)
-        preference = ["best", "last"] if status == "completed" else ["last", "best"]
+        preference = ["best", "last"]
         default_kind = next((kind for kind in preference if kind in available), None)
         operators_available, operators_reason = self._operator_graph_available(
             run_folder, cache_limit

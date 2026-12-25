@@ -1,9 +1,71 @@
 # Changelog
 
-## [Unreleased]
+## [2.0.0]
+
+Saving a run is now simpler, faster and safer. In 1.8 the plotter, the early
+stopper, the engine and the log each wrote their own files, up to once per epoch.
+In 2.0 the engine saves the whole run at once, about once a minute, and a run
+stopped at any moment resumes exactly from its last save.
+
+In a benchmark with short epochs (0.3 s, 1.1M parameters, 8 parallel runs), the
+time spent saving went from 10% to 0.7% of the run on a local disk, and from 68%
+to 1.3% on NFS.
+
+### Migrating from 1.8
+
+**Finish your running experiments with 1.8 before upgrading.** Runs left
+unfinished by 1.x cannot be resumed: MLWiz stops with an error and does not
+change their files. Finished results open as before.
+
+Update your configuration files. Removed options raise an error:
+
+| 1.8 | 2.0 |
+|---|---|
+| `store_every_N_epochs` (plotter), `store_log_every_N_epochs` (engine) | `save_every_N_seconds` in `engine.args` |
+| `store_on_disk` (plotter) | remove it: curves are always saved |
+| `checkpoint` in `early_stopper.args` | remove it: the top-level `checkpoint` now covers the best checkpoint too |
+
+If you read the files of a run directly:
+
+| 1.8 | 2.0 |
+|---|---|
+| `last_optimizer_checkpoint.pth` | `last_checkpoint.pth`, which also contains the optimizer |
+| `best_optimizer_checkpoint.pth` | removed: `best_checkpoint.pth` keeps the weights and metrics |
+| losses and scores of every epoch in `experiment.log` | `metrics_data.torch`, in the same format as before |
+
+If you wrote custom classes:
+
+- **plotters**: keep appending to `self.stored_metrics`; the engine saves it.
+  `Plotter` accepts only `exp_path` and `store_every_N_steps`, and its
+  `_store_metrics` and `_update_stored_metrics` methods are removed
+- **engines**: the constructor receives `checkpoint` and `save_every_N_seconds`
+  instead of `store_last_checkpoint` and `store_log_every_N_epochs`, and
+  `train` no longer accepts `zero_epoch`
+- **engine callbacks**: `EngineCallback` takes no arguments and no longer saves
+  checkpoints
+- **other callbacks**: `state.optimizer_state`, `state.scheduler_state` and
+  `state.scaler_state` are removed
+
+### Changed
+
+- a run is saved after its first epoch, then at the first epoch end after
+  `save_every_N_seconds` (default `60`; `0` saves at every epoch), and when
+  training stops. Curves are also saved when a run fails
+- `last_checkpoint.pth` contains everything needed to resume, including the
+  curves, and is replaced in one step, so its parts always belong to the same
+  epoch
+- losses and scores are recorded even when no plotter is configured
+- `experiment.log` contains only events (configuration, resumes, stops, errors,
+  final results, profiler report), written immediately
+- all `engine.args` reach the engine, so a misspelled option raises an error
+  instead of being ignored
+- the dashboard shows the model graph of the best checkpoint by default, also
+  while a run is in progress
 
 ### Added
 
+- custom plotters can store NumPy values in `self.stored_metrics`; before, they
+  prevented the run from resuming and the dashboard from showing its curves
 - `--strict` for `mlwiz-plot render` and `mlwiz-table`: exit with status 1 and
   write nothing when the render gives a warning, such as missing data
 - `SKILLS/reproducible-prototyping-mlwiz`, a skill for coding agents that build
@@ -11,6 +73,13 @@
 
 ### Fixed
 
+- runs killed while saving no longer resume with missing or repeated epochs in
+  their curves, or fail because the model and optimizer files disagree
+- restarting a run with `checkpoint: false` no longer adds its curves to the old
+  ones
+- `eval_test_every_epoch` in `engine.args` now works. It was documented but had no
+  effect, so configurations that set it will start evaluating on the test set at
+  every epoch
 - summary tables keep one column per quantity when several quantities have the
   same label (`assessment:test_main_score` and `scores:test_main_score`);
   before, one silently replaced the other

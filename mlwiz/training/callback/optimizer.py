@@ -10,7 +10,6 @@ import torch
 from mlwiz.util import s2c
 from mlwiz.model.interface import ModelInterface
 from mlwiz.training.event.handler import EventHandler
-from mlwiz.training.util import clone_to_cpu
 
 
 class Optimizer(EventHandler):
@@ -166,17 +165,6 @@ class Optimizer(EventHandler):
         adapted_state_dict = self._adapt_state_dict_by_param_names(state_dict)
         self.optimizer.load_state_dict(adapted_state_dict)
 
-    def on_fit_start(self, state):
-        """
-        If a checkpoint is present, load the state of the optimizer
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        if state.optimizer_state is not None:
-            self.load_state_dict(state.optimizer_state)
-
     def on_training_epoch_start(self, state):
         """
         At the start of epoch, and if the gradient has been accumulated
@@ -234,24 +222,3 @@ class Optimizer(EventHandler):
                 grad_scaler.update()
             else:
                 self.optimizer.step()
-
-    def on_epoch_end(self, state):
-        """
-        Updates the state of the optimizer into the state
-        at the end of the epoch
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        grad_scaler = getattr(state, "grad_scaler", None)
-        scaler_state = (
-            clone_to_cpu(grad_scaler.state_dict())
-            if grad_scaler is not None
-            else None
-        )
-        state.update(
-            # Keep optimizer/scaler checkpoints on CPU to reduce GPU memory spikes.
-            optimizer_state=clone_to_cpu(self.optimizer.state_dict()),
-            scaler_state=scaler_state,
-        )
