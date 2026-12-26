@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from copy import deepcopy
-from typing import Callable, List, Optional, Tuple, Union
+from typing import Callable, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import ray
@@ -76,11 +76,7 @@ from mlwiz.static import (
     TOTAL_BATCHES,
     TOTAL_EPOCHS,
     TRAINING,
-    TR_LOSS,
-    TR_SCORE,
     VALIDATION,
-    VL_LOSS,
-    VL_SCORE,
 )
 from mlwiz.util import dill_load, atomic_dill_save, s2c
 
@@ -149,6 +145,59 @@ def _mean_std_ci(values: np.ndarray) -> Tuple[float, float, float]:
     se = std / np.sqrt(len(values))
     half_width = 1.96 * se
     return mean, std, half_width
+
+
+def _store_statistics(target: dict, name: str, values: list, prefix: str = ""):
+    """
+    Adds the mean, std, and 95% confidence interval of ``values`` to ``target``.
+    """
+    mean, std, ci = _mean_std_ci(np.array(values))
+    target[f"{prefix}{name}"] = mean
+    target[f"{STD}_{name}"] = std
+    target[f"{CI}_{name}"] = ci
+
+
+def _average_results(
+    results: Iterable, prefix: str = ""
+) -> Tuple[List[dict], dict]:
+    """
+    Averages every training and validation loss and score of several results.
+
+    Metrics are named ``{split}_{metric}_{loss|score}``, and the main ones just
+    ``{split}_{loss|score}``.
+
+    Args:
+        results (Iterable): stored results, as (training, validation, _)
+        prefix (str): prefix for the names of the averages
+
+    Returns:
+        the renamed metrics of each result, and their statistics
+    """
+    main_metrics = ((LOSS, MAIN_LOSS), (SCORE, MAIN_SCORE))
+    renamed = []
+    for training_res, validation_res, _ in results:
+        splits = ((TRAINING, training_res), (VALIDATION, validation_res))
+        metrics = {
+            f"{split}_{key}_{kind}": float(value)
+            for kind, main in main_metrics
+            for split, res in splits
+            for key, value in res[kind].items()
+            if main not in key
+        }
+        for kind, main in main_metrics:
+            for split, res in splits:
+                metrics[f"{split}_{kind}"] = float(res[kind][main])
+        renamed.append(metrics)
+
+    statistics = {}
+    # The last result provides the names of the metrics.
+    for kind, main in main_metrics:
+        for split, res in splits:
+            for key in [k for k in res[kind] if k != main] + [kind]:
+                name = f"{split}_{key}" + (f"_{kind}" if key != kind else "")
+                values = [metrics[name] for metrics in renamed]
+                _store_statistics(statistics, name, values, prefix)
+    return renamed, statistics
 
 
 def _push_progress_update(progress_actor, payload: dict):
@@ -1744,108 +1793,44 @@ class RiskAssesser:
         fold_info_filename = osp.join(
             inner_fold_config_folder, f"fold_{str(inner_k + 1)}_results.info"
         )
-        run_dict = [{} for _ in range(self.model_selection_training_runs)]
-        results_dict = {}
-
         if self.model_selection_training_runs <= 0:
             raise ValueError(
                 "model_selection_training_runs must be > 0, "
                 f"got {self.model_selection_training_runs}."
             )
-        for run_id in range(self.model_selection_training_runs):
-            fold_run_exp_folder = osp.join(
-                inner_fold_config_folder, f"run_{run_id + 1}"
-            )
-            fold_run_results_torch_path = osp.join(
-                fold_run_exp_folder, f"run_{run_id + 1}_results.dill"
-            )
-
-            training_res, validation_res, _ = dill_load(
-                fold_run_results_torch_path
-            )
-
-            training_loss, validation_loss = (
-                training_res[LOSS],
-                validation_res[LOSS],
-            )
-            training_score, validation_score = (
-                training_res[SCORE],
-                validation_res[SCORE],
-            )
-
-            for res_type, mode, res, main_res_type in [
-                (LOSS, TRAINING, training_loss, MAIN_LOSS),
-                (LOSS, VALIDATION, validation_loss, MAIN_LOSS),
-                (SCORE, TRAINING, training_score, MAIN_SCORE),
-                (SCORE, VALIDATION, validation_score, MAIN_SCORE),
-            ]:
-                for key in res.keys():
-                    if main_res_type in key:
-                        continue
-                    run_dict[run_id][f"{mode}_{key}_{res_type}"] = float(
-                        res[key]
-                    )
-
-            # Rename main loss key for aesthetic
-            run_dict[run_id][TR_LOSS] = float(training_loss[MAIN_LOSS])
-            run_dict[run_id][VL_LOSS] = float(validation_loss[MAIN_LOSS])
-            run_dict[run_id][TR_SCORE] = float(training_score[MAIN_SCORE])
-            run_dict[run_id][VL_SCORE] = float(validation_score[MAIN_SCORE])
-            del training_loss[MAIN_LOSS]
-            del validation_loss[MAIN_LOSS]
-            del training_score[MAIN_SCORE]
-            del validation_score[MAIN_SCORE]
-
-        # Note that training/validation loss/score will be used only to extract
-        # the proper keys
-        for key_dict, set_type, res_type in [
-            (training_loss, TRAINING, LOSS),
-            (validation_loss, VALIDATION, LOSS),
-            (training_score, TRAINING, SCORE),
-            (validation_score, VALIDATION, SCORE),
-        ]:
-            for key in list(key_dict.keys()) + [res_type]:
-                suffix = f"_{res_type}" if key != res_type else ""
-                set_res = np.array(
-                    [
-                        run_dict[i][f"{set_type}_{key}{suffix}"]
-                        for i in range(self.model_selection_training_runs)
-                    ]
+        runs, results_dict = _average_results(
+            dill_load(
+                osp.join(
+                    inner_fold_config_folder,
+                    f"run_{run_id + 1}",
+                    f"run_{run_id + 1}_results.dill",
                 )
-                mean, std, ci = _mean_std_ci(set_res)
-                results_dict[f"{set_type}_{key}{suffix}"] = mean
-                results_dict[f"{STD}_{set_type}_{key}{suffix}"] = std
-                results_dict[f"{CI}_{set_type}_{key}{suffix}"] = ci
-
-        results_dict.update({MODEL_SELECTION_TRAINING_RUNS: run_dict})
+            )
+            for run_id in range(self.model_selection_training_runs)
+        )
 
         with open(fold_info_filename, "w") as fp:
-            json.dump(results_dict, fp, sort_keys=False, indent=4)
+            json.dump(
+                {**results_dict, MODEL_SELECTION_TRAINING_RUNS: runs},
+                fp,
+                sort_keys=False,
+                indent=4,
+            )
 
         def _build_fold_set_results(set_type: str) -> dict:
             """
             Preserve all averaged metrics for this set so downstream model
             selection can use non-main criteria as tie-breakers.
             """
-            set_loss = {MAIN_LOSS: results_dict[f"{set_type}_{LOSS}"]}
-            set_score = {MAIN_SCORE: results_dict[f"{set_type}_{SCORE}"]}
-
-            prefix = f"{set_type}_"
-            loss_suffix = f"_{LOSS}"
-            score_suffix = f"_{SCORE}"
-            for key, value in results_dict.items():
-                if key.startswith(f"{STD}_") or key.startswith(f"{CI}_"):
-                    continue
-                if key.startswith(prefix) and key.endswith(loss_suffix):
-                    metric_name = key[len(prefix) : -len(loss_suffix)]
-                    if metric_name != LOSS:
-                        set_loss[metric_name] = value
-                elif key.startswith(prefix) and key.endswith(score_suffix):
-                    metric_name = key[len(prefix) : -len(score_suffix)]
-                    if metric_name != SCORE:
-                        set_score[metric_name] = value
-
-            return {LOSS: set_loss, SCORE: set_score}
+            set_results = {}
+            for kind, main in ((LOSS, MAIN_LOSS), (SCORE, MAIN_SCORE)):
+                prefix, suffix = f"{set_type}_", f"_{kind}"
+                set_results[kind] = {main: results_dict[prefix + kind]}
+                for key, value in results_dict.items():
+                    if key.startswith(prefix) and key.endswith(suffix):
+                        name = key[len(prefix) : -len(suffix)]
+                        set_results[kind][name] = value
+            return set_results
 
         atomic_dill_save(
             (
@@ -1869,85 +1854,31 @@ class RiskAssesser:
                 configuration object
         """
         config_filename = osp.join(config_folder, self._CONFIG_RESULTS)
-        k_fold_dict = {
-            CONFIG: config,
-            FOLDS: [{} for _ in range(self.inner_folds)],
-        }
-
         if self.inner_folds <= 0:
             raise ValueError(
                 f"inner_folds must be > 0, got {self.inner_folds}."
             )
-        for k in range(self.inner_folds):
-            # Set up a log file for this experiment (run in a separate process)
-            config_inner_fold_folder = osp.join(
-                config_folder, self._INNER_FOLD_BASE + str(k + 1)
-            )
-            fold_results_torch_path = osp.join(
-                config_inner_fold_folder, f"fold_{str(k + 1)}_results.dill"
-            )
-
-            training_res, validation_res, _ = dill_load(
-                fold_results_torch_path
-            )
-
-            training_loss, validation_loss = (
-                training_res[LOSS],
-                validation_res[LOSS],
-            )
-            training_score, validation_score = (
-                training_res[SCORE],
-                validation_res[SCORE],
-            )
-
-            for res_type, mode, res, main_res_type in [
-                (LOSS, TRAINING, training_loss, MAIN_LOSS),
-                (LOSS, VALIDATION, validation_loss, MAIN_LOSS),
-                (SCORE, TRAINING, training_score, MAIN_SCORE),
-                (SCORE, VALIDATION, validation_score, MAIN_SCORE),
-            ]:
-                for key in res.keys():
-                    if main_res_type in key:
-                        continue
-                    k_fold_dict[FOLDS][k][f"{mode}_{key}_{res_type}"] = float(
-                        res[key]
+        folds, statistics = _average_results(
+            (
+                dill_load(
+                    osp.join(
+                        config_folder,
+                        self._INNER_FOLD_BASE + str(k + 1),
+                        f"fold_{k + 1}_results.dill",
                     )
-
-            # Rename main loss key for aesthetic
-            k_fold_dict[FOLDS][k][TR_LOSS] = float(training_loss[MAIN_LOSS])
-            k_fold_dict[FOLDS][k][VL_LOSS] = float(validation_loss[MAIN_LOSS])
-            k_fold_dict[FOLDS][k][TR_SCORE] = float(training_score[MAIN_SCORE])
-            k_fold_dict[FOLDS][k][VL_SCORE] = float(
-                validation_score[MAIN_SCORE]
-            )
-            del training_loss[MAIN_LOSS]
-            del validation_loss[MAIN_LOSS]
-            del training_score[MAIN_SCORE]
-            del validation_score[MAIN_SCORE]
-
-        # Note that training/validation loss/score will be used only to extract
-        # the proper keys
-        for key_dict, set_type, res_type in [
-            (training_loss, TRAINING, LOSS),
-            (validation_loss, VALIDATION, LOSS),
-            (training_score, TRAINING, SCORE),
-            (validation_score, VALIDATION, SCORE),
-        ]:
-            for key in list(key_dict.keys()) + [res_type]:
-                suffix = f"_{res_type}" if key != res_type else ""
-                set_res = np.array(
-                    [
-                        k_fold_dict[FOLDS][i][f"{set_type}_{key}{suffix}"]
-                        for i in range(self.inner_folds)
-                    ]
                 )
-                mean, std, ci = _mean_std_ci(set_res)
-                k_fold_dict[f"{AVG}_{set_type}_{key}{suffix}"] = mean
-                k_fold_dict[f"{STD}_{set_type}_{key}{suffix}"] = std
-                k_fold_dict[f"{CI}_{set_type}_{key}{suffix}"] = ci
+                for k in range(self.inner_folds)
+            ),
+            prefix=f"{AVG}_",
+        )
 
         with open(config_filename, "w") as fp:
-            json.dump(k_fold_dict, fp, sort_keys=False, indent=4)
+            json.dump(
+                {CONFIG: config, FOLDS: folds, **statistics},
+                fp,
+                sort_keys=False,
+                indent=4,
+            )
 
     @staticmethod
     def _values_equal(v1: float, v2: float, atol: float = 1e-12) -> bool:
@@ -2224,71 +2155,36 @@ class RiskAssesser:
         with open(config_fname, "r") as f:
             best_config = json.load(f)
 
-            training_losses, validation_losses, test_losses = [], [], []
-            training_scores, validation_scores, test_scores = [], [], []
-            for i in range(self.risk_assessment_training_runs):
-                final_run_exp_path = osp.join(
-                    outer_folder, f"final_run{i + 1}"
+        runs = []
+        for i in range(self.risk_assessment_training_runs):
+            training_res, validation_res, test_res, _ = dill_load(
+                osp.join(
+                    outer_folder,
+                    f"final_run{i + 1}",
+                    f"run_{i + 1}_results.dill",
                 )
-                final_run_torch_path = osp.join(
-                    final_run_exp_path, f"run_{i + 1}_results.dill"
-                )
-                res = dill_load(final_run_torch_path)
+            )
+            runs.append((training_res, validation_res, test_res))
 
-                tr_res, vl_res, te_res = {}, {}, {}
-
-                training_res, validation_res, test_res, _ = res
-                training_loss, validation_loss, test_loss = (
-                    training_res[LOSS],
-                    validation_res[LOSS],
-                    test_res[LOSS],
-                )
-                training_score, validation_score, test_score = (
-                    training_res[SCORE],
-                    validation_res[SCORE],
-                    test_res[SCORE],
-                )
-
-                training_losses.append(training_loss)
-                validation_losses.append(validation_loss)
-                test_losses.append(test_loss)
-                training_scores.append(training_score)
-                validation_scores.append(validation_score)
-                test_scores.append(test_score)
-
-                # this block may be unindented, *_score used only to retrieve
-                # keys
-                scores = [
-                    (training_score, tr_res, training_scores),
-                    (validation_score, vl_res, validation_scores),
-                    (test_score, te_res, test_scores),
-                ]
-                losses = [
-                    (training_loss, tr_res, training_losses),
-                    (validation_loss, vl_res, validation_losses),
-                    (test_loss, te_res, test_losses),
-                ]
-
-                # this block may be unindented, set_score used only to retrieve
-                # keys
-                for res_type, res in [(LOSS, losses), (SCORE, scores)]:
-                    for set_res_type, set_dict, set_results in res:
-                        for key in set_res_type.keys():
-                            suffix = (
-                                f"_{res_type}"
-                                if (key != MAIN_LOSS and key != MAIN_SCORE)
-                                else ""
+            # Averaging after each run also rejects a metric that is missing
+            # from an earlier one.
+            tr_res, vl_res, te_res = {}, {}, {}
+            for kind in (LOSS, SCORE):
+                for split, averages in enumerate((tr_res, vl_res, te_res)):
+                    for key in runs[-1][split][kind]:
+                        mean, std, ci = _mean_std_ci(
+                            np.array(
+                                [float(run[split][kind][key]) for run in runs]
                             )
-                            values = np.array(
-                                [
-                                    float(set_run[key])
-                                    for set_run in set_results
-                                ]
-                            )
-                            mean, std, ci = _mean_std_ci(values)
-                            set_dict[key + suffix] = mean
-                            set_dict[key + f"{suffix}_{STD}"] = std
-                            set_dict[key + f"{suffix}_{CI}"] = ci
+                        )
+                        name = (
+                            key
+                            if key in (MAIN_LOSS, MAIN_SCORE)
+                            else f"{key}_{kind}"
+                        )
+                        averages[name] = mean
+                        averages[f"{name}_{STD}"] = std
+                        averages[f"{name}_{CI}"] = ci
 
         with open(
             osp.join(outer_folder, self._OUTER_RESULTS_FILENAME), "w"
@@ -2314,8 +2210,8 @@ class RiskAssesser:
             telegram_msg = (
                 f"Exp *{exp_name}* \n"
                 f"Final runs ended for outer fold *{outer_k + 1}* \n"
-                f"Main test score: avg *{scores[2][1][MAIN_SCORE]:.4f}* "
-                f"/ std *{scores[2][1][f'{MAIN_SCORE}_{STD}']:.4f}*"
+                f"Main test score: avg *{te_res[MAIN_SCORE]:.4f}* "
+                f"/ std *{te_res[f'{MAIN_SCORE}_{STD}']:.4f}*"
             )
             self._notify(telegram_msg)
 
@@ -2323,9 +2219,7 @@ class RiskAssesser:
         r"""
         Aggregates Outer Folds results and compute Training and Test mean/std
         """
-        outer_tr_results = []
-        outer_vl_results = []
-        outer_ts_results = []
+        outer_results = {TRAINING: [], VALIDATION: [], TEST: []}
         assessment_results = {}
 
         for i in range(1, self.outer_folds + 1):
@@ -2334,43 +2228,26 @@ class RiskAssesser:
                 self._OUTER_FOLD_BASE + str(i),
                 self._OUTER_RESULTS_FILENAME,
             )
-
             with open(config_filename, "r") as fp:
-                outer_fold_results = json.load(fp)
-                outer_tr_results.append(outer_fold_results[OUTER_TRAIN])
-                outer_vl_results.append(outer_fold_results[OUTER_VALIDATION])
-                outer_ts_results.append(outer_fold_results[OUTER_TEST])
+                fold_results = json.load(fp)
+            outer_results[TRAINING].append(fold_results[OUTER_TRAIN])
+            outer_results[VALIDATION].append(fold_results[OUTER_VALIDATION])
+            outer_results[TEST].append(fold_results[OUTER_TEST])
 
-                for k in outer_fold_results[
-                    OUTER_TRAIN
-                ].keys():  # train keys are the same as valid and test keys
-                    # Do not want to average std of different final runs in
-                    # different outer folds
-                    if k.endswith(STD) or k.endswith(CI):
-                        continue
-
-                    # there may be different optimal losses for each outer
-                    # fold, so we cannot always compute the average over
-                    # K outer folds of the same loss this is not so
-                    # problematic as one can always recover the average and
-                    # standard loss values across outer folds when we
-                    # have the same loss for all outer folds using
-                    # a jupyter notebook
-                    if "_loss" in k:
-                        continue
-
-                    outer_results = [
-                        (outer_tr_results, TRAINING),
-                        (outer_vl_results, VALIDATION),
-                        (outer_ts_results, TEST),
-                    ]
-
-                    for results, set in outer_results:
-                        set_results = np.array([res[k] for res in results])
-                        mean, std, ci = _mean_std_ci(set_results)
-                        assessment_results[f"{AVG}_{set}_{k}"] = mean
-                        assessment_results[f"{STD}_{set}_{k}"] = std
-                        assessment_results[f"{CI}_{set}_{k}"] = ci
+            # train keys are the same as valid and test keys
+            for k in fold_results[OUTER_TRAIN]:
+                # Do not average the std of the final runs of each fold, nor
+                # the losses: each fold may have selected a different one. They
+                # can still be averaged from the results of each fold.
+                if k.endswith((STD, CI)) or "_loss" in k:
+                    continue
+                for split, results in outer_results.items():
+                    _store_statistics(
+                        assessment_results,
+                        f"{split}_{k}",
+                        [res[k] for res in results],
+                        prefix=f"{AVG}_",
+                    )
 
         with open(
             osp.join(self._ASSESSMENT_FOLDER, self._ASSESSMENT_FILENAME), "w"
