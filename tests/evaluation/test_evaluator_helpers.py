@@ -25,7 +25,7 @@ from mlwiz.static import (
     MLWIZ_RAY_NUM_GPUS_PER_TASK,
     SCORE,
 )
-from mlwiz.util import dill_load
+from mlwiz.util import atomic_dill_save, dill_load
 
 
 def _unwrap_ray_remote(remote_obj):
@@ -53,7 +53,7 @@ def test_send_telegram_update_builds_url_and_returns_json(monkeypatch):
             """Return a deterministic JSON-like dict."""
             return {"ok": True}
 
-    def _fake_get(url):
+    def _fake_get(url, timeout):
         """Capture the URL and return a stub response."""
         captured["url"] = url
         return _Resp()
@@ -516,3 +516,86 @@ def test_compute_best_hyperparameters_requires_source_for_non_main_metric(
     )
     with pytest.raises(ValueError, match="must define 'source'"):
         evaluator.Grid(configs_dict)
+
+
+def _grid_assesser(tmp_path, telegram_config=None):
+    """Return an evaluator over two configurations, without training anything."""
+    configs = _structured_grid_config(
+        tmp_path, "fixes", [{"metric": "main_score", "direction": "max"}]
+    )
+    search = evaluator.Grid(configs)
+    search.telegram_config = telegram_config
+    return evaluator.RiskAssesser(
+        1, 1, object, str(tmp_path), "dummy.splits", search, 1, 1, None, 0
+    )
+
+
+def test_telegram_outage_does_not_lose_results(tmp_path, monkeypatch):
+    """Results are stored even when the notification cannot be sent."""
+    attempts = []
+
+    def _offline(url, timeout):
+        attempts.append(timeout)
+        raise evaluator.requests.ConnectionError("offline")
+
+    monkeypatch.setattr(evaluator.requests, "get", _offline)
+    assesser = _grid_assesser(
+        tmp_path,
+        {
+            "bot_token": "TOKEN",
+            "bot_chat_ID": "CHAT",
+            "log_model_selection": True,
+            "log_final_runs": True,
+        },
+    )
+    outer = tmp_path / "MODEL_ASSESSMENT" / "OUTER_FOLD_1"
+    selection = outer / "MODEL_SELECTION"
+    for config_id in (1, 2):
+        folder = selection / f"config_{config_id}"
+        folder.mkdir(parents=True)
+        (folder / "config_results.json").write_text(
+            json.dumps({"config": {}, "avg_validation_score": config_id})
+        )
+    (outer / "final_run1").mkdir()
+    results = {LOSS: {MAIN_LOSS: 1.0}, SCORE: {MAIN_SCORE: 2.0}}
+    atomic_dill_save(
+        (results, results, results, 0.0),
+        outer / "final_run1" / "run_1_results.dill",
+    )
+
+    assesser.compute_best_hyperparameters(str(selection), 0, 2, [])
+    assesser.compute_final_runs_score_per_fold(0)
+    assesser.compute_risk_assessment_result()
+
+    assert len(attempts) == 3 and None not in attempts
+    assert (selection / "winner_config.json").exists()
+    assert (outer / "outer_results.json").exists()
+    assert (tmp_path / "MODEL_ASSESSMENT/assessment_results.json").exists()
+
+
+def test_final_run_without_main_loss_can_be_recovered(tmp_path, monkeypatch):
+    """The progress message must not fail on results without a main loss."""
+    assesser = _grid_assesser(tmp_path)
+    assesser.final_runs_seeds = [[0]]
+    monkeypatch.setattr(
+        assesser,
+        "_create_dataset_getter",
+        lambda outer_k, inner_k: types.SimpleNamespace(
+            outer_k=outer_k, inner_k=inner_k, set_exp_seed=lambda seed: None
+        ),
+    )
+    outer = tmp_path / "MODEL_ASSESSMENT" / "OUTER_FOLD_1"
+    (outer / "MODEL_SELECTION").mkdir(parents=True)
+    (outer / "MODEL_SELECTION" / "winner_config.json").write_text(
+        json.dumps({"best_config_id": 1, "config": {}})
+    )
+    (outer / "final_run1").mkdir()
+    results = {LOSS: {}, SCORE: {"custom": 1.0}}
+    atomic_dill_save(
+        (results, results, results, 0.0),
+        outer / "final_run1" / "run_1_results.dill",
+    )
+
+    assesser.run_final_model(0, debug=False)
+
+    assert [run[:2] for run in assesser.completed_final_runs] == [(0, 0)]

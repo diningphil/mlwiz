@@ -102,7 +102,7 @@ def send_telegram_update(bot_token: str, bot_chat_ID: str, bot_message: str):
         + "&parse_mode=Markdown&text="
         + str(bot_message)
     )
-    response = requests.get(send_text)
+    response = requests.get(send_text, timeout=10)
     return response.json()
 
 
@@ -699,14 +699,15 @@ class RiskAssesser:
             telegram_lines.append(f"Run: *{run_id + 1}*")
         telegram_lines.append("Check the run logs for details.")
 
+        self._notify("\n".join(telegram_lines))
+
+    def _notify(self, message: str):
+        """Send a Telegram message. A failure must never stop the evaluation."""
         try:
             send_telegram_update(
-                self.telegram_bot_token,
-                self.telegram_bot_chat_ID,
-                "\n".join(telegram_lines),
+                self.telegram_bot_token, self.telegram_bot_chat_ID, message
             )
         except Exception:
-            # A notification outage must not hide the original run failure.
             pass
 
     def _track_job(self, future, **context):
@@ -1344,9 +1345,7 @@ class RiskAssesser:
                                     if summary_parts:
                                         cached_msg = " | ".join(summary_parts)
                                 except Exception as e:
-                                    cached_msg += (
-                                        f" {e}\n{traceback.format_exc()}",
-                                    )
+                                    cached_msg += f" {e}\n{traceback.format_exc()}"
 
                                 _push_progress_update(
                                     self.progress_actor,
@@ -1602,7 +1601,7 @@ class RiskAssesser:
                         )
                         cached_msg = " | ".join(summary_parts)
                     except Exception as e:
-                        cached_msg += (f" {e}\n{traceback.format_exc()}",)
+                        cached_msg += f" {e}\n{traceback.format_exc()}"
 
                     _push_progress_update(
                         self.progress_actor,
@@ -2180,6 +2179,14 @@ class RiskAssesser:
         primary_key = criteria[0][0]
         primary_value = float(best_config[primary_key])
 
+        with open(osp.join(folder, self._WINNER_CONFIG), "w") as fp:
+            json.dump(
+                dict(best_config_id=best_i, **best_config),
+                fp,
+                sort_keys=False,
+                indent=4,
+            )
+
         # Send telegram update
         if (
             self.model_configs.telegram_config is not None
@@ -2198,19 +2205,7 @@ class RiskAssesser:
                     f"\nMain score: avg *{float(best_avg_vl):.4f}* "
                     f"/ std *{float(best_std_vl):.4f}*"
                 )
-            send_telegram_update(
-                self.telegram_bot_token,
-                self.telegram_bot_chat_ID,
-                telegram_msg,
-            )
-
-        with open(osp.join(folder, self._WINNER_CONFIG), "w") as fp:
-            json.dump(
-                dict(best_config_id=best_i, **best_config),
-                fp,
-                sort_keys=False,
-                indent=4,
-            )
+            self._notify(telegram_msg)
 
     def compute_final_runs_score_per_fold(self, outer_k: int):
         r"""
@@ -2295,24 +2290,6 @@ class RiskAssesser:
                             set_dict[key + f"{suffix}_{STD}"] = std
                             set_dict[key + f"{suffix}_{CI}"] = ci
 
-        # Send telegram update
-        if (
-            self.model_configs.telegram_config is not None
-            and self.log_final_runs
-        ):
-            exp_name = os.path.basename(self.exp_path)
-            telegram_msg = (
-                f"Exp *{exp_name}* \n"
-                f"Final runs ended for outer fold *{outer_k + 1}* \n"
-                f"Main test score: avg *{scores[2][1][MAIN_SCORE]:.4f}* "
-                f"/ std *{scores[2][1][f'{MAIN_SCORE}_{STD}']:.4f}*"
-            )
-            send_telegram_update(
-                self.telegram_bot_token,
-                self.telegram_bot_chat_ID,
-                telegram_msg,
-            )
-
         with open(
             osp.join(outer_folder, self._OUTER_RESULTS_FILENAME), "w"
         ) as fp:
@@ -2327,6 +2304,20 @@ class RiskAssesser:
                 sort_keys=False,
                 indent=4,
             )
+
+        # Send telegram update
+        if (
+            self.model_configs.telegram_config is not None
+            and self.log_final_runs
+        ):
+            exp_name = os.path.basename(self.exp_path)
+            telegram_msg = (
+                f"Exp *{exp_name}* \n"
+                f"Final runs ended for outer fold *{outer_k + 1}* \n"
+                f"Main test score: avg *{scores[2][1][MAIN_SCORE]:.4f}* "
+                f"/ std *{scores[2][1][f'{MAIN_SCORE}_{STD}']:.4f}*"
+            )
+            self._notify(telegram_msg)
 
     def compute_risk_assessment_result(self):
         r"""
@@ -2381,6 +2372,11 @@ class RiskAssesser:
                         assessment_results[f"{STD}_{set}_{k}"] = std
                         assessment_results[f"{CI}_{set}_{k}"] = ci
 
+        with open(
+            osp.join(self._ASSESSMENT_FOLDER, self._ASSESSMENT_FILENAME), "w"
+        ) as fp:
+            json.dump(assessment_results, fp, sort_keys=False, indent=4)
+
         # Send telegram update
         if self.model_configs.telegram_config is not None:
             exp_name = os.path.basename(self.exp_path)
@@ -2392,16 +2388,7 @@ class RiskAssesser:
                 f"/ std"
                 f" *{assessment_results[f'{STD}_{TEST}_{MAIN_SCORE}']:.4f}*"
             )
-            send_telegram_update(
-                self.telegram_bot_token,
-                self.telegram_bot_chat_ID,
-                telegram_msg,
-            )
-
-        with open(
-            osp.join(self._ASSESSMENT_FOLDER, self._ASSESSMENT_FILENAME), "w"
-        ) as fp:
-            json.dump(assessment_results, fp, sort_keys=False, indent=4)
+            self._notify(telegram_msg)
 
 
 class BayesOptRiskAssesser(RiskAssesser):
