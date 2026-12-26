@@ -5,7 +5,7 @@ Defines :class:`~mlwiz.training.engine.TrainingEngine` and helpers for checkpoin
 
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Callable, Tuple, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import time
 import torch
@@ -69,7 +69,6 @@ from mlwiz.training.distributed import (
     unwrap_model as _unwrap_model,
 )
 from mlwiz.util import s2c
-from copy import deepcopy
 
 
 def fmt(x, decimals=2, sci_decimals=2):
@@ -154,6 +153,8 @@ class TrainingEngine(EventDispatcher):
 
     cumulative_batch_unsent_time: float = 0.0
     cumulative_epoch_unsent_time: float = 0.0
+    _last_batch_time: float = 0.0
+    _last_epoch_time: float = 0.0
 
     def __init__(
         self,
@@ -508,7 +509,7 @@ class TrainingEngine(EventDispatcher):
         # Loop over data
         total_batches = len(loader)
         self._total_batches = total_batches
-        batch_progress_time = time.time()
+        self._last_batch_time = time.time()
         for id_batch in range(total_batches):
             self._check_termination()
             self.state.update(id_batch=id_batch)
@@ -517,29 +518,37 @@ class TrainingEngine(EventDispatcher):
 
             self._loop_helper()
 
-            batch_progress_time_delta = time.time() - batch_progress_time
+            self._report_batch(id_batch + 1, total_batches, _notify_progress)
 
-            if (
-                batch_progress_time_delta >= TIME_DELTA
-                or self.cumulative_batch_unsent_time > CUMULATIVE_UNSENT_DELTA
-            ):
-                # Batch has completed
-                _notify_progress(
-                    BATCH_PROGRESS,
-                    {
-                        EPOCH: self.state.epoch + 1,
-                        TOTAL_EPOCHS: self.state.total_epochs,
-                        BATCH: id_batch + 1,
-                        TOTAL_BATCHES: total_batches,
-                        "message": f"{deepcopy(self.state.set.capitalize())} Progress",
-                    },
-                )
-                # reset
-                self.cumulative_batch_unsent_time = 0.0
-            else:
-                self.cumulative_batch_unsent_time += batch_progress_time_delta
+    def _report_batch(
+        self,
+        batch: int,
+        total_batches: int,
+        _notify_progress: Callable[[str, dict], None],
+    ):
+        """
+        Send the progress of an epoch, but not after every short batch.
+        """
+        elapsed = time.time() - self._last_batch_time
+        if (
+            elapsed >= TIME_DELTA
+            or self.cumulative_batch_unsent_time > CUMULATIVE_UNSENT_DELTA
+        ):
+            _notify_progress(
+                BATCH_PROGRESS,
+                {
+                    EPOCH: self.state.epoch + 1,
+                    TOTAL_EPOCHS: self.state.total_epochs,
+                    BATCH: batch,
+                    TOTAL_BATCHES: total_batches,
+                    "message": f"{self.state.set.capitalize()} Progress",
+                },
+            )
+            self.cumulative_batch_unsent_time = 0.0
+        else:
+            self.cumulative_batch_unsent_time += elapsed
 
-            batch_progress_time = time.time()
+        self._last_batch_time = time.time()
 
     def _train(self, loader, _notify_progress: Callable[[str, dict], None]):
         """
@@ -668,6 +677,162 @@ class TrainingEngine(EventDispatcher):
             for result_type in (LOSSES, SCORES)
         )
 
+    @staticmethod
+    def _add_prefix(split: str, metrics: dict) -> dict:
+        """Add the name of a split to the names of its metrics."""
+        return {f"{split}_{name}": value for name, value in metrics.items()}
+
+    def _on_any_rank(self, *flags: bool) -> List[bool]:
+        """
+        Return whether each flag is set on any DDP rank, so that all ranks
+        take the same decision.
+        """
+        if _dist_is_initialized():
+            flags = torch.tensor(flags, dtype=torch.int, device=self.device)
+            torch.distributed.all_reduce(
+                flags, op=torch.distributed.ReduceOp.MAX
+            )
+            flags = flags.tolist()
+        return [bool(flag) for flag in flags]
+
+    def _evaluate_epoch(
+        self,
+        loaders: Dict[str, Optional[DataLoader]],
+        train_loss: dict,
+        train_score: dict,
+        _notify_progress: Callable[[str, dict], None],
+    ) -> Dict[str, Tuple[dict, dict]]:
+        """
+        Evaluate the model after a training epoch.
+
+        Args:
+            loaders (dict): the data loader of each split, if any
+            train_loss (dict): losses computed while training
+            train_score (dict): scores computed while training
+
+        Returns:
+            the losses and scores of each evaluated split
+        """
+        if self.eval_training:
+            # Compute training output (necessary because on_backward
+            # has been called)
+            train_loss, train_score = self.infer(
+                loaders[TRAINING], TRAINING, _notify_progress
+            )
+        else:
+            # Add the main loss and score we want to return as special keys
+            # Needed by the experimental evaluation framework
+            main_loss_name = self.loss_fun.get_main_metric_name()
+            train_loss[MAIN_LOSS] = train_loss[main_loss_name]
+            main_score_name = self.score_fun.get_main_metric_name()
+            train_score[MAIN_SCORE] = train_score[main_score_name]
+        results = {TRAINING: (train_loss, train_score)}
+
+        if loaders[VALIDATION] is not None:
+            results[VALIDATION] = self.infer(
+                loaders[VALIDATION], VALIDATION, _notify_progress
+            )
+
+        # Compute test output for visualization purposes only (e.g.
+        # to debug an incorrect data split for link prediction)
+        if loaders[TEST] is not None and self.eval_test_every_epoch:
+            results[TEST] = self.infer(loaders[TEST], TEST, _notify_progress)
+        return results
+
+    def _report_epoch(
+        self,
+        results: Dict[str, Tuple[dict, dict]],
+        _notify_progress: Callable[[str, dict], None],
+    ):
+        """
+        Send the results of an epoch, but not after every short epoch.
+        """
+
+        def _format(position: int, name: str) -> str:
+            """Join the values of a metric on all splits."""
+            return "/".join(
+                fmt(results[split][position][name].item())
+                if split in results
+                else "N/A"
+                for split in (TRAINING, VALIDATION, TEST)
+            )
+
+        epoch = self.state.epoch
+        message = (
+            f"Epoch: {epoch + 1} "
+            f"TR/VL/TE loss: {_format(0, MAIN_LOSS)} "
+            f"TR/VL/TE score: {_format(1, MAIN_SCORE)}"
+        )
+        elapsed = time.time() - self._last_epoch_time
+        if (
+            epoch == 0
+            and elapsed >= TIME_DELTA
+            or self.cumulative_epoch_unsent_time > CUMULATIVE_UNSENT_DELTA
+        ):
+            _notify_progress(
+                RUN_PROGRESS,
+                {
+                    EPOCH: epoch + 1,
+                    TOTAL_EPOCHS: self.state.total_epochs,
+                    BATCH: self._total_batches + 1,
+                    TOTAL_BATCHES: self._total_batches + 1,
+                    MODE: f"{self.state.set.capitalize()} Progress",
+                    "message": message,
+                },
+            )
+            self.cumulative_epoch_unsent_time = 0.0
+        else:
+            self.cumulative_epoch_unsent_time += elapsed
+
+        self._last_epoch_time = time.time()
+
+    def _evaluate_final_model(
+        self,
+        loaders: Dict[str, Optional[DataLoader]],
+        _notify_progress: Callable[[str, dict], None],
+    ) -> Dict[str, Tuple[dict, dict]]:
+        """
+        Evaluate the best model according to the early stopper, or the last one
+        without early stopper, and add the results to `best_epoch_results`.
+
+        Args:
+            loaders (dict): the data loader of each split, if any
+
+        Returns:
+            the losses and scores of each available split
+        """
+        if self.early_stopper is not None:
+            # Restore the model according to the best validation score!
+            _unwrap_model(self.model).load_state_dict(
+                self.state.best_epoch_results[MODEL_STATE]
+            )
+        else:
+            self.state.update(
+                best_epoch_results={BEST_EPOCH: self.state.epoch}
+            )
+        best = self.state.best_epoch_results
+
+        results = {}
+        for split, loader in loaders.items():
+            if loader is None:
+                continue
+            if (
+                self.skip_final_training_validation_inference
+                and self.early_stopper is not None
+                and split != TEST
+            ):
+                self._log(
+                    f"Skipping final inference on the {split} set; reusing "
+                    "best-epoch metrics captured by the early stopper.",
+                )
+                results[split] = self._split_metrics(best, split)
+            else:
+                self._log(f"Performing final inference on the {split} set.")
+                results[split] = self.infer(loader, split, _notify_progress)
+            for metrics in results[split]:
+                best.update(self._add_prefix(split, metrics))
+        return results
+
     def train(
         self,
         train_loader: DataLoader,
@@ -730,7 +895,11 @@ class TrainingEngine(EventDispatcher):
                 # Do not break training if the progress callback fails
                 pass
 
-        final_epoch = None
+        loaders = {
+            TRAINING: train_loader,
+            VALIDATION: validation_loader,
+            TEST: test_loader,
+        }
 
         self.set_device()
         # Final-evaluation callbacks also need this when no epoch runs.
@@ -739,10 +908,6 @@ class TrainingEngine(EventDispatcher):
 
         try:
             self._check_termination()
-            # Initialize variables
-            val_loss, val_score = None, None
-            test_loss, test_score = None, None
-
             self._dispatch(EventHandler.ON_FIT_START, self.state)
 
             self.state.update(total_epochs=max_epochs)
@@ -750,7 +915,7 @@ class TrainingEngine(EventDispatcher):
 
             last_run_elapsed_time = self.state.current_elapsed_time
 
-            epoch_progress_time = time.time()
+            self._last_epoch_time = time.time()
             next_save_time = time.monotonic()
             unsaved = False
             # Loop over the entire dataset dataset
@@ -766,22 +931,11 @@ class TrainingEngine(EventDispatcher):
                 )
 
                 if training_timeout_seconds > 0:
-                    stop_due_to_timeout = (
+                    (timed_out,) = self._on_any_rank(
                         self.state.current_elapsed_time
                         >= training_timeout_seconds
                     )
-                    if _dist_is_initialized():
-                        timeout_flag = torch.tensor(
-                            int(stop_due_to_timeout),
-                            device=self.device,
-                        )
-                        torch.distributed.all_reduce(
-                            timeout_flag,
-                            op=torch.distributed.ReduceOp.MAX,
-                        )
-                        stop_due_to_timeout = bool(timeout_flag.item())
-
-                    if stop_due_to_timeout:
+                    if timed_out:
                         msg = f"Skipping training of new epoch {epoch + 1} because time limit of {training_timeout_seconds} has been reached. Current time elapsed: {self.state.current_elapsed_time}"
                         self._log(msg)
                         break
@@ -797,136 +951,30 @@ class TrainingEngine(EventDispatcher):
                 # Update state with epoch results
                 epoch_results = {LOSSES: {}, SCORES: {}}
 
-                if (
-                    (epoch + 1) >= self.evaluate_every
-                    and (epoch + 1) % self.evaluate_every == 0
-                ) or epoch == 0:
-                    if self.eval_training:
-                        # Compute training output (necessary because on_backward
-                        # has been called)
-                        train_loss, train_score = self.infer(
-                            train_loader, TRAINING, _notify_progress
-                        )
-                    else:
-                        # Add the main loss we want to return as a special key
-                        main_loss_name = self.loss_fun.get_main_metric_name()
-                        train_loss[MAIN_LOSS] = train_loss[main_loss_name]
-
-                        # Add the main score we want to return as a special key
-                        # Needed by the experimental evaluation framework
-                        main_score_name = self.score_fun.get_main_metric_name()
-                        train_score[MAIN_SCORE] = train_score[main_score_name]
-
-                    # Compute validation output
-                    if validation_loader is not None:
-                        val_loss, val_score = self.infer(
-                            validation_loader, VALIDATION, _notify_progress
-                        )
-
-                    # Compute test output for visualization purposes only (e.g.
-                    # to debug an incorrect data split for link prediction)
-                    if test_loader is not None and self.eval_test_every_epoch:
-                        test_loss, test_score = self.infer(
-                            test_loader, TEST, _notify_progress
-                        )
-
-                    epoch_results[LOSSES].update(
-                        {f"{TRAINING}_{k}": v for k, v in train_loss.items()}
+                if (epoch + 1) % self.evaluate_every == 0 or epoch == 0:
+                    results = self._evaluate_epoch(
+                        loaders, train_loss, train_score, _notify_progress
                     )
-                    epoch_results[SCORES].update(
-                        {f"{TRAINING}_{k}": v for k, v in train_score.items()}
-                    )
-
-                    if validation_loader is not None:
+                    for split, (loss, score) in results.items():
                         epoch_results[LOSSES].update(
-                            {
-                                f"{VALIDATION}_{k}": v
-                                for k, v in val_loss.items()
-                            }
+                            self._add_prefix(split, loss)
                         )
                         epoch_results[SCORES].update(
-                            {
-                                f"{VALIDATION}_{k}": v
-                                for k, v in val_score.items()
-                            }
+                            self._add_prefix(split, score)
                         )
-
-                    if test_loader is not None and self.eval_test_every_epoch:
-                        epoch_results[LOSSES].update(
-                            {f"{TEST}_{k}": v for k, v in test_loss.items()}
-                        )
-                        epoch_results[SCORES].update(
-                            {f"{TEST}_{k}": v for k, v in test_score.items()}
-                        )
-
-                    # Message for Progress Manager
-                    tr_loss = fmt(train_loss[MAIN_LOSS].item())
-                    tr_score = fmt(train_score[MAIN_SCORE].item())
-                    if validation_loader is not None:
-                        val_loss = fmt(val_loss[MAIN_LOSS].item())
-                        val_score = fmt(val_score[MAIN_SCORE].item())
-                    else:
-                        val_loss = "N/A"
-                        val_score = "N/A"
-                    if test_loader is not None and self.eval_test_every_epoch:
-                        test_loss = fmt(test_loss[MAIN_LOSS].item())
-                        test_score = fmt(test_score[MAIN_SCORE].item())
-                    else:
-                        test_loss = "N/A"
-                        test_score = "N/A"
-                    progress_manager_msg = (
-                        f"Epoch: {epoch + 1} "
-                        + f"TR/VL/TE loss: {tr_loss}/{val_loss}/{test_loss} "
-                        + f"TR/VL/TE score: {tr_score}/{val_score}/{test_score}"
-                    )
-
-                    epoch_progress_time_delta = (
-                        time.time() - epoch_progress_time
-                    )
-                    if (
-                        epoch == 0
-                        and epoch_progress_time_delta >= TIME_DELTA
-                        or self.cumulative_epoch_unsent_time
-                        > CUMULATIVE_UNSENT_DELTA
-                    ):
-                        _notify_progress(
-                            RUN_PROGRESS,
-                            {
-                                EPOCH: epoch + 1,
-                                TOTAL_EPOCHS: max_epochs,
-                                BATCH: self._total_batches + 1,
-                                TOTAL_BATCHES: self._total_batches + 1,
-                                MODE: f"{deepcopy(self.state.set.capitalize())} Progress",
-                                "message": deepcopy(progress_manager_msg),
-                            },
-                        )
-                        # reset
-                        self.cumulative_epoch_unsent_time = 0.0
-                    else:
-                        self.cumulative_epoch_unsent_time += (
-                            epoch_progress_time_delta
-                        )
-
-                    epoch_progress_time = time.time()
+                    self._report_epoch(results, _notify_progress)
 
                 # Update state with the result of this epoch
                 self.state.update(epoch_results=epoch_results)
 
                 # We can apply early stopping here
                 self._dispatch(EventHandler.ON_EPOCH_END, self.state)
-                save_due = time.monotonic() >= next_save_time
-                if _dist_is_initialized():
-                    # MAX means: if any rank asks to stop or save, all ranks do.
-                    flags = torch.tensor(
-                        [bool(self.state.stop_training), save_due],
-                        dtype=torch.int,
-                        device=self.device,
-                    )
-                    torch.distributed.all_reduce(
-                        flags, op=torch.distributed.ReduceOp.MAX
-                    )
-                    stop_training, save_due = flags.bool().tolist()
-                    self.state.update(stop_training=stop_training)
+                # If any rank asks to stop or save, all ranks do.
+                stop_training, save_due = self._on_any_rank(
+                    self.state.stop_training,
+                    time.monotonic() >= next_save_time,
+                )
+                self.state.update(stop_training=stop_training)
 
                 unsaved = not save_due
                 if save_due:
@@ -945,75 +993,17 @@ class TrainingEngine(EventDispatcher):
             # Needed to indicate that training has ended
             self.state.update(stop_training=True)
 
-            # We reached the max # of epochs, get best scores from the early
-            # stopper (if any) and restore best model
-            if self.early_stopper is not None:
-                ber = self.state.best_epoch_results
-                # Restore the model according to the best validation score!
-                _unwrap_model(self.model).load_state_dict(ber[MODEL_STATE])
-            else:
-                self.state.update(
-                    best_epoch_results={BEST_EPOCH: self.state.epoch}
-                )
-                ber = self.state.best_epoch_results
-
-            final_epoch = self.state.epoch
-
-            # Compute training output
-            reuse_best_metrics = (
-                self.skip_final_training_validation_inference
-                and self.early_stopper is not None
-            )
-            if reuse_best_metrics:
-                self._log(
-                    "Skipping final inference on the training set; reusing "
-                    "best-epoch metrics captured by the early stopper.",
-                )
-                train_loss, train_score = self._split_metrics(ber, TRAINING)
-            else:
-                self._log("Performing final inference on the training set.")
-                train_loss, train_score = self.infer(
-                    train_loader, TRAINING, _notify_progress
-                )
-            ber.update({f"{TRAINING}_{k}": v for k, v in train_loss.items()})
-            ber.update({f"{TRAINING}_{k}": v for k, v in train_score.items()})
-
-            # Compute validation output
-            if validation_loader is not None:
-                if reuse_best_metrics:
-                    self._log(
-                        "Skipping final inference on the validation set; "
-                        "reusing best-epoch metrics captured by the early "
-                        "stopper.",
-                    )
-                    val_loss, val_score = self._split_metrics(ber, VALIDATION)
-                else:
-                    self._log(
-                        "Performing final inference on the validation set.",
-                    )
-                    val_loss, val_score = self.infer(
-                        validation_loader, VALIDATION, _notify_progress
-                    )
-                ber.update(
-                    {f"{VALIDATION}_{k}": v for k, v in val_loss.items()}
-                )
-                ber.update(
-                    {f"{VALIDATION}_{k}": v for k, v in val_score.items()}
-                )
-
-            # Compute test output
-            if test_loader is not None:
-                self._log("Performing final inference on the test set.")
-                test_loss, test_score = self.infer(
-                    test_loader, TEST, _notify_progress
-                )
-                ber.update({f"{TEST}_{k}": v for k, v in test_loss.items()})
-                ber.update({f"{TEST}_{k}": v for k, v in test_score.items()})
+            results = self._evaluate_final_model(loaders, _notify_progress)
+            (
+                (train_loss, train_score),
+                (val_loss, val_score),
+                (test_loss, test_score),
+            ) = [results.get(split, ("N/A", "N/A")) for split in loaders]
 
             self._dispatch(EventHandler.ON_FIT_END, self.state)
 
             self._log(
-                f"Chosen is Epoch {ber[BEST_EPOCH] + 1} "
+                f"Chosen is Epoch {self.state.best_epoch_results[BEST_EPOCH] + 1} "
                 f"TR loss: {train_loss} TR score: {train_score}, "
                 f"VL loss: {val_loss} VL score: {val_score} "
                 f"TE loss: {test_loss} TE score: {test_score}",
@@ -1039,11 +1029,7 @@ class TrainingEngine(EventDispatcher):
         _notify_progress(
             RUN_COMPLETED,
             {
-                EPOCH: (
-                    (final_epoch + 1)
-                    if final_epoch is not None
-                    else max_epochs
-                ),
+                EPOCH: self.state.epoch + 1,
                 TOTAL_EPOCHS: max_epochs,
             },
         )
@@ -1080,7 +1066,7 @@ class DataStreamTrainingEngine(TrainingEngine):
         # Loop over data
         id_batch = 0
         self.state.update(stop_fetching=False)
-        batch_progress_time = time.time()
+        self._last_batch_time = time.time()
 
         while not self.state.stop_fetching:
             self.state.update(id_batch=id_batch)
@@ -1091,29 +1077,8 @@ class DataStreamTrainingEngine(TrainingEngine):
 
             if self.state.stop_fetching:
                 return
+            self._total_batches = id_batch
 
             self._loop_helper()
 
-            batch_progress_time_delta = time.time() - batch_progress_time
-
-            if (
-                batch_progress_time_delta >= TIME_DELTA
-                or self.cumulative_batch_unsent_time > CUMULATIVE_UNSENT_DELTA
-            ):
-                # Batch has completed
-                _notify_progress(
-                    BATCH_PROGRESS,
-                    {
-                        EPOCH: self.state.epoch + 1,
-                        TOTAL_EPOCHS: self.state.total_epochs,
-                        BATCH: id_batch + 1,
-                        TOTAL_BATCHES: id_batch + 1,  # patch
-                        "message": f"{deepcopy(self.state.set.capitalize())} Progress",
-                    },
-                )
-                # reset
-                self.cumulative_batch_unsent_time = 0.0
-            else:
-                self.cumulative_batch_unsent_time += batch_progress_time_delta
-
-            batch_progress_time = time.time()
+            self._report_batch(id_batch + 1, id_batch + 1, _notify_progress)

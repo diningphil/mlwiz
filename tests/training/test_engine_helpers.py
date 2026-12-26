@@ -22,17 +22,26 @@ from mlwiz.static import (
     MAIN_LOSS,
     MAIN_SCORE,
     MODEL_STATE,
+    RUN_PROGRESS,
     SCORES,
     TEST,
+    TOTAL_BATCHES,
     TRAINING,
     VALIDATION,
 )
 from mlwiz.training.callback.early_stopping import PatienceEarlyStopper
-from mlwiz.training.callback.engine_callback import EngineCallback
-from mlwiz.training.callback.metric import ToyMetric
+from mlwiz.training.callback.engine_callback import (
+    EngineCallback,
+    IterableEngineCallback,
+)
+from mlwiz.training.callback.metric import MeanSquareError, ToyMetric
 from mlwiz.training.callback.optimizer import Optimizer
 from mlwiz.training.callback.plotter import Plotter
-from mlwiz.training.engine import TrainingEngine, fmt
+from mlwiz.training.engine import (
+    DataStreamTrainingEngine,
+    TrainingEngine,
+    fmt,
+)
 from mlwiz.training.profiler import Profiler
 
 
@@ -389,3 +398,25 @@ def test_unlimited_training_tracks_time_for_future_resume(tmp_path, monkeypatch)
         should_terminate=lambda: False,
     )
     assert engine.state.current_elapsed_time == 2 * 86400
+
+
+def test_stream_engine_reports_slow_epochs(monkeypatch):
+    """The number of batches of a stream is known at the end of an epoch."""
+    monkeypatch.setattr("mlwiz.training.engine.TIME_DELTA", 0.0)
+    model = _EmbeddingModel()
+    engine = DataStreamTrainingEngine(
+        IterableEngineCallback,
+        model,
+        MeanSquareError(use_as_loss=True),
+        Optimizer(model, "torch.optim.SGD", lr=0.1),
+        ToyMetric(use_as_loss=False),
+    )
+    loader = DataLoader(
+        TensorDataset(torch.ones(6, 1), torch.ones(6, 1)), batch_size=2
+    )
+    messages = []
+
+    engine.train(loader, max_epochs=1, progress_callback=messages.append)
+
+    (message,) = [m for m in messages if m["type"] == RUN_PROGRESS]
+    assert message[TOTAL_BATCHES] == 3 + 1
