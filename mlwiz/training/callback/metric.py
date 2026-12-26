@@ -3,7 +3,7 @@
 Defines :class:`~mlwiz.training.callback.metric.Metric` and composite helpers such as ``AdditiveLoss`` and ``MultiScore``.
 """
 
-from typing import List, Union, Tuple
+from typing import Callable, List, Tuple, Union
 
 import torch
 from torch.nn import Module, CrossEntropyLoss, MSELoss, L1Loss
@@ -139,198 +139,186 @@ class Metric(Module, EventHandler):
             "You should subclass Metric and implement this method!"
         )
 
+    def _tracked_metrics(self) -> List["Metric"]:
+        """
+        Return the metrics to compute: only this one, unless a subclass
+        combines several of them.
+        """
+        return [self]
+
+    def _compute(self, get_predictions_and_targets: Callable) -> dict:
+        """
+        Compute the value of each tracked metric.
+
+        Args:
+            get_predictions_and_targets (Callable): function that returns the
+                (predictions, targets) of a metric
+
+        Returns:
+            A dictionary containing associations metric_name - value
+        """
+        res = {}
+        for metric in self._tracked_metrics():
+            y_pred, y_true = get_predictions_and_targets(metric)
+            res[metric.name] = metric.compute_metric(y_true, y_pred)
+        return res
+
+    def _detach(self, tensor: torch.Tensor) -> torch.Tensor:
+        """
+        Detach a tensor, and move it to the cpu if ``force_cpu`` is set.
+        """
+        tensor = tensor.detach()
+        return tensor.cpu() if self.force_cpu else tensor
+
+    def _start_epoch(self):
+        """
+        Initialize the batch values, predictions and targets of each metric.
+        """
+        names = [metric.name for metric in self._tracked_metrics()]
+        self.batch_metrics = {name: [] for name in names}
+        self.y_pred = {name: [] for name in names}
+        self.y_true = {name: [] for name in names}
+
+    def _end_batch(self, state: State):
+        """
+        Unless metrics are computed over the entire epoch, store their value
+        in this batch, divided by the number of timesteps in the batch
+        (1 for static datasets).
+        """
+        if not self.accumulate_over_epoch:
+            values = state.batch_loss if self.use_as_loss else state.batch_score
+            for name, batch_values in self.batch_metrics.items():
+                batch_values.append(
+                    values[name].item() / self.timesteps_in_batch
+                )
+
+        self.timesteps_in_batch = None
+
+    def _end_epoch(self, state: State):
+        """
+        Set `epoch_loss` or `epoch_score` in the state to the metrics computed
+        over the entire epoch, or to the mean of their batch values, depending
+        on the `accumulate_over_epoch` parameter.
+        """
+        if self.accumulate_over_epoch:
+            epoch_res = self._compute(
+                lambda metric: (
+                    torch.cat(self.y_pred[metric.name], dim=0),
+                    torch.cat(self.y_true[metric.name], dim=0),
+                )
+            )
+        else:
+            epoch_res = {
+                name: torch.tensor(values).sum() / len(values)
+                for name, values in self.batch_metrics.items()
+            }
+
+        if self.use_as_loss:
+            state.update(epoch_loss=epoch_res)
+        else:
+            state.update(epoch_score=epoch_res)
+
+        self.batch_metrics = None
+        self.y_pred, self.y_true = None, None
+
     def on_training_epoch_start(self, state: State):
         """
-        Initialize list of batch metrics as well as the list of batch
-        predictions and targets for the metric
+        Prepare to collect the values of a training epoch.
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
-
         """
-        self.batch_metrics = []
-        self.y_pred, self.y_true = {self.name: []}, {self.name: []}
+        self._start_epoch()
 
     def on_training_batch_start(self, state: State):
         """
-        Initializes the number of potential time steps in a batch
-        (for temporal learning)
+        Reset the number of time steps in the batch (for temporal learning).
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
-
         """
         self.timesteps_in_batch = 0.0
 
     def on_training_batch_end(self, state: State):
         """
-        If we do not computed aggregated metric values over the entire epoch,
-        populate the batch metrics list with the new loss/score.
-        Divide by the number of timesteps in the batch
-        (default is 1 for static datasets)
+        Collect the values of a training batch.
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
-
         """
-        if self.use_as_loss:
-            batch_metric = state.batch_loss
-        else:
-            batch_metric = state.batch_score
-
-        if not self.accumulate_over_epoch:
-            self.batch_metrics.append(
-                batch_metric[self.name].item() / self.timesteps_in_batch
-            )
-
-        self.timesteps_in_batch = None
+        self._end_batch(state)
 
     def on_training_epoch_end(self, state: State):
         """
-        Computes the mean of batch metrics or an aggregated score over all
-        epoch depending on the `accumulate_over_epoch` parameter. Updates
-        `epoch_loss` and `epoch_score` fields in the state
-        and resets the basic fields used.
+        Store the values of a training epoch in the state.
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
-
         """
-        if not self.accumulate_over_epoch:
-            epoch_res = {
-                self.name: torch.tensor(self.batch_metrics).sum()
-                / len(self.batch_metrics)
-            }
-        else:
-            epoch_res = {
-                self.name: self.compute_metric(
-                    torch.cat(self.y_true[self.name], dim=0),
-                    torch.cat(self.y_pred[self.name], dim=0),
-                )
-            }
-
-        if self.use_as_loss:
-            state.update(epoch_loss=epoch_res)
-        else:
-            state.update(epoch_score=epoch_res)
-
-        self.batch_metrics = None
-        self.y_pred, self.y_true = None, None
+        self._end_epoch(state)
 
     def on_eval_epoch_start(self, state: State):
         """
-        Initialize list of batch metrics as well as the list of batch
-        predictions and targets for the metric
+        Prepare to collect the values of an evaluation epoch.
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
-
         """
-        self.batch_metrics = []
-        self.y_pred, self.y_true = {self.name: []}, {self.name: []}
+        self._start_epoch()
 
     def on_eval_batch_start(self, state: State):
         """
-        Initializes the number of potential time steps in a batch
-        (for temporal learning)
+        Reset the number of time steps in the batch (for temporal learning).
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
-
         """
         self.timesteps_in_batch = 0.0
 
     def on_eval_batch_end(self, state: State):
         """
-        If we do not computed aggregated metric values over the entire epoch,
-        populate the batch metrics list with the new loss/score.
-        Divide by the number of timesteps in the batch
-        (default is 1 for static datasets)
+        Collect the values of an evaluation batch.
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
-
         """
-        if self.use_as_loss:
-            batch_metric = state.batch_loss
-        else:
-            batch_metric = state.batch_score
-
-        if not self.accumulate_over_epoch:
-            self.batch_metrics.append(
-                batch_metric[self.name].item() / self.timesteps_in_batch
-            )
-
-        self.timesteps_in_batch = None
+        self._end_batch(state)
 
     def on_eval_epoch_end(self, state: State):
         """
-        Computes the mean of batch metrics or an aggregated score over all
-        epoch depending on the `accumulate_over_epoch` parameter.
-        Updates `epoch_loss` and `epoch_score` fields in the state
-        and resets the basic fields used.
+        Store the values of an evaluation epoch in the state.
 
         Args:
             state (:class:`~training.event.state.State`):
                 object holding training information
-
         """
-        if not self.accumulate_over_epoch:
-            epoch_res = {
-                self.name: torch.tensor(self.batch_metrics).sum()
-                / len(self.batch_metrics)
-            }
-        else:
-            epoch_res = {
-                self.name: self.compute_metric(
-                    torch.cat(self.y_true[self.name], dim=0),
-                    torch.cat(self.y_pred[self.name], dim=0),
-                )
-            }
-
-        if self.use_as_loss:
-            state.update(epoch_loss=epoch_res)
-        else:
-            state.update(epoch_score=epoch_res)
-
-        self.batch_metrics = None
-        self.y_pred, self.y_true = None, None
+        self._end_epoch(state)
 
     def accumulate_predictions_and_targets(
         self, targets: torch.Tensor, *outputs: List[torch.Tensor]
     ) -> None:
         """
-        Used to specify how to accumulate predictions and targets.
-        This can be customized by subclasses like
-        AdditiveLoss and MultiScore to accumulate predictions and
-        targets for different losses/scores.
+        Used to specify how to accumulate the predictions and targets of a
+        batch, from which metrics are computed at the end of the epoch.
+        This can be customized by subclasses.
 
         Args:
             targets: target tensor
             *outputs: outputs of the model
         """
-        y_pred_batch, y_true_batch = self.get_predictions_and_targets(
-            targets, *outputs
-        )
-        metric_name = self.name
-
-        self.y_pred[metric_name].append(
-            y_pred_batch.detach().cpu()
-            if self.force_cpu
-            else y_pred_batch.detach()
-        )
-        self.y_true[metric_name].append(
-            y_true_batch.detach().cpu()
-            if self.force_cpu
-            else y_true_batch.detach()
-        )
+        for metric in self._tracked_metrics():
+            y_pred_batch, y_true_batch = metric.get_predictions_and_targets(
+                targets, *outputs
+            )
+            self.y_pred[metric.name].append(self._detach(y_pred_batch))
+            self.y_true[metric.name].append(self._detach(y_true_batch))
 
     def on_compute_metrics(self, state: State):
         """
@@ -370,14 +358,7 @@ class Metric(Module, EventHandler):
                 state, "log_step_metrics", False
             ):
                 score = self.forward(targets, *outputs)
-                score = {
-                    k: (
-                        score[k].detach().cpu()
-                        if self.force_cpu
-                        else score[k].detach()
-                    )
-                    for k in score.keys()
-                }
+                score = {k: self._detach(v) for k, v in score.items()}
 
                 # [temporal graph learning] accumulate, rather than substitute,
                 # the scores across multiple snapshots
@@ -402,17 +383,11 @@ class Metric(Module, EventHandler):
 
         """
         if self.use_as_loss:
-            try:
-                loss = state.batch_loss[self.name]
-                grad_scaler = getattr(state, "grad_scaler", None)
-                if grad_scaler is not None:
-                    grad_scaler.scale(loss).backward()
-                else:
-                    loss.backward()
-            except Exception as e:
-                # Here we catch potential multiprocessing related issues
-                # see https://github.com/pytorch/pytorch/wiki/Autograd-and-Fork
-                raise (e)
+            loss = state.batch_loss[self.name]
+            grad_scaler = getattr(state, "grad_scaler", None)
+            if grad_scaler is not None:
+                loss = grad_scaler.scale(loss)
+            loss.backward()
 
     def forward(
         self, targets: torch.Tensor, *outputs: List[torch.Tensor]
@@ -430,10 +405,20 @@ class Metric(Module, EventHandler):
         Returns:
             A dictionary containing associations metric_name - value
         """
-        y_pred_batch, y_true_batch = self.get_predictions_and_targets(
-            targets, *outputs
+        return self._compute(
+            lambda metric: metric.get_predictions_and_targets(
+                targets, *outputs
+            )
         )
-        return {self.name: self.compute_metric(y_true_batch, y_pred_batch)}
+
+
+def _instantiate(metric: Union[str, dict], use_as_loss: bool) -> Metric:
+    """
+    Instantiate a metric with its own arguments (if any are given).
+    """
+    if isinstance(metric, dict):
+        return s2c(metric[CLASS_NAME])(use_as_loss=use_as_loss, **metric[ARGS])
+    return s2c(metric)(use_as_loss=use_as_loss)
 
 
 class MultiScore(Metric):
@@ -502,19 +487,16 @@ class MultiScore(Metric):
         super().__init__(
             use_as_loss, reduction, accumulate_over_epoch, force_cpu, device
         )
-        self.scores = [self._istantiate_scorer(main_scorer)] + [
-            self._istantiate_scorer(score) for score in extra_scorers.values()
+        self.scores = [
+            _instantiate(scorer, use_as_loss=False)
+            for scorer in (main_scorer, *extra_scorers.values())
         ]
 
-    def _istantiate_scorer(self, scorer):
+    def _tracked_metrics(self) -> List[Metric]:
         """
-        Instantiate a scorer with its own arguments (if any are given).
+        Return the main scorer and the additional ones.
         """
-        if isinstance(scorer, dict):
-            args = scorer[ARGS]
-            return s2c(scorer[CLASS_NAME])(use_as_loss=False, **args)
-        else:
-            return s2c(scorer)(use_as_loss=False)
+        return self.scores
 
     def get_main_metric_name(self):
         """
@@ -522,174 +504,6 @@ class MultiScore(Metric):
         the `__init__` method.
         """
         return self.scores[0].get_main_metric_name()
-
-    def on_training_epoch_start(self, state: State):
-        """
-        Compared to superclass version, initializes a dictionary for each score
-        to track rather than single lists
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        self.batch_metrics = {s.name: [] for s in self.scores}
-        self.y_pred = {s.name: [] for s in self.scores}
-        self.y_true = {s.name: [] for s in self.scores}
-
-    def on_training_batch_end(self, state: State):
-        """
-        For each scorer, computes the average metric in the batch wrt the
-        number of timesteps (default is 1 for static datasets) unless
-        statistics are accumulated over the entire epoch
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-
-        """
-        if not self.accumulate_over_epoch:
-            for k, v in state.batch_score.items():
-                self.batch_metrics[k].append(
-                    v.item() / self.timesteps_in_batch
-                )
-
-        self.timesteps_in_batch = None
-
-    def on_training_epoch_end(self, state: State):
-        """
-        For each score, computes the epoch scores using the same
-        ogic as the superclass
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        if not self.accumulate_over_epoch:
-            epoch_res = {
-                s.name: torch.tensor(self.batch_metrics[s.name]).sum()
-                / len(self.batch_metrics[s.name])
-                for s in self.scores
-            }
-        else:
-            epoch_res = {
-                s.name: s.compute_metric(
-                    torch.cat(self.y_true[s.name], dim=0),
-                    torch.cat(self.y_pred[s.name], dim=0),
-                )
-                for s in self.scores
-            }
-
-        state.update(epoch_score=epoch_res)
-
-        self.batch_metrics = None
-        self.y_pred, self.y_true = None, None
-
-    def on_eval_epoch_start(self, state: State):
-        """
-        Compared to superclass version, initializes a dictionary for each
-        score to track rather than single lists
-
-         Args:
-             state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        self.batch_metrics = {s.name: [] for s in self.scores}
-        self.y_pred = {s.name: [] for s in self.scores}
-        self.y_true = {s.name: [] for s in self.scores}
-
-    def on_eval_batch_end(self, state: State):
-        """
-        For each scorer, computes the average metric in the batch wrt the
-        number of timesteps (default is 1 for static datasets) unless
-        statistics are accumulated over the entire epoch
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        if not self.accumulate_over_epoch:
-            for k, v in state.batch_score.items():
-                self.batch_metrics[k].append(
-                    v.item() / self.timesteps_in_batch
-                )
-
-        self.timesteps_in_batch = None
-
-    def on_eval_epoch_end(self, state: State):
-        """
-        For each score, computes the epoch scores using the
-        same logic as the superclass
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        if not self.accumulate_over_epoch:
-            epoch_res = {
-                s.name: torch.tensor(self.batch_metrics[s.name]).sum()
-                / len(self.batch_metrics[s.name])
-                for s in self.scores
-            }
-        else:
-            epoch_res = {
-                s.name: s.compute_metric(
-                    torch.cat(self.y_true[s.name], dim=0),
-                    torch.cat(self.y_pred[s.name], dim=0),
-                )
-                for s in self.scores
-            }
-
-        state.update(epoch_score=epoch_res)
-
-        self.batch_metrics = None
-        self.y_pred, self.y_true = None, None
-
-    def accumulate_predictions_and_targets(
-        self, targets: torch.Tensor, *outputs: List[torch.Tensor]
-    ) -> None:
-        """
-        Accumulates predictions and targets of the batch into a list for
-        each scorer, so as to compute aggregated statistics at the
-        end of an epoch.
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        for s in self.scores:
-            y_pred_batch, y_true_batch = s.get_predictions_and_targets(
-                targets, *outputs
-            )
-            metric_name = s.name
-
-            self.y_pred[metric_name].append(
-                y_pred_batch.detach().cpu()
-                if self.force_cpu
-                else y_pred_batch.detach()
-            )
-            self.y_true[metric_name].append(
-                y_true_batch.detach().cpu()
-                if self.force_cpu
-                else y_true_batch.detach()
-            )
-
-    def forward(
-        self, targets: torch.Tensor, *outputs: List[torch.Tensor]
-    ) -> Union[dict, float]:
-        """
-        For each scorer, it computes a score and returns them into a dictionary
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        res = {}
-        for s in self.scores:
-            y_pred_batch, y_true_batch = s.get_predictions_and_targets(
-                targets, *outputs
-            )
-            res.update({s.name: s.compute_metric(y_true_batch, y_pred_batch)})
-        return res
 
 
 class AdditiveLoss(Metric):
@@ -758,7 +572,7 @@ class AdditiveLoss(Metric):
 
         self.losses_weights = losses_weights
         self.losses = [
-            self._instantiate_loss(loss) for loss in losses.values()
+            _instantiate(loss, use_as_loss=True) for loss in losses.values()
         ]
 
         if self.losses_weights is not None:
@@ -774,148 +588,34 @@ class AdditiveLoss(Metric):
             # all losses are simply added together
             self.losses_weights = {loss.name: 1.0 for loss in self.losses}
 
-    def _instantiate_loss(self, loss):
+    def _tracked_metrics(self) -> List[Metric]:
         """
-        Instantiate a loss with its own arguments (if any are given).
+        Return the losses to add together.
         """
-        if isinstance(loss, dict):
-            args = loss[ARGS]
-            return s2c(loss[CLASS_NAME])(use_as_loss=True, **args)
-        else:
-            return s2c(loss)(use_as_loss=True)
+        return self.losses
 
-    def on_training_epoch_start(self, state: State):
+    def _start_epoch(self):
         """
-        Instantiates a dictionary with one list per loss (including itself,
-        representing the sum of all losses)
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
+        Compared to the superclass version, also track the sum of all losses.
         """
-        self.batch_metrics = {loss.name: [] for loss in [self] + self.losses}
-        self.y_pred = {loss.name: [] for loss in [self] + self.losses}
-        self.y_true = {loss.name: [] for loss in [self] + self.losses}
+        super()._start_epoch()
+        self.batch_metrics = {self.name: [], **self.batch_metrics}
 
-    def on_training_batch_end(self, state: State):
+    def _compute(self, get_predictions_and_targets: Callable) -> dict:
         """
-        For each loss, computes the average metric in the batch wrt the number
-        of timesteps (default is 1 for static datasets)
-        unless statistics are accumulated over the entire epoch
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
+        Compute the weighted value of each loss and the sum of all of them.
         """
-        if not self.accumulate_over_epoch:
-            for k, v in state.batch_loss.items():
-                self.batch_metrics[k].append(
-                    v.item() / self.timesteps_in_batch
-                )
-
-        self.timesteps_in_batch = None
-
-    def on_training_epoch_end(self, state: State):
-        """
-        Computes an averaged or aggregated loss across the entire epoch,
-        including itself as the main loss. Updates the field `epoch_loss`
-        in state.
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        if not self.accumulate_over_epoch:
-            epoch_res = {
-                loss.name: torch.tensor(self.batch_metrics[loss.name]).sum()
-                / len(self.batch_metrics[loss.name])
-                for loss in [self] + self.losses
-            }
-        else:
-            epoch_res = {
-                loss.name: loss.compute_metric(
-                    torch.cat(self.y_true[loss.name], dim=0),
-                    torch.cat(self.y_pred[loss.name], dim=0),
-                )
+        res = {}
+        loss_sum = 0.0
+        for loss in self.losses:
+            y_pred, y_true = get_predictions_and_targets(loss)
+            res[loss.name] = (
+                loss.compute_metric(y_true, y_pred)
                 * self.losses_weights[loss.name]
-                for loss in self.losses
-            }
-            additive_epoch_loss = 0.0
-            for loss in self.losses:
-                additive_epoch_loss += epoch_res[loss.name]
-            epoch_res[self.name] = additive_epoch_loss
-
-        state.update(epoch_loss=epoch_res)
-
-        self.batch_metrics = None
-        self.y_pred, self.y_true = None, None
-
-    def on_eval_epoch_start(self, state: State):
-        """
-        Instantiates a dictionary with one list per loss (including itself,
-        representing the sum of all losses)
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        self.batch_metrics = {loss.name: [] for loss in [self] + self.losses}
-        self.y_pred = {loss.name: [] for loss in [self] + self.losses}
-        self.y_true = {loss.name: [] for loss in [self] + self.losses}
-
-    def on_eval_epoch_end(self, state: State):
-        """
-        Computes an averaged or aggregated loss across the entire epoch,
-        including itself as the main loss. Updates the field `epoch_loss`
-        in state.
-
-        Args:
-            state (:class:`~training.event.state.State`):
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        if not self.accumulate_over_epoch:
-            epoch_res = {
-                loss.name: torch.tensor(self.batch_metrics[loss.name]).sum()
-                / len(self.batch_metrics[loss.name])
-                for loss in [self] + self.losses
-            }
-        else:
-            epoch_res = {
-                loss.name: loss.compute_metric(
-                    torch.cat(self.y_true[loss.name], dim=0),
-                    torch.cat(self.y_pred[loss.name], dim=0),
-                )
-                * self.losses_weights[loss.name]
-                for loss in self.losses
-            }
-            additive_epoch_loss = 0.0
-            for loss in self.losses:
-                additive_epoch_loss += epoch_res[loss.name]
-            epoch_res[self.name] = additive_epoch_loss
-
-        state.update(epoch_loss=epoch_res)
-
-        self.batch_metrics = None
-        self.y_pred, self.y_true = None, None
-
-    def on_eval_batch_end(self, state: State):
-        """
-        For each loss, computes the average metric in the batch wrt the number
-        of timesteps (default is 1 for static datasets)
-        unless statistics are accumulated over the entire epoch
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        if not self.accumulate_over_epoch:
-            for k, v in state.batch_loss.items():
-                self.batch_metrics[k].append(
-                    v.item() / self.timesteps_in_batch
-                )
-
-        self.timesteps_in_batch = None
+            )
+            loss_sum += res[loss.name]
+        res[self.name] = loss_sum
+        return res
 
     def compute_metric(
         self, targets: torch.Tensor, predictions: torch.Tensor
@@ -931,115 +631,28 @@ class AdditiveLoss(Metric):
         Returns:
             A tensor with the metric value
         """
-        loss_sum = 0.0
-        for loss in self.losses:
-            single_loss = (
-                loss.compute_metric(targets, predictions)
-                * self.losses_weights[loss.name]
-            )
-            loss_sum += single_loss
-        return loss_sum
-
-    def accumulate_predictions_and_targets(
-        self, targets: torch.Tensor, *outputs: List[torch.Tensor]
-    ) -> None:
-        """
-        Accumulates predictions and targets of the batch into a list
-        for each loss, so as to compute aggregated statistics at the end
-        of an epoch.
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        for loss in self.losses:
-            y_pred_batch, y_true_batch = loss.get_predictions_and_targets(
-                targets, *outputs
-            )
-            metric_name = loss.name
-
-            self.y_pred[metric_name].append(
-                y_pred_batch.detach().cpu()
-                if self.force_cpu
-                else y_pred_batch.detach()
-            )
-            self.y_true[metric_name].append(
-                y_true_batch.detach().cpu()
-                if self.force_cpu
-                else y_true_batch.detach()
-            )
-
-    def forward(
-        self, targets: torch.Tensor, *outputs: List[torch.Tensor]
-    ) -> dict:
-        """
-        For each scorer, it computes a loss and returns them into a dictionary,
-        alongside the sum of all losses.
-
-        Args:
-            state (:class:`~training.event.state.State`):
-                object holding training information
-        """
-        res = {}
-        loss_sum = 0.0
-
-        for loss in self.losses:
-            y_pred_batch, y_true_batch = loss.get_predictions_and_targets(
-                targets, *outputs
-            )
-            single_loss = (
-                loss.compute_metric(y_true_batch, y_pred_batch)
-                * self.losses_weights[loss.name]
-            )
-
-            res[loss.name] = single_loss
-            loss_sum += single_loss
-
-        res[self.name] = loss_sum
-        return res
+        return self._compute(lambda _loss: (predictions, targets))[self.name]
 
 
-class Classification(Metric):
+class _TorchMetric(Metric):
     r"""
-    Generic metric for classification tasks. Used to maximize code reuse
-    for classical metrics.
+    Metric that applies a PyTorch loss to the first output of the model.
+    Subclasses set ``torch_loss``, or assign ``self.metric`` themselves.
+    It takes the same arguments as :class:`Metric`.
     """
 
-    def __init__(
-        self,
-        use_as_loss=False,
-        reduction="mean",
-        accumulate_over_epoch: bool = True,
-        force_cpu: bool = True,
-        device: str = "cpu",
-        **kwargs: dict,
-    ):
-        """
-        Initialize the base classification metric wrapper.
+    torch_loss = None
 
-        Args:
-            use_as_loss (bool): Whether to treat this metric as a loss.
-            reduction (str): Reduction to use for underlying loss functions.
-            accumulate_over_epoch (bool): Whether to accumulate predictions and
-                targets to compute an epoch-level metric.
-            force_cpu (bool): Whether to move accumulated tensors to CPU.
-            device (str): Device identifier.
-            **kwargs: Extra metric-specific parameters forwarded to
-                :class:`Metric`.
-
-        Side effects:
-            Initializes the metric base class and sets ``self.metric`` to
-            ``None``. Subclasses must assign a callable metric/loss.
+    def __init__(self, *args, **kwargs):
         """
-        super().__init__(
-            use_as_loss=use_as_loss,
-            reduction=reduction,
-            accumulate_over_epoch=accumulate_over_epoch,
-            force_cpu=force_cpu,
-            device=device,
-            **kwargs,
+        Initialize the metric and its PyTorch loss.
+        """
+        super().__init__(*args, **kwargs)
+        self.metric = (
+            self.torch_loss(reduction=self.reduction)
+            if self.torch_loss is not None
+            else None
         )
-        self.metric = None
 
     def get_predictions_and_targets(
         self, targets: torch.Tensor, *outputs: List[torch.Tensor]
@@ -1066,8 +679,7 @@ class Classification(Metric):
         self, targets: torch.Tensor, predictions: torch.Tensor
     ) -> torch.tensor:
         """
-        Applies a classification metric
-        (to be subclassed as it is None in this class)
+        Applies the PyTorch loss.
 
         Args:
             targets (:class:`torch.Tensor`): tensor of ground truth values
@@ -1077,91 +689,21 @@ class Classification(Metric):
         Returns:
             A tensor with the metric value
         """
-        metric = self.metric(predictions, targets)
-        return metric
+        return self.metric(predictions, targets)
 
 
-class Regression(Metric):
+class Classification(_TorchMetric):
+    r"""
+    Generic metric for classification tasks. Used to maximize code reuse
+    for classical metrics.
+    """
+
+
+class Regression(_TorchMetric):
     r"""
     Generic metric for regression tasks. Used to maximize code reuse
     for classical metrics.
     """
-
-    def __init__(
-        self,
-        use_as_loss=False,
-        reduction="mean",
-        accumulate_over_epoch: bool = True,
-        force_cpu: bool = True,
-        device: str = "cpu",
-        **kwargs: dict,
-    ):
-        """
-        Initialize the base regression metric wrapper.
-
-        Args:
-            use_as_loss (bool): Whether to treat this metric as a loss.
-            reduction (str): Reduction to use for underlying loss functions.
-            accumulate_over_epoch (bool): Whether to accumulate predictions and
-                targets to compute an epoch-level metric.
-            force_cpu (bool): Whether to move accumulated tensors to CPU.
-            device (str): Device identifier.
-            **kwargs: Extra metric-specific parameters forwarded to
-                :class:`Metric`.
-
-        Side effects:
-            Initializes the metric base class and sets ``self.metric`` to
-            ``None``. Subclasses must assign a callable metric/loss.
-        """
-        super().__init__(
-            use_as_loss=use_as_loss,
-            reduction=reduction,
-            accumulate_over_epoch=accumulate_over_epoch,
-            force_cpu=force_cpu,
-            device=device,
-            **kwargs,
-        )
-        self.metric = None
-
-    def get_predictions_and_targets(
-        self, targets: torch.Tensor, *outputs: List[torch.Tensor]
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Returns output[0] as predictions and dataset targets.
-        Squeezes the first dimension of output and targets to get
-        single vector.
-
-        Args:
-            targets (:class:`torch.Tensor`): ground truth
-            outputs (List[:class:`torch.Tensor`]): outputs of the model
-
-        Returns:
-            A tuple of tensors (predicted_values, target_values)
-        """
-        outputs = outputs[0].squeeze(dim=1)
-
-        if len(targets.shape) == 2:
-            targets = targets.squeeze(dim=1)
-
-        return outputs, targets
-
-    def compute_metric(
-        self, targets: torch.Tensor, predictions: torch.Tensor
-    ) -> torch.tensor:
-        """
-        Applies a regression metric
-        (to be subclassed as it is None in this class)
-
-        Args:
-            targets (:class:`torch.Tensor`): tensor of ground truth values
-            predictions (:class:`torch.Tensor`):
-                tensor of predictions of the model
-
-        Returns:
-            A tensor with the metric value
-        """
-        metric = self.metric(predictions, targets)
-        return metric
 
 
 class MulticlassClassification(Classification):
@@ -1169,39 +711,7 @@ class MulticlassClassification(Classification):
     Wrapper around :class:`torch.nn.CrossEntropyLoss`
     """
 
-    def __init__(
-        self,
-        use_as_loss=False,
-        reduction="mean",
-        accumulate_over_epoch: bool = True,
-        force_cpu: bool = True,
-        device: str = "cpu",
-        **kwargs: dict,
-    ):
-        """
-        Initialize multiclass classification using cross-entropy loss.
-
-        Args:
-            use_as_loss (bool): Whether to treat this metric as a loss.
-            reduction (str): Reduction passed to :class:`torch.nn.CrossEntropyLoss`.
-            accumulate_over_epoch (bool): Whether to compute epoch-level values.
-            force_cpu (bool): Whether to move accumulated tensors to CPU.
-            device (str): Device identifier.
-            **kwargs: Extra parameters forwarded to the base class.
-
-        Side effects:
-            Sets ``self.metric`` to a :class:`torch.nn.CrossEntropyLoss`
-            instance.
-        """
-        super().__init__(
-            use_as_loss=use_as_loss,
-            reduction=reduction,
-            accumulate_over_epoch=accumulate_over_epoch,
-            force_cpu=force_cpu,
-            device=device,
-            **kwargs,
-        )
-        self.metric = CrossEntropyLoss(reduction=reduction)
+    torch_loss = CrossEntropyLoss
 
 
 class MeanSquareError(Regression):
@@ -1209,38 +719,7 @@ class MeanSquareError(Regression):
     Wrapper around :class:`torch.nn.MSELoss`
     """
 
-    def __init__(
-        self,
-        use_as_loss=False,
-        reduction="mean",
-        accumulate_over_epoch: bool = True,
-        force_cpu: bool = True,
-        device: str = "cpu",
-        **kwargs: dict,
-    ):
-        """
-        Initialize mean squared error regression (MSE).
-
-        Args:
-            use_as_loss (bool): Whether to treat this metric as a loss.
-            reduction (str): Reduction passed to :class:`torch.nn.MSELoss`.
-            accumulate_over_epoch (bool): Whether to compute epoch-level values.
-            force_cpu (bool): Whether to move accumulated tensors to CPU.
-            device (str): Device identifier.
-            **kwargs: Extra parameters forwarded to the base class.
-
-        Side effects:
-            Sets ``self.metric`` to a :class:`torch.nn.MSELoss` instance.
-        """
-        super().__init__(
-            use_as_loss=use_as_loss,
-            reduction=reduction,
-            accumulate_over_epoch=accumulate_over_epoch,
-            force_cpu=force_cpu,
-            device=device,
-            **kwargs,
-        )
-        self.metric = MSELoss(reduction=reduction)
+    torch_loss = MSELoss
 
 
 class MeanAbsoluteError(Regression):
@@ -1248,38 +727,7 @@ class MeanAbsoluteError(Regression):
     Wrapper around :class:`torch.nn.L1Loss`
     """
 
-    def __init__(
-        self,
-        use_as_loss=False,
-        reduction="mean",
-        accumulate_over_epoch: bool = True,
-        force_cpu: bool = True,
-        device: str = "cpu",
-        **kwargs: dict,
-    ):
-        """
-        Initialize mean absolute error regression (L1).
-
-        Args:
-            use_as_loss (bool): Whether to treat this metric as a loss.
-            reduction (str): Reduction passed to :class:`torch.nn.L1Loss`.
-            accumulate_over_epoch (bool): Whether to compute epoch-level values.
-            force_cpu (bool): Whether to move accumulated tensors to CPU.
-            device (str): Device identifier.
-            **kwargs: Extra parameters forwarded to the base class.
-
-        Side effects:
-            Sets ``self.metric`` to a :class:`torch.nn.L1Loss` instance.
-        """
-        super().__init__(
-            use_as_loss=use_as_loss,
-            reduction=reduction,
-            accumulate_over_epoch=accumulate_over_epoch,
-            force_cpu=force_cpu,
-            device=device,
-            **kwargs,
-        )
-        self.metric = L1Loss(reduction=reduction)
+    torch_loss = L1Loss
 
 
 class MulticlassAccuracy(Metric):

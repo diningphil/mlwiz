@@ -621,3 +621,23 @@ def test_multi_score(fake_multi_score):
                                 metric.get_main_metric_name()
                             ]
                         )
+
+
+def test_additive_loss_of_the_same_class_with_different_arguments():
+    """The epoch loss is the sum of both losses, as in each batch."""
+    name = "mlwiz.training.callback.metric.MulticlassClassification"
+    loss = AdditiveLoss(use_as_loss=True, first=name, second=name)
+    loss.losses[1].metric = torch.nn.CrossEntropyLoss(label_smoothing=0.5)
+    state = State(model=None, optimizer=None, device="cpu")
+    state.batch_outputs = (torch.tensor([[2.0, 0.0], [0.0, 1.0]]),)
+    state.batch_targets = torch.tensor([0, 0])
+    state.update(batch_loss=None)
+
+    loss.on_training_epoch_start(state)
+    loss.on_training_batch_start(state)
+    loss.on_compute_metrics(state)
+    batch_loss = state.batch_loss[loss.name]
+    loss.on_training_batch_end(state)
+    loss.on_training_epoch_end(state)
+
+    assert torch.isclose(state.epoch_loss[loss.name], batch_loss)
