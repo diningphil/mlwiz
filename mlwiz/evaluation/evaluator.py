@@ -382,6 +382,19 @@ def _report_failure(run: Run, error: Exception, progress_actor):
     )
 
 
+def _summarize(results: List[dict]) -> str:
+    """
+    Describes the main loss and score of the training, validation, and (if
+    available) test results of a run.
+    """
+    parts = []
+    for kind, main in ((LOSS, MAIN_LOSS), (SCORE, MAIN_SCORE)):
+        values = [f"{float(res[kind][main]):.2f}" for res in results]
+        values += ["N/A"] * (3 - len(values))
+        parts.append(f"TR/VL/TE {kind}: {'/'.join(values)}")
+    return " ".join(parts)
+
+
 @ray.remote(
     num_cpus=1,
     num_gpus=_get_ray_num_gpus_per_task(),
@@ -725,7 +738,163 @@ class RiskAssesser:
             self._detailed_gui_enabled,
         )
         self._jobs[future] = run
-        return future
+        if run.is_final:
+            self.final_runs_job_list.append(future)
+        else:
+            self.model_selection_job_list.append(future)
+
+    def _recover(self, run: Run):
+        """
+        Reuses the stored results of a run instead of submitting it.
+        """
+        try:
+            *results, elapsed = dill_load(run.results_path)
+            if osp.exists(run.log_path):
+                elapsed = extract_and_sum_elapsed_seconds(run.log_path)
+        except Exception:
+            if not run.is_final:
+                raise
+            # Scoring the outer fold will report what is wrong with the file.
+            results, elapsed = [None], 0.0
+
+        if run.is_final:
+            self.completed_final_runs.append(
+                (run.outer_k, run.run_id, elapsed)
+            )
+        else:
+            self.completed_model_selection_runs.append(
+                (run.outer_k, run.inner_k, run.config_id, run.run_id, elapsed)
+            )
+
+        # Show the results of this run in the UI too.
+        try:
+            message = _summarize(results)
+        except Exception as e:
+            message = f"Recovered cached result. {e}\n{traceback.format_exc()}"
+        _push_progress_update(
+            self.progress_actor,
+            {
+                "type": RUN_PROGRESS,
+                **run.progress_fields,
+                EPOCH: 0,
+                TOTAL_EPOCHS: 0,
+                BATCH: 1,
+                TOTAL_BATCHES: 1,
+                "message": message,
+            },
+        )
+
+    def _launch(
+        self,
+        run: Run,
+        dataset_getter: DataProvider,
+        log_header: dict,
+        debug: bool,
+    ) -> bool:
+        """
+        Starts a run, unless its results are already stored.
+
+        Args:
+            run (Run): the run to execute
+            dataset_getter (DataProvider): the data provider, already set to
+                the folds of this run
+            log_header (dict): what to write in the log, after the folds
+            debug (bool): if ``True``, wait for the run to finish instead of
+                submitting it as a Ray job
+
+        Returns:
+            ``False`` if the run was executed and failed
+        """
+        dataset_getter.set_exp_seed(run.seed)
+        logger = Logger(run.log_path, mode="a", debug=debug)
+        logger.log(
+            json.dumps(
+                dict(outer_k=run.outer_k, inner_k=run.inner_k, **log_header),
+                sort_keys=False,
+                indent=4,
+            )
+        )
+
+        is_stored = osp.exists(run.results_path)
+        if debug:
+            return is_stored or self._execute(run, dataset_getter, logger)
+        if is_stored:
+            self._recover(run)
+        else:
+            self._submit(run, dataset_getter, logger)
+        return True
+
+    def _outer_folder(self, outer_k: int) -> str:
+        """Folder of an outer fold (ids start from 0)."""
+        return osp.join(
+            self._ASSESSMENT_FOLDER, self._OUTER_FOLD_BASE + str(outer_k + 1)
+        )
+
+    def _config_folder(self, outer_k: int, config_id: int) -> str:
+        """Folder of a configuration of a model selection."""
+        return osp.join(
+            self._outer_folder(outer_k),
+            self._SELECTION_FOLDER,
+            self._CONFIG_BASE + str(config_id + 1),
+        )
+
+    def _evaluate_config(
+        self,
+        outer_k: int,
+        config_id: int,
+        config: Config,
+        debug: bool,
+        dataset_getter: Optional[DataProvider] = None,
+    ) -> bool:
+        """
+        Launches the runs of a configuration on all inner folds. In debug
+        mode, it also averages their results.
+
+        Args:
+            outer_k (int): the current outer fold
+            config_id (int): id of the configuration, from 0
+            config (Config): the configuration to evaluate
+            debug (bool): whether to execute the runs one after the other
+            dataset_getter (DataProvider): the data provider of the outer fold;
+                if ``None``, a new one is created
+
+        Returns:
+            ``False`` if a run was executed and failed
+        """
+        config_folder = self._config_folder(outer_k, config_id)
+        os.makedirs(config_folder, exist_ok=True)
+        if dataset_getter is None:
+            dataset_getter = self._create_dataset_getter(outer_k, None)
+
+        for inner_k in range(self.inner_folds):
+            inner_fold_folder = osp.join(
+                config_folder, self._INNER_FOLD_BASE + str(inner_k + 1)
+            )
+            dataset_getter.set_inner_k(inner_k)
+
+            for run_id in range(self.model_selection_training_runs):
+                run = Run(
+                    outer_k=outer_k,
+                    inner_k=inner_k,
+                    config_id=config_id,
+                    run_id=run_id,
+                    config=config,
+                    seed=self.model_selection_seeds[outer_k][config_id][
+                        inner_k
+                    ][run_id],
+                    folder=osp.join(inner_fold_folder, f"run_{run_id + 1}"),
+                )
+                log_header = dict(run_id=run_id, exp_seed=run.seed, **config)
+                if not self._launch(run, dataset_getter, log_header, debug):
+                    return False
+
+            if debug:
+                self.process_model_selection_runs(inner_fold_folder, inner_k)
+        if debug:
+            self.process_config_results_across_inner_folds(
+                config_folder, config
+            )
+        return True
 
     def _create_dataset_getter(
         self, outer_k: int, inner_k: Optional[int]
@@ -1244,135 +1413,11 @@ class RiskAssesser:
                     f" {_model_configs[0][0] + 1} as requested..."
                 )
                 print(element)
-            # Launch one job for each inner_fold for each configuration
             for config_id, config in _model_configs:
-                # Create a separate folder for each configuration
-                config_folder = osp.join(
-                    model_selection_folder,
-                    self._CONFIG_BASE + str(config_id + 1),
-                )
-                if not osp.exists(config_folder):
-                    os.makedirs(config_folder)
-
-                for k in range(self.inner_folds):
-                    # Create a separate folder for each fold for each config.
-                    config_inner_fold_folder = osp.join(
-                        config_folder, self._INNER_FOLD_BASE + str(k + 1)
-                    )
-
-                    # Tell the data provider to take data relative
-                    # to a specific INNER split
-                    dataset_getter.set_inner_k(k)
-
-                    for run_id in range(self.model_selection_training_runs):
-                        run = Run(
-                            outer_k=outer_k,
-                            inner_k=k,
-                            config_id=config_id,
-                            run_id=run_id,
-                            config=config,
-                            # Use pre-computed random seed for the experiment
-                            seed=self.model_selection_seeds[outer_k][config_id][k][
-                                run_id
-                            ],
-                            folder=osp.join(
-                                config_inner_fold_folder, f"run_{run_id + 1}"
-                            ),
-                        )
-                        dataset_getter.set_exp_seed(run.seed)
-
-                        logger = Logger(
-                            run.log_path,
-                            mode="a",
-                            debug=debug,
-                        )
-                        logger.log(
-                            json.dumps(
-                                dict(
-                                    outer_k=dataset_getter.outer_k,
-                                    inner_k=dataset_getter.inner_k,
-                                    run_id=run_id,
-                                    exp_seed=run.seed,
-                                    **config,
-                                ),
-                                sort_keys=False,
-                                indent=4,
-                            )
-                        )
-                        if not debug:
-                            if osp.exists(run.results_path):
-                                train_res, val_res, cached_elapsed = dill_load(
-                                    run.results_path
-                                )
-                                elapsed = (
-                                    extract_and_sum_elapsed_seconds(
-                                        run.log_path
-                                    )
-                                    if osp.exists(run.log_path)
-                                    else cached_elapsed
-                                )
-                                self.completed_model_selection_runs.append(
-                                    (
-                                        dataset_getter.outer_k,
-                                        dataset_getter.inner_k,
-                                        config_id,
-                                        run_id,
-                                        elapsed,
-                                    )
-                                )
-
-                                # When reusing cached results, still surface a progress message so the UI
-                                # can show the latest information for this run.
-                                cached_msg = "Recovered cached result."
-                                try:
-                                    summary_parts = []
-                                    tr_loss = float(train_res[LOSS][MAIN_LOSS])
-                                    val_loss = float(val_res[LOSS][MAIN_LOSS])
-                                    tr_score = float(
-                                        train_res[SCORE][MAIN_SCORE]
-                                    )
-                                    val_score = float(
-                                        val_res[SCORE][MAIN_SCORE]
-                                    )
-                                    summary_parts.append(
-                                        f"TR/VL/TE loss: {tr_loss:.2f}/{val_loss:.2f}/N/A TR/VL/TE score: {tr_score:.2f}/{val_score:.2f}/N/A"
-                                    )
-                                    if summary_parts:
-                                        cached_msg = " | ".join(summary_parts)
-                                except Exception as e:
-                                    cached_msg += f" {e}\n{traceback.format_exc()}"
-
-                                _push_progress_update(
-                                    self.progress_actor,
-                                    {
-                                        "type": RUN_PROGRESS,
-                                        OUTER_FOLD: dataset_getter.outer_k,
-                                        INNER_FOLD: dataset_getter.inner_k,
-                                        CONFIG_ID: config_id,
-                                        RUN_ID: run_id,
-                                        IS_FINAL: False,
-                                        EPOCH: 0,
-                                        TOTAL_EPOCHS: 0,
-                                        BATCH: 1,
-                                        TOTAL_BATCHES: 1,
-                                        "message": cached_msg,
-                                    },
-                                )
-                            else:
-                                self.model_selection_job_list.append(
-                                    self._submit(run, dataset_getter, logger)
-                                )
-                        elif not osp.exists(run.results_path):
-                            if not self._execute(run, dataset_getter, logger):
-                                return
-                    if debug:
-                        self.process_model_selection_runs(
-                            config_inner_fold_folder, k
-                        )
-                if debug:
-                    self.process_config_results_across_inner_folds(
-                        config_folder, deepcopy(config)
-                    )
+                if not self._evaluate_config(
+                    outer_k, config_id, config, debug, dataset_getter
+                ):
+                    return
             if debug:
                 self.compute_best_hyperparameters(
                     model_selection_folder,
@@ -1402,9 +1447,7 @@ class RiskAssesser:
             debug (bool): if ``True``, sequential execution is performed and
                 logs are printed to screen
         """
-        outer_folder = osp.join(
-            self._ASSESSMENT_FOLDER, self._OUTER_FOLD_BASE + str(outer_k + 1)
-        )
+        outer_folder = self._outer_folder(outer_k)
         config_fname = osp.join(
             outer_folder, self._SELECTION_FOLDER, self._WINNER_CONFIG
         )
@@ -1422,92 +1465,13 @@ class RiskAssesser:
                 config_id=best_config["best_config_id"] - 1,
                 run_id=i,
                 config=best_config[CONFIG],
-                # Use pre-computed random seed for the experiment
                 seed=self.final_runs_seeds[outer_k][i],
                 folder=osp.join(outer_folder, f"final_run{i + 1}"),
             )
-            dataset_getter.set_exp_seed(run.seed)
+            log_header = dict(exp_seed=run.seed, **best_config)
+            if not self._launch(run, dataset_getter, log_header, debug):
+                return
 
-            # Retrain with the best configuration and test
-            # Set up a log file for this experiment (run in a separate process)
-            logger = Logger(
-                run.log_path,
-                mode="a",
-                debug=debug,
-            )
-            logger.log(
-                json.dumps(
-                    dict(
-                        outer_k=dataset_getter.outer_k,
-                        inner_k=dataset_getter.inner_k,
-                        exp_seed=run.seed,
-                        **best_config,
-                    ),
-                    sort_keys=False,
-                    indent=4,
-                )
-            )
-
-            if not debug:
-                if osp.exists(run.results_path):
-                    cached_elapsed = None
-                    try:
-                        res = dill_load(run.results_path)
-                        cached_elapsed = res[-1]
-                        train_res, val_res, test_res = res[:3]
-
-                        elapsed = (
-                            extract_and_sum_elapsed_seconds(run.log_path)
-                            if osp.exists(run.log_path)
-                            else cached_elapsed
-                        )
-                    except Exception:
-                        train_res, val_res, test_res = None, None, None
-                        elapsed = 0.0
-
-                    self.completed_final_runs.append(
-                        (dataset_getter.outer_k, i, elapsed)
-                    )
-
-                    cached_msg = "Recovered cached result."
-                    try:
-                        summary_parts = []
-                        tr_loss = float(train_res[LOSS][MAIN_LOSS])
-                        val_loss = float(val_res[LOSS][MAIN_LOSS])
-                        test_loss = float(test_res[LOSS][MAIN_LOSS])
-                        tr_score = float(train_res[SCORE][MAIN_SCORE])
-                        val_score = float(val_res[SCORE][MAIN_SCORE])
-                        test_score = float(test_res[SCORE][MAIN_SCORE])
-                        summary_parts.append(
-                            f"TR/VL/TE loss: {tr_loss:.2f}/{val_loss:.2f}/{test_loss:.2f} TR/VL/TE score: {tr_score:.2f}/{val_score:.2f}/{test_score:.2f}"
-                        )
-                        cached_msg = " | ".join(summary_parts)
-                    except Exception as e:
-                        cached_msg += f" {e}\n{traceback.format_exc()}"
-
-                    _push_progress_update(
-                        self.progress_actor,
-                        {
-                            "type": RUN_PROGRESS,
-                            OUTER_FOLD: dataset_getter.outer_k,
-                            INNER_FOLD: None,
-                            CONFIG_ID: best_config["best_config_id"] - 1,
-                            RUN_ID: i,
-                            IS_FINAL: True,
-                            EPOCH: 0,
-                            TOTAL_EPOCHS: 0,
-                            BATCH: 1,
-                            TOTAL_BATCHES: 1,
-                            "message": cached_msg,
-                        },
-                    )
-                else:
-                    self.final_runs_job_list.append(
-                        self._submit(run, dataset_getter, logger)
-                    )
-            elif not osp.exists(run.results_path):
-                if not self._execute(run, dataset_getter, logger):
-                    return
         if debug:
             self.compute_final_runs_score_per_fold(outer_k)
 
@@ -2046,13 +2010,13 @@ class BayesOptRiskAssesser(RiskAssesser):
         """
         return self.model_configs.ask(outer_k)
 
-    def _tell_bayes_objective(
-        self, outer_k: int, config_id: int, config_folder: str
-    ):
+    def _tell_bayes_objective(self, outer_k: int, config_id: int):
         """
         Feed the observed config score back to the BO search object.
         """
-        config_filename = osp.join(config_folder, self._CONFIG_RESULTS)
+        config_filename = osp.join(
+            self._config_folder(outer_k, config_id), self._CONFIG_RESULTS
+        )
         with open(config_filename, "r") as fp:
             config_dict = json.load(fp)
 
@@ -2066,133 +2030,6 @@ class BayesOptRiskAssesser(RiskAssesser):
             primary_value if primary_cmp(1.0, 0.0) else -primary_value
         )
         self.model_configs.tell(outer_k, config_id, objective)
-
-    def _schedule_bayes_config(
-        self, outer_k: int, config_id: int, config: Config, debug: bool
-    ):
-        """
-        Schedule/evaluate one BO-proposed configuration over all inner folds.
-        """
-        model_selection_folder = osp.join(
-            self._ASSESSMENT_FOLDER,
-            self._OUTER_FOLD_BASE + str(outer_k + 1),
-            self._SELECTION_FOLDER,
-        )
-        config_folder = osp.join(
-            model_selection_folder, self._CONFIG_BASE + str(config_id + 1)
-        )
-        if not osp.exists(config_folder):
-            os.makedirs(config_folder)
-
-        dataset_getter = self._create_dataset_getter(outer_k, None)
-        for inner_k in range(self.inner_folds):
-            config_inner_fold_folder = osp.join(
-                config_folder, self._INNER_FOLD_BASE + str(inner_k + 1)
-            )
-            dataset_getter.set_inner_k(inner_k)
-
-            for run_id in range(self.model_selection_training_runs):
-                run = Run(
-                    outer_k=outer_k,
-                    inner_k=inner_k,
-                    config_id=config_id,
-                    run_id=run_id,
-                    config=config,
-                    # Use pre-computed random seed for the experiment
-                    seed=self.model_selection_seeds[outer_k][config_id][inner_k][
-                        run_id
-                    ],
-                    folder=osp.join(
-                        config_inner_fold_folder, f"run_{run_id + 1}"
-                    ),
-                )
-                dataset_getter.set_exp_seed(run.seed)
-
-                logger = Logger(
-                    run.log_path,
-                    mode="a",
-                    debug=debug,
-                )
-                logger.log(
-                    json.dumps(
-                        dict(
-                            outer_k=dataset_getter.outer_k,
-                            inner_k=dataset_getter.inner_k,
-                            run_id=run_id,
-                            exp_seed=run.seed,
-                            **config,
-                        ),
-                        sort_keys=False,
-                        indent=4,
-                    )
-                )
-
-                if not debug:
-                    if osp.exists(run.results_path):
-                        train_res, val_res, cached_elapsed = dill_load(
-                            run.results_path
-                        )
-                        elapsed = (
-                            extract_and_sum_elapsed_seconds(run.log_path)
-                            if osp.exists(run.log_path)
-                            else cached_elapsed
-                        )
-                        self.completed_model_selection_runs.append(
-                            (
-                                dataset_getter.outer_k,
-                                dataset_getter.inner_k,
-                                config_id,
-                                run_id,
-                                elapsed,
-                            )
-                        )
-
-                        cached_msg = "Recovered cached result."
-                        try:
-                            tr_loss = float(train_res[LOSS][MAIN_LOSS])
-                            val_loss = float(val_res[LOSS][MAIN_LOSS])
-                            tr_score = float(train_res[SCORE][MAIN_SCORE])
-                            val_score = float(val_res[SCORE][MAIN_SCORE])
-                            cached_msg = (
-                                f"TR/VL/TE loss: {tr_loss:.2f}/{val_loss:.2f}/N/A "
-                                f"TR/VL/TE score: {tr_score:.2f}/{val_score:.2f}/N/A"
-                            )
-                        except Exception as e:
-                            cached_msg += f" {e}\n{traceback.format_exc()}"
-
-                        _push_progress_update(
-                            self.progress_actor,
-                            {
-                                "type": RUN_PROGRESS,
-                                OUTER_FOLD: dataset_getter.outer_k,
-                                INNER_FOLD: dataset_getter.inner_k,
-                                CONFIG_ID: config_id,
-                                RUN_ID: run_id,
-                                IS_FINAL: False,
-                                EPOCH: 0,
-                                TOTAL_EPOCHS: 0,
-                                BATCH: 1,
-                                TOTAL_BATCHES: 1,
-                                "message": cached_msg,
-                            },
-                        )
-                    else:
-                        self.model_selection_job_list.append(
-                            self._submit(run, dataset_getter, logger)
-                        )
-                elif not osp.exists(run.results_path):
-                    if not self._execute(run, dataset_getter, logger):
-                        return
-            if debug:
-                self.process_model_selection_runs(
-                    config_inner_fold_folder, inner_k
-                )
-
-        if debug:
-            self.process_config_results_across_inner_folds(
-                config_folder, deepcopy(config)
-            )
-            self._tell_bayes_objective(outer_k, config_id, config_folder)
 
     def _schedule_next_bayes_config(
         self, outer_k: int, debug: bool
@@ -2215,7 +2052,9 @@ class BayesOptRiskAssesser(RiskAssesser):
         self.progress_manager.set_model_configs(
             deepcopy(self.model_configs.hparams)
         )
-        self._schedule_bayes_config(outer_k, config_id, config, debug)
+        completed = self._evaluate_config(outer_k, config_id, config, debug)
+        if debug and completed:
+            self._tell_bayes_objective(outer_k, config_id)
         return config_id
 
     def model_selection(
@@ -2350,7 +2189,7 @@ class BayesOptRiskAssesser(RiskAssesser):
                     config_folder,
                     deepcopy(self._bo_configs_by_outer[outer_k][config_id]),
                 )
-                self._tell_bayes_objective(outer_k, config_id, config_folder)
+                self._tell_bayes_objective(outer_k, config_id)
 
                 prev_len = len(self.model_selection_job_list)
                 next_config_id = self._schedule_next_bayes_config(
