@@ -46,11 +46,8 @@ grid:
     - 16
     - 64
   mlwiz_tests: true
-  # Override search/classification.yml's plotter: null so dashboard curves
-  # are recorded during both model selection and final training.
+  # Also record training-step curves for the dashboard.
   plotter:
     class_name: mlwiz.training.callback.plotter.Plotter
     args:
-      store_on_disk: true
-      store_every_N_epochs: 1
       store_every_N_steps: 10

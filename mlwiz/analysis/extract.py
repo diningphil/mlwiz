@@ -41,7 +41,7 @@ import numpy as np
 import pandas as pd
 
 from mlwiz.analysis import artifacts
-from mlwiz.static import MODEL_ASSESSMENT
+from mlwiz.static import METRICS_FILENAME, MODEL_ASSESSMENT
 
 FINAL_RUNS = "final_runs"
 MODEL_SELECTION = "model_selection"
@@ -358,7 +358,7 @@ def check_selection(split: Optional[str], available: Iterable[Optional[str]], wh
 
 
 def _run_series(ref: RunRef) -> list[dict[str, Any]]:
-    metrics_file = ref.path / artifacts.METRICS_FILENAME
+    metrics_file = ref.path / METRICS_FILENAME
     artifacts.track(metrics_file)
     if not metrics_file.is_file():
         return []

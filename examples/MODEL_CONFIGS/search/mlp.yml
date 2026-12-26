@@ -30,8 +30,5 @@ early_stopper:
         - 10
       monitor: validation_main_score
       mode: max
-      checkpoint: true
 plotter:
   - class_name: mlwiz.training.callback.plotter.Plotter
-    args:
-      store_on_disk: true

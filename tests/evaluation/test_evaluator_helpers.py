@@ -17,7 +17,6 @@ import pytest
 
 import mlwiz.evaluation.evaluator as evaluator
 from mlwiz.static import (
-    CONFIG,
     EXPERIMENT_LOGFILE,
     LOSS,
     MAIN_LOSS,
@@ -25,7 +24,7 @@ from mlwiz.static import (
     MLWIZ_RAY_NUM_GPUS_PER_TASK,
     SCORE,
 )
-from mlwiz.util import dill_load
+from mlwiz.util import atomic_dill_save, dill_load
 
 
 def _unwrap_ray_remote(remote_obj):
@@ -53,7 +52,7 @@ def test_send_telegram_update_builds_url_and_returns_json(monkeypatch):
             """Return a deterministic JSON-like dict."""
             return {"ok": True}
 
-    def _fake_get(url):
+    def _fake_get(url, timeout):
         """Capture the URL and return a stub response."""
         captured["url"] = url
         return _Resp()
@@ -130,6 +129,21 @@ def test_mean_std_ci_matches_numpy():
     assert mean == pytest.approx(values.mean())
     assert std == pytest.approx(values.std())
     assert ci == pytest.approx(1.96 * (values.std() / np.sqrt(len(values))))
+
+
+def test_metric_names_can_contain_those_of_the_main_metrics():
+    """``domain_loss`` contains ``main_loss``, but it is another metric."""
+    results = {
+        LOSS: {"domain_loss": 1.0, MAIN_LOSS: 2.0},
+        SCORE: {"domain_score": 3.0, MAIN_SCORE: 4.0},
+    }
+
+    _, statistics = evaluator._average_results([(results, results, None)])
+
+    assert statistics["validation_domain_loss_loss"] == 1.0
+    assert statistics["validation_loss"] == 2.0
+    assert statistics["validation_domain_score_score"] == 3.0
+    assert statistics["validation_score"] == 4.0
 
 
 def test_push_progress_update_deepcopies_payload():
@@ -246,7 +260,7 @@ def test_make_termination_checker_errs_on_safe_side(monkeypatch):
     assert should_terminate() is True
 
 
-def test_run_valid_and_run_test_execute_in_process(tmp_path, monkeypatch):
+def test_run_experiment_executes_in_process(tmp_path, monkeypatch):
     """Execute Ray remote wrappers in-process and assert saved artifacts."""
     monkeypatch.setenv(MLWIZ_RAY_NUM_GPUS_PER_TASK, "0.0")
     monkeypatch.setattr(evaluator.ray, "get", lambda obj: obj)
@@ -347,57 +361,41 @@ def test_run_valid_and_run_test_execute_in_process(tmp_path, monkeypatch):
                 {LOSS: {MAIN_LOSS: 5.0}, SCORE: {MAIN_SCORE: 6.0}},
             )
 
-    run_valid_py = _unwrap_ray_remote(evaluator.run_valid)
-    run_test_py = _unwrap_ray_remote(evaluator.run_test)
+    run_experiment = _unwrap_ray_remote(evaluator.run_experiment)
 
-    fold_folder = tmp_path / "fold"
-    fold_folder.mkdir()
-    valid_out = tmp_path / "valid_results.dill"
+    def _run(name, inner_k):
+        """Execute one run in process and return it with its elapsed time."""
+        run = evaluator.Run(
+            outer_k=0,
+            inner_k=inner_k,
+            config_id=0,
+            run_id=0,
+            config={},
+            seed=0,
+            folder=str(tmp_path / name),
+        )
+        elapsed = run_experiment(
+            run,
+            _Experiment,
+            _DatasetGetter(outer_k=0, inner_k=inner_k),
+            training_timeout_seconds=-1,
+            logger=None,
+            progress_actor=progress_actor,
+        )
+        return run, elapsed
 
-    dataset_getter = _DatasetGetter(outer_k=0, inner_k=1)
-
-    result = run_valid_py(
-        _Experiment,
-        dataset_getter,
-        config={},
-        config_id=0,
-        run_id=0,
-        fold_run_exp_folder=str(fold_folder),
-        fold_run_results_torch_path=str(valid_out),
-        exp_seed=0,
-        training_timeout_seconds=-1,
-        logger=None,
-        progress_actor=progress_actor,
-    )
-
-    assert result[:4] == (0, 1, 0, 0)
-    train_res, val_res, elapsed = dill_load(str(valid_out))
+    run, elapsed = _run("fold", inner_k=1)
+    assert not run.is_final
+    assert elapsed == pytest.approx(3.5)
+    train_res, val_res, elapsed = dill_load(run.results_path)
     assert train_res[LOSS][MAIN_LOSS] == pytest.approx(1.0)
     assert val_res[SCORE][MAIN_SCORE] == pytest.approx(4.0)
     assert elapsed == pytest.approx(3.5)
 
-    final_folder = tmp_path / "final"
-    final_folder.mkdir()
-    test_out = tmp_path / "test_results.dill"
-
-    dataset_getter = _DatasetGetter(outer_k=0, inner_k=None)
-    outer_k, run_id, elapsed = run_test_py(
-        _Experiment,
-        dataset_getter,
-        best_config={CONFIG: {}, "best_config_id": 1},
-        outer_k=0,
-        run_id=0,
-        final_run_exp_path=str(final_folder),
-        final_run_torch_path=str(test_out),
-        exp_seed=0,
-        training_timeout_seconds=-1,
-        logger=None,
-        progress_actor=progress_actor,
-    )
-    assert (outer_k, run_id) == (0, 0)
+    run, elapsed = _run("final", inner_k=None)
+    assert run.is_final
     assert elapsed == pytest.approx(1.0)
-
-    train_res, val_res, test_res, elapsed = dill_load(str(test_out))
+    train_res, val_res, test_res, elapsed = dill_load(run.results_path)
     assert test_res[SCORE][MAIN_SCORE] == pytest.approx(6.0)
     assert elapsed == pytest.approx(1.0)
     assert pushed  # progress updates were forwarded
@@ -500,6 +498,43 @@ def test_compute_best_hyperparameters_uses_ordered_criteria(tmp_path):
     assert winner["best_config_id"] == 2
 
 
+@pytest.mark.parametrize(
+    "higher_is_better,scores_and_stds,best",
+    [
+        (True, [(1, 0), (3, 9), (2, 0)], 2),
+        (False, [(2, 0), (3, 0), (1, 9)], 3),
+        # Configurations with the same score: the lowest deviation, then the
+        # first one
+        (True, [(3, 2), (3, 1), (3, 5)], 2),
+        (True, [(3, 1), (3, 1), (2, 0)], 1),
+        (True, [(3, 1), (2, 0), (3, 2)], 1),
+    ],
+)
+def test_best_configuration_without_criteria(
+    tmp_path, higher_is_better, scores_and_stds, best
+):
+    """Without criteria, the evaluator compares the main validation score."""
+    assesser = _grid_assesser(tmp_path)
+    assesser.model_selection_criteria = None
+    assesser.higher_is_better = higher_is_better
+    for i, (score, std) in enumerate(scores_and_stds):
+        folder = tmp_path / f"config_{i + 1}"
+        folder.mkdir()
+        results = {
+            "config": {},
+            "avg_validation_score": score,
+            "std_validation_score": std,
+        }
+        (folder / "config_results.json").write_text(json.dumps(results))
+
+    assesser.compute_best_hyperparameters(
+        str(tmp_path), 0, len(scores_and_stds), skip_config_ids=[]
+    )
+
+    winner = json.loads((tmp_path / "winner_config.json").read_text())
+    assert winner["best_config_id"] == best
+
+
 def test_compute_best_hyperparameters_requires_source_for_non_main_metric(
     tmp_path,
 ):
@@ -516,3 +551,87 @@ def test_compute_best_hyperparameters_requires_source_for_non_main_metric(
     )
     with pytest.raises(ValueError, match="must define 'source'"):
         evaluator.Grid(configs_dict)
+
+
+def _grid_assesser(tmp_path, telegram_config=None):
+    """Return an evaluator over two configurations, without training anything."""
+    configs = _structured_grid_config(
+        tmp_path, "fixes", [{"metric": "main_score", "direction": "max"}]
+    )
+    search = evaluator.Grid(configs)
+    search.telegram_config = telegram_config
+    return evaluator.RiskAssesser(
+        1, 1, object, str(tmp_path), "dummy.splits", search, 1, 1, None, 0
+    )
+
+
+def test_telegram_outage_does_not_lose_results(tmp_path, monkeypatch):
+    """Results are stored even when the notification cannot be sent."""
+    attempts = []
+
+    def _offline(url, timeout):
+        attempts.append(timeout)
+        raise evaluator.requests.ConnectionError("offline")
+
+    monkeypatch.setattr(evaluator.requests, "get", _offline)
+    assesser = _grid_assesser(
+        tmp_path,
+        {
+            "bot_token": "TOKEN",
+            "bot_chat_ID": "CHAT",
+            "log_model_selection": True,
+            "log_final_runs": True,
+        },
+    )
+    outer = tmp_path / "MODEL_ASSESSMENT" / "OUTER_FOLD_1"
+    selection = outer / "MODEL_SELECTION"
+    for config_id in (1, 2):
+        folder = selection / f"config_{config_id}"
+        folder.mkdir(parents=True)
+        (folder / "config_results.json").write_text(
+            json.dumps({"config": {}, "avg_validation_score": config_id})
+        )
+    (outer / "final_run1").mkdir()
+    results = {LOSS: {MAIN_LOSS: 1.0}, SCORE: {MAIN_SCORE: 2.0}}
+    atomic_dill_save(
+        (results, results, results, 0.0),
+        outer / "final_run1" / "run_1_results.dill",
+    )
+
+    assesser.compute_best_hyperparameters(str(selection), 0, 2, [])
+    assesser.compute_final_runs_score_per_fold(0)
+    assesser.compute_risk_assessment_result()
+
+    assert len(attempts) == 3 and None not in attempts
+    assert (selection / "winner_config.json").exists()
+    assert (outer / "outer_results.json").exists()
+    assert (tmp_path / "MODEL_ASSESSMENT/assessment_results.json").exists()
+
+
+def test_final_run_without_main_loss_can_be_recovered(tmp_path, monkeypatch):
+    """The progress message must not fail on results without a main loss."""
+    assesser = _grid_assesser(tmp_path)
+    assesser.final_runs_seeds = [[0]]
+    monkeypatch.setattr(
+        assesser,
+        "_create_dataset_getter",
+        lambda outer_k, inner_k: types.SimpleNamespace(
+            outer_k=outer_k, inner_k=inner_k, set_exp_seed=lambda seed: None
+        ),
+    )
+    outer = tmp_path / "MODEL_ASSESSMENT" / "OUTER_FOLD_1"
+    (outer / "MODEL_SELECTION").mkdir(parents=True)
+    (outer / "MODEL_SELECTION" / "winner_config.json").write_text(
+        json.dumps({"best_config_id": 1, "config": {}})
+    )
+    (outer / "final_run1").mkdir()
+    results = {LOSS: {}, SCORE: {"custom": 1.0}}
+    atomic_dill_save(
+        (results, results, results, 0.0),
+        outer / "final_run1" / "run_1_results.dill",
+    )
+
+    assesser.run_final_model(0, debug=False)
+
+    [(run, _)] = assesser.completed_final_runs
+    assert run.is_final and (run.outer_k, run.run_id) == (0, 0)

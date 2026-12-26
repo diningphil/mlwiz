@@ -3,6 +3,7 @@
 Ensures the YAML-defined search space expands to the expected number of configurations.
 """
 
+import random
 from copy import deepcopy
 
 import pytest
@@ -69,6 +70,38 @@ def test_sync_batchnorm_resource_option_requires_a_boolean():
 
     with pytest.raises(ValueError, match="must be a boolean"):
         Grid(config)
+
+
+@pytest.mark.parametrize(
+    "search_method, filepath, space",
+    [
+        (Grid, "tests/evaluation/grid_search.yml", "grid"),
+        (RandomSearch, "tests/evaluation/random_search.yml", "random"),
+    ],
+)
+def test_null_values_are_kept(search_method, filepath, space):
+    """``null`` is a value like any other, also in lists and nested options."""
+    config = deepcopy(load_experiment_config(filepath))
+    config[space].update(
+        scheduler=None, clipper=[None], nested={"a": None, "b": [None]}
+    )
+
+    for run_config in search_method(config).hparams:
+        assert run_config["scheduler"] is None
+        assert run_config["clipper"] is None
+        assert run_config["nested"] == {"a": None, "b": None}
+
+
+def test_random_search_depends_only_on_the_seed():
+    """Every launch samples the same configurations, so it can be resumed."""
+    config = deepcopy(load_experiment_config("tests/evaluation/random_search.yml"))
+    random.seed(1)
+    configurations = RandomSearch(config).hparams
+    random.seed(2)
+    assert RandomSearch(config).hparams == configurations
+
+    config["reproducibility"]["seed"] += 1
+    assert RandomSearch(config).hparams != configurations
 
 
 def test_grid_rejects_conflicting_model_selection_keys():

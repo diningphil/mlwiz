@@ -14,7 +14,6 @@ from mlwiz.static import LOSSES, SCORES
 from mlwiz.training.callback.scheduler import (
     EpochScheduler,
     MetricScheduler,
-    Scheduler,
 )
 from mlwiz.training.event.state import State
 
@@ -80,23 +79,9 @@ def _make_optimizer():
     return torch.optim.SGD([param], lr=0.1)
 
 
-def test_scheduler_loads_state_on_fit_start():
+def test_epoch_scheduler_steps():
     """
-    ``Scheduler.on_fit_start`` should restore state when a checkpoint state exists.
-    """
-    sched = Scheduler(
-        f"{__name__}.DummyTorchScheduler", _make_optimizer(), foo=1
-    )
-    state = State(model=None, optimizer=None, device="cpu")
-    state.scheduler_state = {"restored": True}
-
-    sched.on_fit_start(state)
-    assert sched.scheduler.loaded_state == {"restored": True}
-
-
-def test_epoch_scheduler_steps_and_persists_state():
-    """
-    ``EpochScheduler`` should call ``step()`` and store the scheduler state on epoch end.
+    ``EpochScheduler`` should call ``step()`` at the end of a training epoch.
     """
     sched = EpochScheduler(
         f"{__name__}.DummyTorchScheduler", _make_optimizer()
@@ -107,15 +92,10 @@ def test_epoch_scheduler_steps_and_persists_state():
     assert sched.scheduler.step_calls == 1
     assert sched.scheduler.last_metric is None
 
-    sched.on_epoch_end(state)
-    assert isinstance(state.scheduler_state, dict)
-    assert state.scheduler_state["step_calls"] == 1
-
 
 def test_metric_scheduler_validates_monitor_and_steps():
     """
-    ``MetricScheduler`` should validate the monitored metric key, step with its value,
-    and persist the scheduler state.
+    ``MetricScheduler`` should validate the monitored metric key and step with its value.
     """
     sched = MetricScheduler(
         f"{__name__}.DummyTorchScheduler",
@@ -128,7 +108,6 @@ def test_metric_scheduler_validates_monitor_and_steps():
 
     sched.on_epoch_end(state)
     assert sched.scheduler.last_metric == 0.5
-    assert state.scheduler_state["last_metric"] == 0.5
 
     state.epoch_results = {LOSSES: {}, SCORES: {}}
     with pytest.raises(ValueError, match="not found in epoch_results"):

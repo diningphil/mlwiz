@@ -3,4 +3,4 @@
 Provides utilities for dataset preparation and reproducible experiment orchestration.
 """
 
-__version__ = "1.8.4"
+__version__ = "2.0.0"

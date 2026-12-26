@@ -6,19 +6,16 @@ Includes helper functions for safe and memory-aware checkpoint serialization.
 import copy
 import json
 import os
+import random
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from mlwiz.static import (
     ATOMIC_SAVE_EXTENSION,
-    BEST_EPOCH,
-    EPOCH,
     MODEL_GRAPH_INPUT_SPEC_FILENAME,
-    OPTIMIZER_STATE,
-    SCALER_STATE,
-    SCHEDULER_STATE,
 )
 
 
@@ -121,7 +118,8 @@ def _unsupported_model_graph_input_spec(batch_input: Any) -> dict[str, Any]:
 def atomic_torch_save(data: dict, filepath: str):
     r"""
     Atomically stores a dictionary that can be serialized by
-    :func:`torch.save`, exploiting the atomic :func:`os.replace`.
+    :func:`torch.save`, exploiting the atomic :func:`os.replace`. The data
+    reaches the disk first, so a crash leaves either the old or the new file.
 
     Args:
         data (dict): the dictionary to be stored
@@ -129,7 +127,11 @@ def atomic_torch_save(data: dict, filepath: str):
     """
     try:
         tmp_path = str(filepath) + ATOMIC_SAVE_EXTENSION
-        torch.save(data, tmp_path)
+        Path(filepath).parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp_path, "wb") as stream:
+            torch.save(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(tmp_path, filepath)
     except Exception as e:
         if os.path.exists(tmp_path):
@@ -137,38 +139,57 @@ def atomic_torch_save(data: dict, filepath: str):
         raise e
 
 
-def atomic_save_split_checkpoint(
-    checkpoint: dict,
-    model_filepath: str | os.PathLike,
-    optimizer_filepath: str | os.PathLike,
-):
-    """Atomically save model and resumable optimizer state separately.
-
-    The model payload deliberately excludes optimizer, scheduler, and AMP
-    scaler state so inference and dashboard consumers never deserialize those
-    potentially large tensors.  The optimizer payload is written first and
-    carries the epoch marker needed to diagnose mismatched partial writes.
-
-    Args:
-        checkpoint: Complete in-memory training checkpoint.
-        model_filepath: Existing-compatible model checkpoint filename.
-        optimizer_filepath: Parallel optimizer-state checkpoint filename.
+def to_python(obj, keep_tensors: bool = False):
     """
-    optimizer_keys = (OPTIMIZER_STATE, SCHEDULER_STATE, SCALER_STATE)
-    model_checkpoint = {
-        key: value
-        for key, value in checkpoint.items()
-        if key not in optimizer_keys
-    }
-    optimizer_checkpoint = {
-        key: checkpoint.get(key) for key in optimizer_keys
-    }
-    for epoch_key in (EPOCH, BEST_EPOCH):
-        if epoch_key in checkpoint:
-            optimizer_checkpoint[epoch_key] = checkpoint[epoch_key]
+    Recursively convert tensors and NumPy values to Python numbers and lists.
 
-    atomic_torch_save(optimizer_checkpoint, optimizer_filepath)
-    atomic_torch_save(model_checkpoint, model_filepath)
+    :func:`torch.load` accepts tensors when ``weights_only=True``, but it
+    refuses NumPy values: use ``keep_tensors=True`` for data to be saved.
+    """
+    if torch.is_tensor(obj):
+        if keep_tensors:
+            return obj
+        obj = obj.detach().cpu()
+        return obj.item() if obj.numel() == 1 else obj.tolist()
+    if isinstance(obj, (np.generic, np.ndarray)):
+        return obj.tolist()
+    if isinstance(obj, dict):
+        return {
+            to_python(k, keep_tensors): to_python(v, keep_tensors)
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [to_python(v, keep_tensors) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(to_python(v, keep_tensors) for v in obj)
+    return obj
+
+
+def get_rng_state() -> dict:
+    """Return the state of the global random generators of this process."""
+    return {
+        "python": random.getstate(),
+        "numpy": to_python(np.random.get_state()),
+        "torch": torch.get_rng_state(),
+        # Runs on the CPU must not initialize CUDA.
+        "cuda": (
+            torch.cuda.get_rng_state_all()
+            if torch.cuda.is_initialized()
+            else []
+        ),
+    }
+
+
+def set_rng_state(state: dict):
+    """Restore a state returned by :func:`get_rng_state`."""
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"])
+    # A run may continue with fewer GPUs than before.
+    for device, cuda_state in zip(
+        range(torch.cuda.device_count()), state["cuda"]
+    ):
+        torch.cuda.set_rng_state(cuda_state, device)
 
 
 def clone_to_cpu(obj):

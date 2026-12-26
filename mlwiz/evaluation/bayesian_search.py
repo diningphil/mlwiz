@@ -19,7 +19,7 @@ from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
 from mlwiz.config_loader import validate_experiment_config
-from mlwiz.evaluation.grid import Grid
+from mlwiz.evaluation.grid import Grid, _is_atomic
 from mlwiz.static import (
     ARGS,
     BAYES_SEARCH,
@@ -40,11 +40,6 @@ from mlwiz.static import (
     SYNC_BATCHNORM,
     evaluate_every,
 )
-
-
-def _is_atomic(value: Any) -> bool:
-    """Return ``True`` for scalar config values handled as leaves."""
-    return isinstance(value, (str, int, float, bool)) or value is None
 
 
 @dataclass

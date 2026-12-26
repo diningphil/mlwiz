@@ -101,7 +101,7 @@ If data is missing, report that. Never fill the gap with invented, hard-coded, o
 
 Decide on the figures before a long run, because histories cannot be recovered afterwards:
 
-- `curves` needs `metrics_data.torch`, which is written only when a plotter is configured. With `plotter: null` the figure is empty. Use `mlwiz.training.callback.plotter.Plotter`; set `store_every_N_steps` only if step-level curves are needed.
+- `curves` needs `metrics_data.torch`. Epoch losses and scores are always recorded. For step-level curves, use `mlwiz.training.callback.plotter.Plotter` with `store_every_N_steps`.
 - Model-size plots: log a metric returning the parameter count, or use `derived:parameter_count`.
 - Data-scaling plots: make the data amount a hyperparameter, such as `data_fraction`, then use `sweep` with `fit: power_law`.
 

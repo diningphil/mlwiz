@@ -17,35 +17,32 @@ from mlwiz.exceptions import TerminationRequested
 from mlwiz.log.logger import Logger
 from mlwiz.model.interface import ModelInterface
 from mlwiz.static import (
-    BEST_CHECKPOINT_FILENAME,
     BEST_EPOCH,
-    BEST_OPTIMIZER_CHECKPOINT_FILENAME,
-    EPOCH,
-    LAST_CHECKPOINT_FILENAME,
-    LAST_OPTIMIZER_CHECKPOINT_FILENAME,
-    LAST_RUN_ELAPSED_TIME,
     LOSSES,
     MAIN_LOSS,
     MAIN_SCORE,
     MODEL_STATE,
-    OPTIMIZER_STATE,
-    SCALER_STATE,
-    SCHEDULER_STATE,
+    RUN_PROGRESS,
     SCORES,
-    STOP_TRAINING,
     TEST,
+    TOTAL_BATCHES,
     TRAINING,
     VALIDATION,
 )
 from mlwiz.training.callback.early_stopping import PatienceEarlyStopper
-from mlwiz.training.callback.engine_callback import EngineCallback
-from mlwiz.training.callback.metric import ToyMetric
+from mlwiz.training.callback.engine_callback import (
+    EngineCallback,
+    IterableEngineCallback,
+)
+from mlwiz.training.callback.metric import MeanSquareError, ToyMetric
 from mlwiz.training.callback.optimizer import Optimizer
 from mlwiz.training.callback.plotter import Plotter
-from mlwiz.training.engine import TrainingEngine, fmt
-from mlwiz.training.event.handler import EventHandler
+from mlwiz.training.engine import (
+    DataStreamTrainingEngine,
+    TrainingEngine,
+    fmt,
+)
 from mlwiz.training.profiler import Profiler
-from mlwiz.training.util import atomic_save_split_checkpoint
 
 
 class _EmbeddingModel(ModelInterface):
@@ -70,11 +67,12 @@ class _EmbeddingModel(ModelInterface):
         return out, x
 
 
-class _TerminationRecorder(EventHandler):
+class _TerminationRecorder(Plotter):
     """Callback used to count fit-end and termination hook invocations."""
 
     def __init__(self):
         """Initialize invocation counters."""
+        super().__init__(exp_path=None)
         self.fit_end_calls = 0
         self.termination_calls = 0
 
@@ -334,126 +332,24 @@ def test_on_termination_called_on_normal_end_and_interrupt(tmp_path):
     assert interrupt_recorder.termination_calls == 1
 
 
-def test_split_checkpoint_keeps_optimizer_state_out_of_model_file(tmp_path):
-    """Model checkpoint filenames stay stable while training state is separate."""
-    checkpoint = {
-        EPOCH: 3,
-        MODEL_STATE: {"linear.weight": torch.ones(1, 1)},
-        OPTIMIZER_STATE: {"state": {0: {"momentum_buffer": torch.ones(1)}}},
-        SCHEDULER_STATE: {"last_epoch": 3},
-        SCALER_STATE: {"scale": 1024.0},
-        STOP_TRAINING: False,
-    }
-    model_path = tmp_path / LAST_CHECKPOINT_FILENAME
-    optimizer_path = tmp_path / LAST_OPTIMIZER_CHECKPOINT_FILENAME
+@pytest.mark.parametrize("step", ["set_device", "_restore"])
+def test_errors_before_the_first_epoch_are_logged(tmp_path, monkeypatch, step):
+    """For example, the model may not fit in the memory of the GPU."""
+    recorder = _TerminationRecorder()
+    engine = _make_engine(tmp_path, plotter=recorder)
 
-    atomic_save_split_checkpoint(checkpoint, model_path, optimizer_path)
+    def _fail():
+        """Raise the error of PyTorch."""
+        raise RuntimeError("CUDA out of memory")
 
-    model_payload = torch.load(model_path, weights_only=True)
-    optimizer_payload = torch.load(optimizer_path, weights_only=True)
-    assert model_payload[MODEL_STATE]["linear.weight"].item() == 1.0
-    assert OPTIMIZER_STATE not in model_payload
-    assert SCHEDULER_STATE not in model_payload
-    assert SCALER_STATE not in model_payload
-    assert optimizer_payload[EPOCH] == 3
-    assert optimizer_payload[OPTIMIZER_STATE]["state"][0][
-        "momentum_buffer"
-    ].item() == 1.0
-
-
-def test_engine_callback_writes_parallel_last_checkpoint_files(tmp_path):
-    """Epoch-end checkpointing uses the split artifacts in normal training."""
-    engine = _make_engine(tmp_path)
-    state = engine.state
-    state.update(
-        epoch=0,
-        epoch_results={"losses": {}, "scores": {}},
-        optimizer_state=engine.optimizer.optimizer.state_dict(),
-        scheduler_state=None,
-        scaler_state=None,
-        current_elapsed_time=1.25,
-    )
-
-    EngineCallback(store_last_checkpoint=True).on_epoch_end(state)
-
-    assert (tmp_path / LAST_CHECKPOINT_FILENAME).is_file()
-    assert (tmp_path / LAST_OPTIMIZER_CHECKPOINT_FILENAME).is_file()
-    model_payload = torch.load(
-        tmp_path / LAST_CHECKPOINT_FILENAME, weights_only=True
-    )
-    assert MODEL_STATE in model_payload
-    assert OPTIMIZER_STATE not in model_payload
-
-
-def test_engine_restores_split_and_legacy_optimizer_checkpoints(tmp_path):
-    """New split artifacts and old bundled checkpoints resume identically."""
-    for legacy in (False, True):
-        run_path = tmp_path / ("legacy" if legacy else "split")
-        run_path.mkdir()
-        engine = _make_engine(run_path)
-        model_state = {
-            key: torch.full_like(value, 2.0)
-            for key, value in engine.model.state_dict().items()
-        }
-        optimizer_state = {
-            "state": {},
-            "param_groups": engine.optimizer.optimizer.state_dict()[
-                "param_groups"
-            ],
-        }
-        checkpoint = {
-            EPOCH: 4,
-            MODEL_STATE: model_state,
-            OPTIMIZER_STATE: optimizer_state,
-            SCHEDULER_STATE: None,
-            SCALER_STATE: {"scale": 8.0},
-            STOP_TRAINING: False,
-            LAST_RUN_ELAPSED_TIME: 12.5,
-            LOSSES: {"training_loss": torch.tensor(0.5)},
-            SCORES: {"training_score": torch.tensor(0.75)},
-        }
-        last_path = run_path / LAST_CHECKPOINT_FILENAME
-        if legacy:
-            torch.save(checkpoint, last_path)
-        else:
-            atomic_save_split_checkpoint(
-                checkpoint,
-                last_path,
-                run_path / LAST_OPTIMIZER_CHECKPOINT_FILENAME,
-            )
-
-        best_checkpoint = {
-            BEST_EPOCH: 2,
-            MODEL_STATE: model_state,
-            OPTIMIZER_STATE: optimizer_state,
-            SCHEDULER_STATE: None,
-            SCALER_STATE: None,
-        }
-        best_path = run_path / BEST_CHECKPOINT_FILENAME
-        if legacy:
-            torch.save(best_checkpoint, best_path)
-        else:
-            atomic_save_split_checkpoint(
-                best_checkpoint,
-                best_path,
-                run_path / BEST_OPTIMIZER_CHECKPOINT_FILENAME,
-            )
-
-        engine._restore_checkpoint_and_best_results(
-            last_path, best_path, zero_epoch=False
+    monkeypatch.setattr(engine, step, _fail)
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        engine.train(
+            train_loader=None,
+            logger=Logger(tmp_path / "experiment.log", "a", debug=False),
         )
-
-        assert engine.state.initial_epoch == 5
-        assert engine.state.current_elapsed_time == pytest.approx(12.5)
-        assert engine.state.epoch_results[LOSSES]["training_loss"].item() == 0.5
-        assert engine.state.epoch_results[SCORES]["training_score"].item() == 0.75
-        assert engine.state.optimizer_state == optimizer_state
-        assert engine.state.scaler_state == {"scale": 8.0}
-        assert engine.state.best_epoch_results[OPTIMIZER_STATE] == optimizer_state
-        assert all(
-            torch.equal(value, model_state[key])
-            for key, value in engine.model.state_dict().items()
-        )
+    assert recorder.termination_calls == 1
+    assert "CUDA out of memory" in (tmp_path / "experiment.log").read_text()
 
 
 @pytest.mark.parametrize("elapsed_days,previous_days", [(8, 0), (2, 6)])
@@ -463,14 +359,14 @@ def test_week_timeout_counts_whole_days_and_previous_attempts(
     """An expired week budget skips training and still permits test plotting."""
 
     class FinalEvaluationPlotter(Plotter):
-        """Match SOAP's callback that persists metrics after test inference."""
+        """Match SOAP's callback that records metrics after test inference."""
 
         def on_eval_epoch_end(self, state):
-            """Store epoch metrics during final test evaluation."""
+            """Record epoch metrics during final test evaluation."""
             if state.set == TEST:
                 self.on_epoch_end(state)
 
-    plotter = FinalEvaluationPlotter(str(tmp_path), store_on_disk=True)
+    plotter = FinalEvaluationPlotter(str(tmp_path))
     engine = _make_engine(tmp_path, plotter=plotter)
     engine.state.update(current_elapsed_time=previous_days * 86400)
     monkeypatch.setattr(
@@ -522,3 +418,25 @@ def test_unlimited_training_tracks_time_for_future_resume(tmp_path, monkeypatch)
         should_terminate=lambda: False,
     )
     assert engine.state.current_elapsed_time == 2 * 86400
+
+
+def test_stream_engine_reports_slow_epochs(monkeypatch):
+    """The number of batches of a stream is known at the end of an epoch."""
+    monkeypatch.setattr("mlwiz.training.engine.TIME_DELTA", 0.0)
+    model = _EmbeddingModel()
+    engine = DataStreamTrainingEngine(
+        IterableEngineCallback,
+        model,
+        MeanSquareError(use_as_loss=True),
+        Optimizer(model, "torch.optim.SGD", lr=0.1),
+        ToyMetric(use_as_loss=False),
+    )
+    loader = DataLoader(
+        TensorDataset(torch.ones(6, 1), torch.ones(6, 1)), batch_size=2
+    )
+    messages = []
+
+    engine.train(loader, max_epochs=1, progress_callback=messages.append)
+
+    (message,) = [m for m in messages if m["type"] == RUN_PROGRESS]
+    assert message[TOTAL_BATCHES] == 3 + 1

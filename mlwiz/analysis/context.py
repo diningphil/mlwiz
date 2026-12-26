@@ -20,7 +20,11 @@ from typing import Any, Iterable, Optional
 import pandas as pd
 
 from mlwiz.analysis import artifacts, extract, registry
-from mlwiz.static import EXPERIMENT_MANIFEST_FILENAME, MODEL_ASSESSMENT
+from mlwiz.static import (
+    EXPERIMENT_MANIFEST_FILENAME,
+    METRICS_FILENAME,
+    MODEL_ASSESSMENT,
+)
 
 SPLITS = extract.SPLITS
 GROUP_BASE = ["source", "config", "run", "outer_fold", "quantity"]
@@ -47,7 +51,7 @@ DEFAULT_KEYS = (
 _DATA_AMOUNT = re.compile(r"(data|fraction|subset|samples|examples|size|percent|ratio|amount|budget)", re.IGNORECASE)
 _SIZE = re.compile(r"(?<![a-z])(n_?|num_?)?param(eter)?s(?![a-z])|param(eter)?_count", re.IGNORECASE)
 _STANDARD_RUN_FILES = {
-    artifacts.METRICS_FILENAME,
+    METRICS_FILENAME,
     "best_checkpoint.pth",
     "last_checkpoint.pth",
     "best_optimizer_checkpoint.pth",

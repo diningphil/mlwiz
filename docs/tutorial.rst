@@ -162,7 +162,7 @@ explanation of each field as a comment:
     # if only 1 configuration is selected, any inner model selection will be skipped
     grid:
       model:  # dotted path to model class
-      checkpoint:  # whether to keep a checkpoint of the last epoch to resume training
+      checkpoint:  # whether to save the last checkpoint (to resume training) and the best one
       shuffle:  # whether to shuffle the data
       batch_size:  # batch size (global when DDP is enabled, per-process otherwise)
       epochs:  # number of maximum training epochs
@@ -212,6 +212,7 @@ explanation of each field as a comment:
         args:
           eval_training: False  # if True, re-compute train metrics in eval mode every evaluate_every epochs
           skip_final_training_validation_inference: False  # opt-in reuse of early-stopper metrics; see warning below
+          save_every_N_seconds: 60  # minimum time between two saves of the run
           mixed_precision: False  # set to True to enable torch AMP autocast (CUDA/CPU)
           mixed_precision_dtype: torch.float16  # torch.float16 | torch.bfloat16
 
@@ -228,7 +229,6 @@ explanation of each field as a comment:
             # SYNTAX: (train_,validation_)[name_of_the_scorer_or_loss_to_monitor] -> we can use MAIN_LOSS or MAIN_SCORE
             monitor: validation_main_score
             mode: max  # is best the `max` or the `min` value we are monitoring?
-            checkpoint: True  # store the best checkpoint
 
       # Plotter of metrics
       plotter: mlwiz.training.callback.plotter.Plotter
@@ -611,6 +611,9 @@ Random Search
 Random search is identified by ``random``. Its ``budget`` belongs inside the
 ``random`` section together with the sampled model settings.
 
+The sampled configurations depend only on ``reproducibility.seed``: launching the
+same file again resumes the same search.
+
 We provide different sampling methods:
  * choice --> pick at random from a list of arguments
  * uniform --> pick uniformly from min and max arguments
@@ -944,25 +947,41 @@ This is now the default MLWiz behavior; however, if you want to log test split m
 in the ``TrainingEngine`` (in the experiment configuration file) by setting the argument ``eval_test_every_epoch`` to True.
 
 
-Split checkpoint files and optimizer restore
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Saving and resuming a run
+^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Optimizer checkpoints now include parameter-name metadata (``param_names``) and MLWiz restores optimizer state by
+The :class:`~mlwiz.training.engine.TrainingEngine` saves all the files of a run
+together: after the first epoch, then at the first epoch end once
+``save_every_N_seconds`` have passed (``60`` by default, ``0`` saves at every
+epoch), and when training stops::
+
+    engine:
+      class_name: mlwiz.training.engine.TrainingEngine
+      args:
+        save_every_N_seconds: 60
+
+With ``checkpoint: true``, ``last_checkpoint.pth`` contains everything needed to
+resume: model, optimizer, scheduler, AMP scaler, curves, and random states. It is
+replaced atomically, so a run can be stopped in any way and at any moment, and it
+resumes from the last save. ``best_checkpoint.pth`` contains only the weights and
+the metrics of the best epoch, according to the early stopper.
+
+A resumed run draws the same random numbers as one that was never stopped, for
+example to shuffle the data or for dropout. This covers the global generators of
+Python, NumPy and PyTorch, for each DDP process. It does not cover:
+
+* generators that you create yourself, such as ``numpy.random.default_rng()``
+* data loaders with ``persistent_workers: true``, whose workers start again
+* runs that continue with a different number of DDP processes
+
+Runs left unfinished by MLWiz 1.x cannot be resumed.
+
+Optimizer checkpoints include parameter-name metadata (``param_names``) and MLWiz restores optimizer state by
 matching parameter names whenever possible, instead of relying only on parameter order.
 
 This is particularly useful in dynamic settings where the module declaration order may change between runs
 (for example, enabling/disabling optional blocks, injecting adapters, or refactoring model construction) while parameter
 names remain stable. In those cases, momentum/Adam moments are remapped to the correct tensors when resuming from a checkpoint.
-
-For older checkpoints that do not contain ``param_names``, MLWiz falls back to the legacy order-based loading behavior.
-
-Starting with MLWiz 1.7, ``last_checkpoint.pth`` and ``best_checkpoint.pth``
-contain the model and run metadata only. Optimizer, scheduler, and AMP scaler
-state is saved separately in ``last_optimizer_checkpoint.pth`` and
-``best_optimizer_checkpoint.pth``. This lets inference utilities and the
-dashboard inspect model weights without deserializing large optimizer tensors.
-When a separate optimizer file is absent, resume automatically falls back to
-the state embedded in a pre-1.7 model checkpoint.
 
 
 Executing a specific configuration only (debug only!)
@@ -988,16 +1007,13 @@ experiments. It cannot be used together with ``--execute-config-id``.
 Storing logged metrics on disk
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The ``Plotter`` stores epoch-wise metrics for MLWiz Dashboard in a PyTorch file
-called ``metrics_data.torch``. Storage is enabled by default and the file is
-flushed after every epoch. Set ``store_every_N_epochs`` to a larger positive
-integer to reduce the write frequency, or to ``None`` to flush only when
-training terminates. Epoch metrics remain under the top-level ``losses`` and
-``scores`` keys for compatibility.
+Epoch-wise losses and scores are recorded for every run and saved in a PyTorch
+file called ``metrics_data.torch``, under the ``losses`` and ``scores`` keys.
+The file is written whenever the run is saved, and when it ends or fails.
 
 Training-step histories are opt-in. Set ``store_every_N_steps`` to a positive
-integer to record and flush the current training-batch losses and scores every
-``N`` global optimizer steps::
+integer to also record the training-batch losses and scores every ``N`` global
+optimizer steps::
 
     plotter:
       class_name: mlwiz.training.callback.plotter.Plotter
@@ -1027,10 +1043,7 @@ returns through the selected regions one level at a time. Hover inspection
 continues to use only the points visible in the current region.
 
 When step histories are enabled, the exact global step at each completed epoch
-is also persisted. If training resumes from an epoch checkpoint, samples from a
-later incomplete epoch are removed before that epoch is replayed. The replayed
-samples therefore replace the discarded values at the same global step numbers
-instead of being appended after them.
+is also saved.
 
 
 Loading and storing graphs
@@ -1062,8 +1075,8 @@ According to our configuration file, the results are stored in the ``RESULTS`` f
                 |__ metrics_data.torch  # epoch-wise losses and scores for MLWiz Dashboard
                 |__ experiment.log  # log file with profiling information
                 |__ experiment.err  # uncaught exception tracebacks, when a run fails
-                |__ best_checkpoint.pth  # torch dict holding the "best" checkpoint information according to the early stopper used
-                |__ last_checkpoint.pth  # torch dict holding the checkpoint information of the last epoch (top ``checkpoint`` keyword set to true)
+                |__ best_checkpoint.pth  # torch dict holding the weights and metrics of the best epoch according to the early stopper
+                |__ last_checkpoint.pth  # torch dict holding everything needed to resume the run (top ``checkpoint`` keyword set to true)
                 |__ run_2_results.dill  # dict holding the results of the 2nd final run on the 5th outer fold.
             |__ final_run_3
             |__ MODEL_SELECTION  # files regarding the model selection inside the 5th outer fold
@@ -1091,7 +1104,7 @@ According to our configuration file, the results are stored in the ``RESULTS`` f
 Profiling Information
 -----------------------
 
-Inside each ``experiment.log`` file, you will find training logs and, at the end of each training, the profiler information
+Inside each ``experiment.log`` file, you will find the events of the run (configuration, resumes, stops, errors, final results) and, at the end of each training, the profiler information
 with the per-epoch and total time required by each :class:`~mlwiz.training.event.handler.EventHandler`, provided the
 time spent is non-negligible (threshold specified in the log file).
 If a run crashes with an uncaught exception, the traceback is also appended to ``experiment.err`` in the same run folder.
@@ -1387,8 +1400,6 @@ The MLP example includes a deliberately simple
       # ... model and training settings ...
       plotter:
         - class_name: mlwiz.training.callback.plotter.WidthPlotter
-          args:
-            store_on_disk: true
 
 ``WidthPlotter`` appends one list of layer output widths after each epoch, so
 ``metrics_data.torch`` contains an ``epochs × layers`` ``model_widths``
@@ -1402,8 +1413,8 @@ matrix. Run the example and open the analysis tab with:
 Select **model widths** once and the dashboard creates one card per layer. A
 fixed MLP produces flat width curves; a model that replaces or resizes layers
 during training produces changing curves. A custom plotter can expose other
-families using the same layout, for example by appending a numeric list to
-``self.stored_metrics["layer_norms"]`` at every epoch. Keep the matrix
+families using the same layout, for example by appending a list, NumPy array or
+tensor to ``self.stored_metrics["layer_norms"]`` at every epoch. Keep the matrix
 rectangular across epochs and use ``None`` for an individual missing numeric
 observation rather than changing the number of components.
 

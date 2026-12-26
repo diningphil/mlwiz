@@ -17,7 +17,6 @@ import torch
 import yaml
 
 from mlwiz.static import (
-    LAST_OPTIMIZER_CHECKPOINT_FILENAME,
     MODEL_GRAPH_INPUT_SPEC_FILENAME,
 )
 from mlwiz.ui.dashboard import (
@@ -878,8 +877,8 @@ def test_final_run_siblings_are_loaded_only_for_aggregation(tmp_path):
     }
 
 
-def test_running_model_graph_uses_last_checkpoint_and_manifest(tmp_path):
-    """A live run should reconstruct its latest checkpoint module graph."""
+def test_model_graph_uses_the_requested_checkpoint_and_manifest(tmp_path):
+    """A live run should reconstruct the module graph of either checkpoint."""
     experiment, _, selection_run, _ = _write_fixture_results(tmp_path)
     model = _TinyGraphModel(2, 1, {})
     torch.save(
@@ -916,17 +915,17 @@ def test_running_model_graph_uses_last_checkpoint_and_manifest(tmp_path):
 
     graph = repository.model_graph(relative)
     cached = repository.model_graph(relative)
-    explicit_best = repository.model_graph(relative, checkpoint_kind="best")
+    explicit_last = repository.model_graph(relative, checkpoint_kind="last")
     operators = repository.model_graph(relative, graph_mode="operators")
     cached_operators = repository.model_graph(
         relative, graph_mode="operators"
     )
     info = repository.model_graph_info(relative)
 
-    assert graph["checkpoint"]["kind"] == "last"
+    assert graph["checkpoint"]["kind"] == "best"
     assert graph["checkpoint"]["requested"] == "auto"
     assert set(graph["checkpoint"]["available"]) == {"best", "last"}
-    assert graph["epoch"] == 3
+    assert graph["epoch"] == 1
     assert graph["graph_kind"] == "module"
     assert graph["warning"] is None
     assert {node["id"] for node in graph["nodes"]} >= {
@@ -936,8 +935,8 @@ def test_running_model_graph_uses_last_checkpoint_and_manifest(tmp_path):
         "output",
     }
     assert cached["checkpoint"]["cache_hit"] is True
-    assert explicit_best["checkpoint"]["kind"] == "best"
-    assert explicit_best["epoch"] == 1
+    assert explicit_last["checkpoint"]["kind"] == "last"
+    assert explicit_last["epoch"] == 3
     assert operators["graph_mode"] == "operators"
     assert operators["graph_kind"] == "torch.export ATen operators"
     assert operators["summary"]["operators"] >= 3
@@ -961,7 +960,7 @@ def test_running_model_graph_uses_last_checkpoint_and_manifest(tmp_path):
         if "aten.linear" in node["target"]
     )
     assert cached_operators["checkpoint"]["cache_hit"] is True
-    assert info["checkpoint"]["kind"] == "last"
+    assert info["checkpoint"]["kind"] == "best"
     assert set(info["checkpoint"]["loadable"]) == {"best", "last"}
     assert info["modes"]["operators"]["available"] is True
 
@@ -1044,19 +1043,19 @@ def test_large_operator_graph_prioritizes_computation_nodes(tmp_path, monkeypatc
     assert not any(node["type"] == "Parameter" for node in graph["nodes"])
 
 
-def test_model_graph_never_loads_parallel_optimizer_checkpoint(
+def test_model_graph_prefers_the_checkpoint_without_optimizer(
     tmp_path, monkeypatch
 ):
-    """Dashboard graph inspection deserializes only the lightweight model file."""
+    """Dashboard graph inspection loads only the lightweight best checkpoint."""
     experiment, _, selection_run, _ = _write_fixture_results(tmp_path)
     model = _TinyGraphModel(2, 1, {})
     torch.save(
-        {"epoch": 0, "model_state": model.state_dict()},
-        selection_run / "last_checkpoint.pth",
+        {"best_epoch": 0, "model_state": model.state_dict()},
+        selection_run / "best_checkpoint.pth",
     )
     torch.save(
         {"optimizer_state": {"state": {0: {"buffer": torch.ones(100)}}}},
-        selection_run / LAST_OPTIMIZER_CHECKPOINT_FILENAME,
+        selection_run / "last_checkpoint.pth",
     )
     (selection_run / "model_manifest.json").write_text(
         json.dumps(
@@ -1082,8 +1081,8 @@ def test_model_graph_never_loads_parallel_optimizer_checkpoint(
 
     graph = repository.model_graph(relative)
 
-    assert graph["checkpoint"]["kind"] == "last"
-    assert [path.name for path in loaded_paths] == ["last_checkpoint.pth"]
+    assert graph["checkpoint"]["kind"] == "best"
+    assert [path.name for path in loaded_paths] == ["best_checkpoint.pth"]
 
 
 def test_operator_graph_requires_a_recorded_tensor_input(tmp_path):

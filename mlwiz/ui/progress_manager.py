@@ -988,27 +988,21 @@ class ProgressManager:
             if store:
                 self._store_last_run_message(msg)
 
-            outer_fold = msg.get(OUTER_FOLD)
-            inner_fold = msg.get(INNER_FOLD)
-            config_id = msg.get(CONFIG_ID)
-            run_id = msg.get(RUN_ID)
+            failure_desc = (
+                f"Run failed: run {run_id + 1} for config {config_id + 1} "
+                f"for outer fold {outer_fold + 1}"
+            )
+            if inner_fold is not None:  # None for final runs
+                failure_desc += f", inner fold {inner_fold + 1}"
 
             if self._is_active_view(msg):
                 clear_screen()
                 render_state.reset_area()
-
-                print(
-                    f"Run failed: run {run_id + 1} for config {config_id + 1} for outer fold {outer_fold + 1}, inner fold {inner_fold + 1}... \nMessage: {msg.get('message')}"
-                )
+                print(f"{failure_desc}... \nMessage: {msg.get('message')}")
             else:
-                failure_desc = (
-                    f"Run failed: run {run_id + 1} for config {config_id + 1} "
-                    f"for outer fold {outer_fold + 1}"
+                render_state.failure = (
+                    f"{failure_desc}... Message: {msg.get('message')}"
                 )
-                if inner_fold is not None:
-                    failure_desc += f", inner fold {inner_fold + 1}"
-                failure_desc += f"... Message: {msg.get('message')}"
-                render_state.failure = failure_desc
                 self._render_failure_message()
 
         elif msg_type == END_CONFIG:
@@ -1103,14 +1097,6 @@ class ProgressManager:
             return
         finally:
             self._stop_input_event.set()
-
-    def _cursor_up(self) -> None:
-        """
-        Moves cursor one line up without clearing it.
-        """
-        # Helper for manual rendering path in debug mode.
-        # ANSI: move cursor up one line.
-        self._render_state.append_moves("\033[F")
 
     def _cursor_down(self) -> None:
         """

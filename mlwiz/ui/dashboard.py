@@ -85,13 +85,8 @@ _numbered_directories = artifacts.numbered_directories
 _read_json = artifacts.read_json
 _file_signature = artifacts.file_signature
 _json_safe = artifacts.json_safe
-_numeric_series = artifacts.numeric_series
-_step_epoch_boundaries = artifacts.step_epoch_boundaries
-_inferred_step_epoch_boundaries = artifacts.inferred_step_epoch_boundaries
 _configuration_leaves = artifacts.configuration_leaves
 _unique_configuration_values = artifacts.unique_in_order
-_history_series = artifacts.history_series
-_recorded_epoch_count = artifacts.recorded_epoch_count
 
 
 def _mapping_values_form_cartesian_product(values: list[dict[str, Any]]) -> bool:
@@ -332,11 +327,8 @@ class ResultsRepository:
             raise ValueError("Checkpoint must be 'auto', 'best', or 'last'.")
         if graph_mode not in _GRAPH_MODES:
             raise ValueError("Graph mode must be 'architecture' or 'operators'.")
-        preferred = (
-            [BEST_CHECKPOINT_FILENAME, LAST_CHECKPOINT_FILENAME]
-            if status == "completed"
-            else [LAST_CHECKPOINT_FILENAME, BEST_CHECKPOINT_FILENAME]
-        )
+        # The best checkpoint is smaller: it does not contain the optimizer.
+        preferred = [BEST_CHECKPOINT_FILENAME, LAST_CHECKPOINT_FILENAME]
         if checkpoint_kind == "auto":
             checkpoint = next(
                 (
@@ -454,7 +446,7 @@ class ResultsRepository:
             loadable,
             cache_limit,
         ) = self._model_graph_context(relative_path)
-        preference = ["best", "last"] if status == "completed" else ["last", "best"]
+        preference = ["best", "last"]
         default_kind = next((kind for kind in preference if kind in available), None)
         operators_available, operators_reason = self._operator_graph_available(
             run_folder, cache_limit

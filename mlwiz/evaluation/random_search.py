@@ -3,10 +3,14 @@
 The :class:`~mlwiz.evaluation.random_search.RandomSearch` class samples configurations from a YAML-defined search space.
 """
 
+import random
 from copy import deepcopy
 
+import numpy as np
+import torch
+
 from mlwiz.config_loader import validate_experiment_config
-from mlwiz.evaluation.grid import Grid
+from mlwiz.evaluation.grid import Grid, _is_atomic
 from mlwiz.util import s2c
 from mlwiz.static import (
     ARGS,
@@ -58,17 +62,22 @@ class RandomSearch(Grid):
 
     def _gen_helper(self, cfgs_dict: dict) -> Iterator[Dict[str, Any]]:
         r"""
-        Takes a dictionary of key:list pairs and computes all possible
-        combinations.
+        Samples ``budget`` configurations. They depend only on the seed of the
+        experiment, so an interrupted search resumes with the same ones.
 
         Returns:
-            A list of all possible configurations in the form of dictionaries
+            An iterator over the sampled configurations
         """
+        seed = self.seed if self.seed is not None else 42
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+
         for _ in range(self.budget):
             result = {}
             for key, values in cfgs_dict.items():
                 # BASE CASE: key is associated to an atomic value
-                if type(values) in [str, int, float, bool, None]:
+                if _is_atomic(values):
                     result[key] = values
                 # DICT CASE: call _dict_helper on this dict
                 elif isinstance(values, dict):
@@ -99,7 +108,7 @@ class RandomSearch(Grid):
         Returns:
             A dictionary
         """
-        if type(configs) in [str, int, float, bool, None]:
+        if _is_atomic(configs):
             return configs
 
         if SAMPLE_METHOD in configs:
@@ -107,7 +116,7 @@ class RandomSearch(Grid):
 
         for key, values in configs.items():
             # BASE CASE: key is associated to an atomic value
-            if type(values) in [str, int, float, bool, None]:
+            if _is_atomic(values):
                 configs[key] = values
             elif isinstance(values, dict):
                 configs[key] = self._dict_helper(configs[key])
