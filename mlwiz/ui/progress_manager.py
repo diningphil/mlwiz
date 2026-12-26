@@ -1098,14 +1098,6 @@ class ProgressManager:
         finally:
             self._stop_input_event.set()
 
-    def _cursor_up(self) -> None:
-        """
-        Moves cursor one line up without clearing it.
-        """
-        # Helper for manual rendering path in debug mode.
-        # ANSI: move cursor up one line.
-        self._render_state.append_moves("\033[F")
-
     def _cursor_down(self) -> None:
         """
         Moves cursor one line down without adding a newline.

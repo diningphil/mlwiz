@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from mlwiz.ui.dashboard import ResultsRepository, _recorded_epoch_count
+from mlwiz.analysis.artifacts import recorded_epoch_count
+from mlwiz.ui.dashboard import ResultsRepository
 from tests.ui.test_curve_extrema import run_node
 
 APP = Path(__file__).parents[2] / "mlwiz/ui/web_assets/app.js"
@@ -45,7 +46,7 @@ def test_layer_values_do_not_inflate_epochs_or_step_boundaries(
     )
     details = ResultsRepository(tmp_path).details("final_run1")
     assert details["errors"] == []
-    assert _recorded_epoch_count(details["series"]) == epochs
+    assert recorded_epoch_count(details["series"]) == epochs
     step = next(item for item in details["series"] if item["unit"] == "step")
     assert [entry["epoch"] for entry in step["epoch_boundaries"]] == list(
         range(1, epochs + 1)
@@ -104,4 +105,4 @@ def test_epoch_layer_matrices_still_produce_one_curve_per_layer(tmp_path):
     series = ResultsRepository(tmp_path).details("final_run1")["series"]
     assert len(series) == 5
     assert all(len(item["values"]) == 2 for item in series)
-    assert _recorded_epoch_count(series) == 2
+    assert recorded_epoch_count(series) == 2
