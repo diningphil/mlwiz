@@ -109,6 +109,9 @@ If you wrote custom classes:
   the results of different hyperparameters
 - metrics whose name contains `main_loss` or `main_score`, such as `domain_loss`,
   no longer stop the evaluation with a `KeyError`
+- `config_results.json`, `winner_config.json` and `outer_results.json` contain the
+  averages of the main loss and score only once. Before, they were also saved
+  under keys such as `avg_validation__loss`
 - random search keeps `null` values, such as `scheduler: null`, instead of
   dropping them or crashing
 - a DDP run that fails reports the error of the process that failed instead of

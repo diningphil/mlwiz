@@ -1482,8 +1482,9 @@ class RiskAssesser:
                 prefix, suffix = f"{set_type}_", f"_{kind}"
                 set_results[kind] = {main: results_dict[prefix + kind]}
                 for key, value in results_dict.items():
-                    if key.startswith(prefix) and key.endswith(suffix):
-                        name = key[len(prefix) : -len(suffix)]
+                    name = key[len(prefix) : -len(suffix)]
+                    # The main metric has no name, and is already stored.
+                    if name and key.startswith(prefix) and key.endswith(suffix):
                         set_results[kind][name] = value
             return set_results
 

@@ -235,6 +235,22 @@ def test_every_run_is_executed_once_with_its_folds_and_seed(
     assert {run[:2]: run[2] for run in executed} == expected
 
 
+def test_config_results_contain_each_metric_once(tmp_path):
+    """The main loss and score must not appear under other names too."""
+    _evaluate(tmp_path, "grid", debug=True)
+
+    for path in tmp_path.rglob("config_results.json"):
+        results = json.loads(path.read_text())
+        expected = {
+            f"{split}_{metric}"
+            for split in ("training", "validation")
+            for metric in ("loss", "score", "aux_loss", "aux_score")
+        }
+        averages = {key[4:] for key in results if key.startswith("avg_")}
+        assert averages == expected
+        assert all(set(fold) == expected for fold in results["folds"])
+
+
 @pytest.mark.parametrize("search", ["grid", "bayes"])
 def test_debug_mode_gives_the_same_results(tmp_path, search):
     """Debug mode changes how runs are executed, not their results."""
