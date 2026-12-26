@@ -6,6 +6,7 @@ Includes helper functions for safe and memory-aware checkpoint serialization.
 import copy
 import json
 import os
+import random
 from pathlib import Path
 from typing import Any
 
@@ -153,6 +154,33 @@ def numpy_to_python(obj):
     if isinstance(obj, tuple):
         return tuple(numpy_to_python(v) for v in obj)
     return obj
+
+
+def get_rng_state() -> dict:
+    """Return the state of the global random generators of this process."""
+    return {
+        "python": random.getstate(),
+        "numpy": numpy_to_python(np.random.get_state()),
+        "torch": torch.get_rng_state(),
+        # Runs on the CPU must not initialize CUDA.
+        "cuda": (
+            torch.cuda.get_rng_state_all()
+            if torch.cuda.is_initialized()
+            else []
+        ),
+    }
+
+
+def set_rng_state(state: dict):
+    """Restore a state returned by :func:`get_rng_state`."""
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"])
+    # A run may continue with fewer GPUs than before.
+    for device, cuda_state in zip(
+        range(torch.cuda.device_count()), state["cuda"]
+    ):
+        torch.cuda.set_rng_state(cuda_state, device)
 
 
 def clone_to_cpu(obj):

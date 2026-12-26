@@ -961,10 +961,18 @@ epoch), and when training stops::
         save_every_N_seconds: 60
 
 With ``checkpoint: true``, ``last_checkpoint.pth`` contains everything needed to
-resume: model, optimizer, scheduler, AMP scaler, and curves. It is replaced
-atomically, so a run can be stopped in any way and at any moment, and it resumes
-from the last save. ``best_checkpoint.pth`` contains only the weights and the
-metrics of the best epoch, according to the early stopper.
+resume: model, optimizer, scheduler, AMP scaler, curves, and random states. It is
+replaced atomically, so a run can be stopped in any way and at any moment, and it
+resumes from the last save. ``best_checkpoint.pth`` contains only the weights and
+the metrics of the best epoch, according to the early stopper.
+
+A resumed run draws the same random numbers as one that was never stopped, for
+example to shuffle the data or for dropout. This covers the global generators of
+Python, NumPy and PyTorch, for each DDP process. It does not cover:
+
+* generators that you create yourself, such as ``numpy.random.default_rng()``
+* data loaders with ``persistent_workers: true``, whose workers start again
+* runs that continue with a different number of DDP processes
 
 Runs left unfinished by MLWiz 1.x cannot be resumed.
 

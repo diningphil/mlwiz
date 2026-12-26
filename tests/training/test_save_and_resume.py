@@ -1,5 +1,6 @@
 """A run stopped at any moment must resume exactly from its last save."""
 
+import random
 import shutil
 from datetime import timedelta
 from pathlib import Path
@@ -7,10 +8,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from torch.utils.data import DataLoader, TensorDataset
+import torch.multiprocessing as mp
+from torch.utils.data import DataLoader, DistributedSampler, TensorDataset
 
 import mlwiz.training.engine as engine_module
 from mlwiz.exceptions import TerminationRequested
+from mlwiz.log.logger import Logger
 from mlwiz.static import (
     ATOMIC_SAVE_EXTENSION,
     BEST_CHECKPOINT_FILENAME,
@@ -20,6 +23,7 @@ from mlwiz.static import (
     LOSSES,
     METRICS_FILENAME,
     MODEL_STATE,
+    RNG_STATES,
 )
 from mlwiz.training.callback.early_stopping import PatienceEarlyStopper
 from mlwiz.training.callback.engine_callback import EngineCallback
@@ -33,23 +37,39 @@ EPOCHS = 5
 
 
 class _Model(torch.nn.Module):
-    """Linear regression returning predictions and embeddings."""
+    """Linear regression with noise from every random generator."""
 
     def __init__(self):
         super().__init__()
         self.linear = torch.nn.Linear(1, 1)
+        self.dropout = torch.nn.Dropout(0.2)
 
     def forward(self, x):
         """Return the prediction and the input."""
+        if self.training:
+            noise = 0.1 * (random.random() + np.random.rand())
+            return self.linear(self.dropout(x)) + noise, x
         return self.linear(x), x
 
 
+class _Plotter(WidthPlotter):
+    """Draw random numbers when the training starts, also when it resumes."""
+
+    def on_fit_start(self, state):
+        """Change the state of the random generators."""
+        random.random(), np.random.rand(), torch.rand(1)
+
+
 def _make_engine(
-    folder, mode="min", patience=100, plotter_class=WidthPlotter, **kwargs
+    folder, mode="min", patience=100, plotter_class=_Plotter, **kwargs
 ):
     """Build an engine that uses every kind of state that must be saved."""
+    random.seed(0)
+    np.random.seed(0)
     torch.manual_seed(0)
     model = _Model()
+    if torch.distributed.is_initialized():
+        model = torch.nn.parallel.DistributedDataParallel(model)
     optimizer = Optimizer(model, "torch.optim.Adam", lr=0.1)
     return engine_module.TrainingEngine(
         EngineCallback,
@@ -72,10 +92,15 @@ def _make_engine(
 
 
 def _train(engine, should_terminate=lambda: False, **kwargs):
-    """Train on a small deterministic dataset."""
-    x = torch.linspace(-1, 1, 16).unsqueeze(1)
-    loader = DataLoader(TensorDataset(x, 3 * x + 1), batch_size=4)
-    engine.train(
+    """Train on a small dataset, in a different order at every epoch."""
+    x = torch.linspace(-1, 1, 15).unsqueeze(1)
+    dataset = TensorDataset(x, 3 * x + 1)
+    if torch.distributed.is_initialized():
+        options = {"sampler": DistributedSampler(dataset)}
+    else:
+        options = {"shuffle": True}
+    loader = DataLoader(dataset, batch_size=4, **options)
+    return engine.train(
         loader,
         loader,
         **{"max_epochs": EPOCHS, **kwargs},
@@ -147,6 +172,52 @@ def test_resume_after_a_kill_at_any_moment(
     for killed_run in killed_runs:
         _train(_make_engine(killed_run, **options))
         assert _result(killed_run) == expected, killed_run
+
+
+def _train_on_two_ranks(rank, folder):
+    """Compare a resumed run with an uninterrupted one on each DDP rank."""
+    torch.distributed.init_process_group(
+        "gloo", init_method=f"file://{folder}/ddp", rank=rank, world_size=2
+    )
+    outcomes = []
+    # The last launch has no epochs left, and only evaluates the final model.
+    for name, launches in (("whole", [4]), ("resumed", [2, 4, 4])):
+        for max_epochs in launches:
+            engine = _make_engine(Path(folder, name))
+            if rank == 1:  # From now on, the ranks have different states.
+                random.random(), np.random.rand(), torch.rand(1)
+            results = _train(engine, max_epochs=max_epochs)
+        draws = (random.random(), np.random.rand(), torch.rand(1))
+        outcomes.append((results, draws))
+    assert outcomes[0] == outcomes[1]
+    torch.distributed.destroy_process_group()
+
+
+def test_ddp_runs_resume_exactly(tmp_path):
+    """Each rank continues with its own random numbers and data order."""
+    mp.spawn(_train_on_two_ranks, args=(str(tmp_path),), nprocs=2)
+
+    states = _load(tmp_path / "whole", LAST_CHECKPOINT_FILENAME)[RNG_STATES]
+    assert len(states) == 2
+    assert states[0]["python"] != states[1]["python"]
+    assert _result(tmp_path / "resumed") == _result(tmp_path / "whole")
+
+
+@pytest.mark.parametrize("processes", [0, 2])
+def test_resume_with_another_number_of_processes(tmp_path, processes):
+    """The random states do not fit, but the run must continue."""
+    _train(_make_engine(tmp_path), max_epochs=2)
+    path = tmp_path / LAST_CHECKPOINT_FILENAME
+    last = _load(tmp_path, LAST_CHECKPOINT_FILENAME)
+    last[RNG_STATES] *= processes
+    torch.save(last, path)
+
+    logger = Logger(tmp_path / "experiment.log", "a", debug=False)
+    _train(_make_engine(tmp_path), logger=logger)
+
+    assert _load(tmp_path, LAST_CHECKPOINT_FILENAME)[EPOCH] == EPOCHS - 1
+    log = (tmp_path / "experiment.log").read_text()
+    assert f"{processes} random states were saved" in log
 
 
 def test_saves_only_when_the_interval_has_passed(tmp_path, monkeypatch):

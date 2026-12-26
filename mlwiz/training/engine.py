@@ -32,6 +32,7 @@ from mlwiz.static import (
     MODE,
     MODEL_STATE,
     OPTIMIZER_STATE,
+    RNG_STATES,
     RUN_COMPLETED,
     RUN_PROGRESS,
     SCALER_STATE,
@@ -60,12 +61,16 @@ from mlwiz.training.event.state import State
 from mlwiz.training.profiler import Profiler
 from mlwiz.training.util import (
     atomic_torch_save,
+    get_rng_state,
     numpy_to_python,
     record_model_graph_input_spec,
+    set_rng_state,
 )
 from mlwiz.training.distributed import (
     dist_is_initialized as _dist_is_initialized,
+    gather as _gather,
     is_main_process as _is_main_process,
+    rank_and_world_size as _rank_and_world_size,
     unwrap_model as _unwrap_model,
 )
 from mlwiz.util import s2c
@@ -315,6 +320,7 @@ class TrainingEngine(EventDispatcher):
         """
         # state_dict() may synchronize DDP models, so every rank must call it.
         model_state = _unwrap_model(self.model).state_dict()
+        rng_states = _gather(get_rng_state())
         if self.checkpoint and _is_main_process():
             # The best goes first: the last checkpoint must never refer to a
             # best epoch that is not on disk yet.
@@ -345,6 +351,7 @@ class TrainingEngine(EventDispatcher):
                     STORED_METRICS: numpy_to_python(
                         self.plotter.stored_metrics
                     ),
+                    RNG_STATES: rng_states,
                 },
                 Path(self.exp_path, LAST_CHECKPOINT_FILENAME),
             )
@@ -358,13 +365,18 @@ class TrainingEngine(EventDispatcher):
                 Path(self.exp_path, METRICS_FILENAME),
             )
 
-    def _restore(self):
-        """Continue from the last save, if there is one."""
+    def _restore(self) -> Optional[dict]:
+        """
+        Continue from the last save, if there is one.
+
+        Returns:
+            the state of the random generators to set before the next epoch
+        """
         if not self.checkpoint:
-            return
+            return None
         path = Path(self.exp_path, LAST_CHECKPOINT_FILENAME)
         if not path.exists():
-            return
+            return None
 
         last = torch.load(path, map_location="cpu", weights_only=True)
         if STORED_METRICS not in last:
@@ -395,6 +407,17 @@ class TrainingEngine(EventDispatcher):
                 )
             )
         self._log(f"START AGAIN FROM EPOCH {self.state.initial_epoch}")
+
+        rank, world_size = _rank_and_world_size()
+        rng_states = last.get(RNG_STATES, [])
+        if len(rng_states) != world_size:
+            self._log(
+                "The results may differ from those of a run that was never "
+                f"stopped: {len(rng_states)} random states were saved, but "
+                f"{world_size} processes need one."
+            )
+            return None
+        return rng_states[rank]
 
     def _check_termination(self):
         """
@@ -695,6 +718,12 @@ class TrainingEngine(EventDispatcher):
             flags = flags.tolist()
         return [bool(flag) for flag in flags]
 
+    def _set_sampler_epoch(self, loader: DataLoader):
+        """Make all DDP ranks shuffle the data in the order of this epoch."""
+        sampler = getattr(loader, "sampler", None)
+        if isinstance(sampler, DistributedSampler):
+            sampler.set_epoch(self.state.epoch)
+
     def _evaluate_epoch(
         self,
         loaders: Dict[str, Optional[DataLoader]],
@@ -904,7 +933,7 @@ class TrainingEngine(EventDispatcher):
         self.set_device()
         # Final-evaluation callbacks also need this when no epoch runs.
         self.state.update(epoch_results={LOSSES: {}, SCORES: {}})
-        self._restore()
+        rng_state = self._restore()
 
         try:
             self._check_termination()
@@ -914,6 +943,12 @@ class TrainingEngine(EventDispatcher):
             _notify_progress(START_CONFIG, {TOTAL_EPOCHS: max_epochs})
 
             last_run_elapsed_time = self.state.current_elapsed_time
+
+            # Not earlier: the callbacks above may draw random numbers.
+            if rng_state is not None:
+                set_rng_state(rng_state)
+            # If no epoch is left, the final evaluation follows the last one.
+            self._set_sampler_epoch(train_loader)
 
             self._last_epoch_time = time.time()
             next_save_time = time.monotonic()
@@ -944,8 +979,7 @@ class TrainingEngine(EventDispatcher):
                 self._dispatch(EventHandler.ON_EPOCH_START, self.state)
 
                 self.state.update(set=TRAINING)
-                if isinstance(getattr(train_loader, "sampler", None), DistributedSampler):
-                    train_loader.sampler.set_epoch(epoch)
+                self._set_sampler_epoch(train_loader)
                 train_loss, train_score = self._train(train_loader, _notify_progress)
 
                 # Update state with epoch results

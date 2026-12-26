@@ -63,8 +63,8 @@ If you wrote custom classes:
   `save_every_N_seconds` (default `60`; `0` saves at every epoch), and when
   training stops. Curves are also saved when a run fails
 - `last_checkpoint.pth` contains everything needed to resume, including the
-  curves, and is replaced in one step, so its parts always belong to the same
-  epoch
+  curves and the random states, and is replaced in one step, so its parts always
+  belong to the same epoch
 - losses and scores are recorded even when no plotter is configured
 - `experiment.log` contains only events (configuration, resumes, stops, errors,
   final results, profiler report), written immediately
@@ -89,6 +89,12 @@ If you wrote custom classes:
 
 - runs killed while saving no longer resume with missing or repeated epochs in
   their curves, or fail because the model and optimizer files disagree
+- a resumed run continues with the same random numbers, so it gives the results of
+  a run that was never stopped. Before, it started again from its seed, which
+  changed the order of the data (with `shuffle: true`), dropout and random
+  transforms. The tutorial lists the few exceptions
+- relaunching a DDP run that was stopped after its last epoch gives the same final
+  training metrics; before, they were computed on differently shuffled data
 - restarting a run with `checkpoint: false` no longer adds its curves to the old
   ones
 - `eval_test_every_epoch` in `engine.args` now works. It was documented but had no
