@@ -4,7 +4,7 @@ The :class:`~mlwiz.evaluation.grid.Grid` class enumerates all combinations from 
 """
 
 from copy import deepcopy
-from typing import List
+from typing import Any, List
 
 from mlwiz.config_loader import validate_experiment_config
 from mlwiz.evaluation.util import normalize_selection_criteria
@@ -29,6 +29,11 @@ from mlwiz.static import (
     SYNC_BATCHNORM,
     evaluate_every,
 )
+
+
+def _is_atomic(value: Any) -> bool:
+    """Return ``True`` for scalar config values handled as leaves."""
+    return isinstance(value, (str, int, float, bool)) or value is None
 
 
 class Grid:
@@ -159,13 +164,7 @@ class Grid:
             first_key_values = cfgs_dict[param]
 
             # BASE CASE: key is associated to an atomic value
-            if (
-                isinstance(first_key_values, str)
-                or isinstance(first_key_values, int)
-                or isinstance(first_key_values, float)
-                or isinstance(first_key_values, bool)
-                or first_key_values is None
-            ):
+            if _is_atomic(first_key_values):
                 # print(f'FIRST loop {first_key_values}')
                 result[param] = first_key_values
 
@@ -214,13 +213,7 @@ class Grid:
         hyper-parameter.
         """
         for value in values:
-            if (
-                isinstance(value, str)
-                or isinstance(value, int)
-                or isinstance(value, float)
-                or isinstance(value, bool)
-                or value is None
-            ):
+            if _is_atomic(value):
                 yield value
             elif isinstance(value, dict):
                 for cfg in self._gen_helper(value):

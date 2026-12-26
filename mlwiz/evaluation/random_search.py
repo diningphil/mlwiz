@@ -6,7 +6,7 @@ The :class:`~mlwiz.evaluation.random_search.RandomSearch` class samples configur
 from copy import deepcopy
 
 from mlwiz.config_loader import validate_experiment_config
-from mlwiz.evaluation.grid import Grid
+from mlwiz.evaluation.grid import Grid, _is_atomic
 from mlwiz.util import s2c
 from mlwiz.static import (
     ARGS,
@@ -68,7 +68,7 @@ class RandomSearch(Grid):
             result = {}
             for key, values in cfgs_dict.items():
                 # BASE CASE: key is associated to an atomic value
-                if type(values) in [str, int, float, bool, None]:
+                if _is_atomic(values):
                     result[key] = values
                 # DICT CASE: call _dict_helper on this dict
                 elif isinstance(values, dict):
@@ -99,7 +99,7 @@ class RandomSearch(Grid):
         Returns:
             A dictionary
         """
-        if type(configs) in [str, int, float, bool, None]:
+        if _is_atomic(configs):
             return configs
 
         if SAMPLE_METHOD in configs:
@@ -107,7 +107,7 @@ class RandomSearch(Grid):
 
         for key, values in configs.items():
             # BASE CASE: key is associated to an atomic value
-            if type(values) in [str, int, float, bool, None]:
+            if _is_atomic(values):
                 configs[key] = values
             elif isinstance(values, dict):
                 configs[key] = self._dict_helper(configs[key])

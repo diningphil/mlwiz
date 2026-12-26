@@ -745,7 +745,7 @@ class TrainingEngine(EventDispatcher):
 
             self._dispatch(EventHandler.ON_FIT_START, self.state)
 
-            self.state.update(TOTAL_EPOCHS=max_epochs)
+            self.state.update(total_epochs=max_epochs)
             _notify_progress(START_CONFIG, {TOTAL_EPOCHS: max_epochs})
 
             last_run_elapsed_time = self.state.current_elapsed_time

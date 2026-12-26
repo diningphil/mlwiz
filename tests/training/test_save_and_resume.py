@@ -101,6 +101,14 @@ def _result(folder):
     return curves, weights, last[EPOCH], best[BEST_EPOCH]
 
 
+def test_state_knows_the_requested_epochs(tmp_path):
+    """Callbacks can read how many epochs were requested in this launch."""
+    for max_epochs in (2, 4):
+        engine = _make_engine(tmp_path)
+        _train(engine, max_epochs=max_epochs)
+        assert engine.state.total_epochs == max_epochs
+
+
 @pytest.mark.parametrize("evaluate_every", [1, 2])
 @pytest.mark.parametrize("save_every_N_seconds", [0, 60])
 def test_resume_after_a_kill_at_any_moment(
