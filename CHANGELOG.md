@@ -17,6 +17,10 @@ to 1.3% on NFS.
 unfinished by 1.x cannot be resumed: MLWiz stops with an error and does not
 change their files. Finished results open as before.
 
+**Do not launch again a random search started with 1.8**, even a finished one:
+2.0 samples other configurations, and would save them next to the old results.
+Use a new `exp_name` instead.
+
 Update your configuration files. Removed options raise an error:
 
 | 1.8 | 2.0 |
@@ -98,6 +102,9 @@ If you wrote custom classes:
   before the message is sent
 - an evaluation can be restarted when a custom experiment returned no main loss
   or score for a final run; before, it crashed
+- random search samples its configurations with `reproducibility.seed`. Before,
+  every launch sampled different ones, so restarting an interrupted search mixed
+  the results of different hyperparameters
 - random search keeps `null` values, such as `scheduler: null`, instead of
   dropping them or crashing
 - a DDP run that fails reports the error of the process that failed instead of

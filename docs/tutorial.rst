@@ -611,6 +611,9 @@ Random Search
 Random search is identified by ``random``. Its ``budget`` belongs inside the
 ``random`` section together with the sampled model settings.
 
+The sampled configurations depend only on ``reproducibility.seed``: launching the
+same file again resumes the same search.
+
 We provide different sampling methods:
  * choice --> pick at random from a list of arguments
  * uniform --> pick uniformly from min and max arguments
