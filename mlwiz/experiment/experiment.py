@@ -8,7 +8,6 @@ import json
 import os
 import socket
 import threading
-import time
 import traceback
 import faulthandler
 from queue import Empty
@@ -25,6 +24,7 @@ from mlwiz.exceptions import (
     ExperimentTerminated,
     TerminationRequested,
 )
+from mlwiz.data.provider import DataProvider
 from mlwiz.evaluation.config import Config
 from mlwiz.util import return_class_and_args, s2c
 from mlwiz.model.interface import ModelInterface
@@ -46,13 +46,6 @@ def _find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-def _to_dotted_path(obj) -> str:
-    """
-    Return the dotted path for a class/function object.
-    """
-    return f"{obj.__module__}.{obj.__qualname__}"
 
 
 def _to_queue_safe(obj):
@@ -78,119 +71,58 @@ def _to_queue_safe(obj):
 def _ddp_worker(
     rank: int,
     world_size: int,
-    mode: str,
-    experiment_spec,
-    dataset_getter_spec,
-    training_timeout_seconds,
-    logger_spec,
     master_port: int,
+    run_method: str,
+    experiment_class: Callable[..., "Experiment"],
+    experiment_args: tuple,
+    provider_class: Callable[..., DataProvider],
+    provider_args: tuple,
+    folds_and_seed: tuple,
+    training_timeout_seconds: int,
+    logger: Logger,
     result_queue,
     progress_queue,
     stop_flag,
 ):
     """
-    Worker used by DDP spawn.
+    Execute one rank of a DDP run. Rank 0 sends back the results, or ``None``
+    if the run was stopped. Errors are not caught: ``mp.spawn`` stops the other
+    ranks and raises them again in the parent process.
     """
-    experiment = None
-    rank_log = None
-    res = None
+    dataset_getter = provider_class(*provider_args)
+    outer_k, inner_k, exp_seed = folds_and_seed
+    dataset_getter.set_outer_k(outer_k)
+    dataset_getter.set_inner_k(inner_k)
+    dataset_getter.set_exp_seed(exp_seed)
+
+    # This also sets the random seeds of this process
+    experiment = experiment_class(*experiment_args)
+    # Where to look if a rank crashes without a Python error
+    rank_log = os.path.join(experiment.exp_path, f"ddp_rank_{rank}.log")
+    os.makedirs(experiment.exp_path, exist_ok=True)
+    faulthandler.enable(open(rank_log, "a"))
+
+    experiment._setup_ddp(rank, world_size, master_port)
     try:
-        os.makedirs(experiment_spec["exp_path"], exist_ok=True)
-        rank_log = open(
-            os.path.join(
-                experiment_spec["exp_path"], f"ddp_rank_{rank}.log"
+        results = getattr(experiment, run_method)(
+            dataset_getter,
+            training_timeout_seconds,
+            logger,
+            progress_callback=(
+                progress_queue.put
+                if rank == 0 and progress_queue is not None
+                else None
             ),
-            "a",
+            should_terminate=lambda: bool(stop_flag.value),
+            ddp_rank=rank,
+            ddp_world_size=world_size,
         )
-        faulthandler.enable(rank_log)
-        rank_log.write("DDP worker started.\n")
-        rank_log.flush()
-
-        experiment_class = s2c(experiment_spec["class_name"])
-        experiment = experiment_class(
-            experiment_spec["model_configuration"],
-            experiment_spec["exp_path"],
-            experiment_spec["exp_seed"],
-        )
-
-        dataset_getter_class = s2c(dataset_getter_spec["class_name"])
-        dataset_class = s2c(dataset_getter_spec["dataset_class"])
-        data_loader_class = s2c(dataset_getter_spec["data_loader_class"])
-        dataset_getter = dataset_getter_class(
-            dataset_getter_spec["storage_folder"],
-            dataset_getter_spec["splits_filepath"],
-            dataset_class,
-            data_loader_class,
-            dataset_getter_spec["data_loader_args"],
-            dataset_getter_spec["outer_folds"],
-            dataset_getter_spec["inner_folds"],
-        )
-        dataset_getter.set_outer_k(dataset_getter_spec["outer_k"])
-        dataset_getter.set_inner_k(dataset_getter_spec["inner_k"])
-        dataset_getter.set_exp_seed(dataset_getter_spec["exp_seed"])
-
-        logger = None
-        if logger_spec is not None:
-            logger = Logger(
-                logger_spec["filepath"],
-                logger_spec["mode"],
-                logger_spec["debug"],
-            )
-
-        np.random.seed(experiment_spec["exp_seed"])
-        torch.manual_seed(experiment_spec["exp_seed"])
-        torch.cuda.manual_seed(experiment_spec["exp_seed"])
-        random.seed(experiment_spec["exp_seed"])
-
-        experiment._setup_ddp(rank, world_size, master_port)
-        progress_cb = None
-        if rank == 0 and progress_queue is not None:
-            # Rank 0 forwards progress to parent process.
-            progress_cb = lambda payload: progress_queue.put(payload)
-        should_terminate_cb = lambda: bool(stop_flag.value)
-
-        if mode == "valid":
-            res = experiment._run_valid_impl(
-                dataset_getter,
-                training_timeout_seconds,
-                logger,
-                progress_callback=progress_cb,
-                should_terminate=should_terminate_cb,
-                ddp_rank=rank,
-                ddp_world_size=world_size,
-            )
-        elif mode == "test":
-            res = experiment._run_test_impl(
-                dataset_getter,
-                training_timeout_seconds,
-                logger,
-                progress_callback=progress_cb,
-                should_terminate=should_terminate_cb,
-                ddp_rank=rank,
-                ddp_world_size=world_size,
-            )
-        else:
-            raise ValueError(f"Unsupported DDP mode: {mode}")
     except ExperimentTerminated:
-        res = None
-    except Exception:
-        stop_flag.value = True
-        tb = traceback.format_exc()
-        if rank_log is not None:
-            rank_log.write(tb + "\n")
-            rank_log.flush()
-        res = {"__ddp_error__": tb}
-    finally:
-        if rank == 0:
-            # Keep queue payload plain Python to avoid shared-memory FD issues.
-            result_queue.put(_to_queue_safe(res))
-        try:
-            if experiment is not None:
-                experiment._cleanup_ddp()
-        except Exception:
-            pass
-        if rank_log is not None:
-            rank_log.close()
+        results = None
+    if rank == 0:
+        # Keep queue payload plain Python to avoid shared-memory FD issues.
+        result_queue.put(_to_queue_safe(results))
+    experiment._cleanup_ddp()
 
 
 class Experiment:
@@ -360,12 +292,27 @@ class Experiment:
         # Model-parallel case: params span multiple GPUs, so do not pin.
         return DDP(model)
 
+    def _run(self, run_method: str, *args, **kwargs):
+        """
+        Execute a run, with DDP if several GPUs were requested, and write its
+        errors to ``experiment.err``.
+        """
+        try:
+            if self._should_use_ddp():
+                return self._run_ddp(run_method, *args, **kwargs)
+            return getattr(self, run_method)(*args, **kwargs)
+        except ExperimentTerminated:
+            raise
+        except Exception:
+            self._write_experiment_error(traceback.format_exc())
+            raise
+
     def _run_ddp(
         self,
-        mode: str,
-        dataset_getter,
-        training_timeout_seconds,
-        logger,
+        run_method: str,
+        dataset_getter: DataProvider,
+        training_timeout_seconds: int,
+        logger: Logger,
         progress_callback: Callable[[dict], None] = None,
         should_terminate: Optional[Callable[[], bool]] = None,
     ):
@@ -381,151 +328,77 @@ class Experiment:
             ctx.Queue() if progress_callback is not None else None
         )
         stop_flag = ctx.Value("b", False)
-        master_port = _find_free_port()
-        stop_event = threading.Event()
-        experiment_spec = {
-            "class_name": _to_dotted_path(self.__class__),
-            "model_configuration": self.model_config.config_dict,
-            "exp_path": self.exp_path,
-            "exp_seed": self.exp_seed,
-        }
-        dataset_getter_spec = {
-            "class_name": _to_dotted_path(dataset_getter.__class__),
-            "storage_folder": dataset_getter.storage_folder,
-            "splits_filepath": dataset_getter.splits_filepath,
-            "dataset_class": (
-                dataset_getter.dataset_class
-                if isinstance(dataset_getter.dataset_class, str)
-                else _to_dotted_path(dataset_getter.dataset_class)
-            ),
-            "data_loader_class": (
-                dataset_getter.data_loader_class
-                if isinstance(dataset_getter.data_loader_class, str)
-                else _to_dotted_path(dataset_getter.data_loader_class)
-            ),
-            "data_loader_args": dataset_getter.data_loader_args,
-            "outer_folds": dataset_getter.outer_folds,
-            "inner_folds": dataset_getter.inner_folds,
-            "outer_k": dataset_getter.outer_k,
-            "inner_k": dataset_getter.inner_k,
-            "exp_seed": dataset_getter.exp_seed,
-        }
-        logger_spec = (
-            {
-                "filepath": str(logger.filepath),
-                "mode": logger.mode,
-                "debug": logger.debug,
-            }
-            if logger is not None
-            else None
-        )
+        finished = threading.Event()
 
         def _progress_loop():
-            while not stop_event.is_set():
+            """Forward the progress of rank 0."""
+            while not finished.is_set():
                 try:
-                    payload = progress_queue.get(timeout=0.1)
+                    progress_callback(progress_queue.get(timeout=0.1))
                 except Empty:
                     continue
-                if payload is None:
-                    break
-                if progress_callback is not None:
-                    progress_callback(payload)
 
         def _termination_loop():
-            while not stop_event.is_set():
-                if should_terminate is not None:
-                    try:
-                        if should_terminate():
-                            stop_flag.value = True
-                            break
-                    except Exception:
-                        stop_flag.value = True
-                        break
-                time.sleep(0.2)
+            """Forward a termination request to all ranks."""
+            while not finished.wait(0.2):
+                try:
+                    stop_flag.value = should_terminate()
+                except Exception:
+                    stop_flag.value = True
+                if stop_flag.value:
+                    break
 
-        progress_thread = None
-        termination_thread = None
-        if progress_queue is not None:
-            progress_thread = threading.Thread(
-                target=_progress_loop, daemon=True
-            )
-            progress_thread.start()
+        threads = []
+        if progress_callback is not None:
+            threads.append(threading.Thread(target=_progress_loop, daemon=True))
         if should_terminate is not None:
-            termination_thread = threading.Thread(
-                target=_termination_loop, daemon=True
+            threads.append(
+                threading.Thread(target=_termination_loop, daemon=True)
             )
-            termination_thread.start()
+        for thread in threads:
+            thread.start()
 
         try:
             mp.spawn(
                 _ddp_worker,
                 nprocs=world_size,
-                join=True,
                 args=(
                     world_size,
-                    mode,
-                    experiment_spec,
-                    dataset_getter_spec,
+                    _find_free_port(),
+                    run_method,
+                    self.__class__,
+                    (self.model_config.config_dict, self.exp_path, self.exp_seed),
+                    dataset_getter.__class__,
+                    (
+                        dataset_getter.storage_folder,
+                        dataset_getter.splits_filepath,
+                        dataset_getter.dataset_class,
+                        dataset_getter.data_loader_class,
+                        dataset_getter.data_loader_args,
+                        dataset_getter.outer_folds,
+                        dataset_getter.inner_folds,
+                    ),
+                    (
+                        dataset_getter.outer_k,
+                        dataset_getter.inner_k,
+                        dataset_getter.exp_seed,
+                    ),
                     training_timeout_seconds,
-                    logger_spec,
-                    master_port,
+                    logger,
                     result_queue,
                     progress_queue,
                     stop_flag,
                 ),
             )
-            res = result_queue.get()
-            if isinstance(res, dict) and "__ddp_error__" in res:
-                raise RuntimeError(res["__ddp_error__"])
-            return res
-        except Exception as e:
-            try:
-                res = result_queue.get_nowait()
-                if isinstance(res, dict) and "__ddp_error__" in res:
-                    raise RuntimeError(res["__ddp_error__"]) from e
-            except Exception:
-                pass
-            raise RuntimeError(
-                f"DDP worker exited early. Check rank logs under: {self.exp_path}"
-            ) from e
+            results = result_queue.get()
         finally:
-            stop_event.set()
-            if progress_queue is not None:
-                progress_queue.put(None)
-            if progress_thread is not None:
-                progress_thread.join()
-            if termination_thread is not None:
-                termination_thread.join()
+            finished.set()
+            for thread in threads:
+                thread.join()
 
-    def _return_class_and_args(
-        config: Config, key: str
-    ) -> Tuple[Callable[..., object], dict]:
-        r"""
-        Returns the class and arguments associated to a specific key in the
-        configuration file.
-
-        Args:
-            config: the configuration dictionary
-            key: a string representing a particular class in the
-                configuration dictionary
-
-        Returns:
-            a tuple (class, dict of arguments), or (None, None) if the key
-            is not present in the config dictionary
-        """
-        if key not in config or config[key] is None:
-            return None, None
-        elif isinstance(config[key], str):
-            return s2c(config[key]), {}
-        elif isinstance(config[key], dict):
-            return (
-                s2c(config[key]["class_name"]),
-                config[key]["args"] if "args" in config[key] else {},
-            )
-        else:
-            raise NotImplementedError(
-                "Parameter has not been formatted properly"
-            )
+        if results is None:
+            raise ExperimentTerminated("DDP run terminated.")
+        return results
 
     def create_model(
         self,
@@ -624,46 +497,16 @@ class Experiment:
             else None
         )
 
-        optim_class, optim_args = return_class_and_args(config, "optimizer")
-        optimizer = (
-            optim_class(model=model, **optim_args)
-            if optim_class is not None
-            else None
-        )
+        def _create(key: str, **kwargs):
+            """Instantiate a component, or return ``None`` if it is not set."""
+            component_class, args = return_class_and_args(config, key)
+            if component_class is None:
+                return None
+            return component_class(**{**args, **kwargs})
 
-        sched_class, sched_args = return_class_and_args(config, "scheduler")
-        if sched_args is not None:
-            sched_args["optimizer"] = optimizer.optimizer
-        scheduler = (
-            sched_class(**sched_args) if sched_class is not None else None
-        )
-        # Remove the optimizer obj ow troubles when dumping the config file
-        if sched_args is not None:
-            sched_args.pop("optimizer", None)
-
-        grad_clip_class, grad_clip_args = return_class_and_args(
-            config, "gradient_clipper"
-        )
-        grad_clipper = (
-            grad_clip_class(**grad_clip_args)
-            if grad_clip_class is not None
-            else None
-        )
-
-        early_stop_class, early_stop_args = return_class_and_args(
-            config, "early_stopper"
-        )
-        early_stopper = (
-            early_stop_class(**early_stop_args)
-            if early_stop_class is not None
-            else None
-        )
-
-        plot_class, plot_args = return_class_and_args(config, "plotter")
-        plotter = (
-            plot_class(exp_path=self.exp_path, **plot_args)
-            if plot_class is not None
-            else None
+        optimizer = _create("optimizer", model=model)
+        scheduler = _create(
+            "scheduler", optimizer=getattr(optimizer, "optimizer", None)
         )
 
         engine_class, engine_args = return_class_and_args(config, "engine")
@@ -679,10 +522,10 @@ class Experiment:
             optimizer=optimizer,
             scorer=scorer,
             scheduler=scheduler,
-            early_stopper=early_stopper,
-            gradient_clipper=grad_clipper,
+            early_stopper=_create("early_stopper"),
+            gradient_clipper=_create("gradient_clipper"),
             device=device,
-            plotter=plotter,
+            plotter=_create("plotter", exp_path=self.exp_path),
             exp_path=self.exp_path,
             evaluate_every=evaluate_every,
             checkpoint=config.get("checkpoint", False),
@@ -722,28 +565,14 @@ class Experiment:
             For instance, training_results[SCORE] is a dictionary itself
             with other fields to be used by the evaluator.
         """
-        try:
-            if self._should_use_ddp():
-                return self._run_ddp(
-                    "valid",
-                    dataset_getter,
-                    training_timeout_seconds,
-                    logger,
-                    progress_callback=progress_callback,
-                    should_terminate=should_terminate,
-                )
-            return self._run_valid_impl(
-                dataset_getter,
-                training_timeout_seconds,
-                logger,
-                progress_callback=progress_callback,
-                should_terminate=should_terminate,
-            )
-        except ExperimentTerminated:
-            raise
-        except Exception:
-            self._write_experiment_error(traceback.format_exc())
-            raise
+        return self._run(
+            "_run_valid_impl",
+            dataset_getter,
+            training_timeout_seconds,
+            logger,
+            progress_callback=progress_callback,
+            should_terminate=should_terminate,
+        )
 
     def _run_valid_impl(
         self,
@@ -757,69 +586,21 @@ class Experiment:
     ):
         """
         Internal validation run used by both single-process and DDP paths.
+        It must not load the test set.
         """
-        self._set_worker_device(ddp_rank)
-        batch_size = self._resolve_loader_batch_size(
-            batch_size=self.model_config["batch_size"],
-            ddp_rank=ddp_rank,
-            ddp_world_size=ddp_world_size,
+        options = self._get_loader_options(ddp_rank, ddp_world_size)
+        train_loader = dataset_getter.get_inner_train(**options)
+        val_loader = dataset_getter.get_inner_val(**options)
+
+        train_res, val_res, _ = self._fit(
+            dataset_getter,
+            (train_loader, val_loader, None),
+            training_timeout_seconds,
+            logger,
+            progress_callback,
+            should_terminate,
+            ddp_rank,
         )
-        shuffle = (
-            self.model_config["shuffle"]
-            if "shuffle" in self.model_config
-            else True
-        )
-
-        # Instantiate the Dataset
-        train_loader = dataset_getter.get_inner_train(
-            batch_size=batch_size,
-            shuffle=shuffle,
-            ddp_rank=ddp_rank,
-            ddp_world_size=ddp_world_size,
-        )
-        val_loader = dataset_getter.get_inner_val(
-            batch_size=batch_size,
-            shuffle=shuffle,
-            ddp_rank=ddp_rank,
-            ddp_world_size=ddp_world_size,
-        )
-
-        dim_input_features = dataset_getter.get_dim_input_features()
-        dim_target = dataset_getter.get_dim_target()
-
-        # Instantiate the Model
-        model = self.create_model(
-            dim_input_features, dim_target, self.model_config
-        )
-        model = self._wrap_ddp_model(model, ddp_rank)
-
-        # Instantiate the engine (it handles the training loop and the
-        # inference phase by abstracting the specifics)
-        training_engine = self.create_engine(self.model_config, model)
-
-        try:
-            (
-                train_loss,
-                train_score,
-                val_loss,
-                val_score,
-                _,
-                _,
-            ) = training_engine.train(
-                train_loader=train_loader,
-                validation_loader=val_loader,
-                test_loader=None,
-                max_epochs=self.model_config["epochs"],
-                logger=logger,
-                training_timeout_seconds=training_timeout_seconds,
-                progress_callback=progress_callback,
-                should_terminate=should_terminate,
-            )
-        except TerminationRequested as exc:
-            raise ExperimentTerminated("Validation run terminated.") from exc
-
-        train_res = {LOSS: train_loss, SCORE: train_score}
-        val_res = {LOSS: val_loss, SCORE: val_score}
         return train_res, val_res
 
     def run_test(
@@ -855,28 +636,14 @@ class Experiment:
             For instance, training_results[SCORE] is a dictionary itself with
             other fields to be used by the evaluator.
         """
-        try:
-            if self._should_use_ddp():
-                return self._run_ddp(
-                    "test",
-                    dataset_getter,
-                    training_timeout_seconds,
-                    logger,
-                    progress_callback=progress_callback,
-                    should_terminate=should_terminate,
-                )
-            return self._run_test_impl(
-                dataset_getter,
-                training_timeout_seconds,
-                logger,
-                progress_callback=progress_callback,
-                should_terminate=should_terminate,
-            )
-        except ExperimentTerminated:
-            raise
-        except Exception:
-            self._write_experiment_error(traceback.format_exc())
-            raise
+        return self._run(
+            "_run_test_impl",
+            dataset_getter,
+            training_timeout_seconds,
+            logger,
+            progress_callback=progress_callback,
+            should_terminate=should_terminate,
+        )
 
     def _run_test_impl(
         self,
@@ -891,46 +658,59 @@ class Experiment:
         """
         Internal final run used by both single-process and DDP paths.
         """
+        options = self._get_loader_options(ddp_rank, ddp_world_size)
+        train_loader = dataset_getter.get_outer_train(**options)
+        val_loader = dataset_getter.get_outer_val(**options)
+        test_loader = dataset_getter.get_outer_test(**options)
+
+        return self._fit(
+            dataset_getter,
+            (train_loader, val_loader, test_loader),
+            training_timeout_seconds,
+            logger,
+            progress_callback,
+            should_terminate,
+            ddp_rank,
+        )
+
+    def _get_loader_options(
+        self, ddp_rank: Optional[int], ddp_world_size: int
+    ) -> dict:
+        """
+        Return the arguments shared by all data loaders of a run.
+        """
+        return dict(
+            batch_size=self._resolve_loader_batch_size(
+                batch_size=self.model_config["batch_size"],
+                ddp_rank=ddp_rank,
+                ddp_world_size=ddp_world_size,
+            ),
+            shuffle=self.model_config.get("shuffle", True),
+            ddp_rank=ddp_rank,
+            ddp_world_size=ddp_world_size,
+        )
+
+    def _fit(
+        self,
+        dataset_getter: DataProvider,
+        loaders: tuple,
+        training_timeout_seconds: int,
+        logger: Logger,
+        progress_callback: Optional[Callable[[dict], None]],
+        should_terminate: Optional[Callable[[], bool]],
+        ddp_rank: Optional[int],
+    ) -> Tuple[dict, dict, dict]:
+        """
+        Train a model on the (training, validation, test) loaders and return
+        the results on each of them.
+        """
         self._set_worker_device(ddp_rank)
-        batch_size = self._resolve_loader_batch_size(
-            batch_size=self.model_config["batch_size"],
-            ddp_rank=ddp_rank,
-            ddp_world_size=ddp_world_size,
-        )
-        shuffle = (
-            self.model_config["shuffle"]
-            if "shuffle" in self.model_config
-            else True
-        )
-
-        # Instantiate the Dataset
-        train_loader = dataset_getter.get_outer_train(
-            batch_size=batch_size,
-            shuffle=shuffle,
-            ddp_rank=ddp_rank,
-            ddp_world_size=ddp_world_size,
-        )
-        val_loader = dataset_getter.get_outer_val(
-            batch_size=batch_size,
-            shuffle=shuffle,
-            ddp_rank=ddp_rank,
-            ddp_world_size=ddp_world_size,
-        )
-        test_loader = dataset_getter.get_outer_test(
-            batch_size=batch_size,
-            shuffle=shuffle,
-            ddp_rank=ddp_rank,
-            ddp_world_size=ddp_world_size,
-        )
-
         # Call this after the loaders: the datasets may need to be instantiated
         # with additional parameters
-        dim_input_features = dataset_getter.get_dim_input_features()
-        dim_target = dataset_getter.get_dim_target()
-
-        # Instantiate the Model
         model = self.create_model(
-            dim_input_features, dim_target, self.model_config
+            dataset_getter.get_dim_input_features(),
+            dataset_getter.get_dim_target(),
+            self.model_config,
         )
         model = self._wrap_ddp_model(model, ddp_rank)
 
@@ -938,6 +718,7 @@ class Experiment:
         # inference phase by abstracting the specifics)
         training_engine = self.create_engine(self.model_config, model)
 
+        train_loader, val_loader, test_loader = loaders
         try:
             (
                 train_loss,
@@ -957,9 +738,11 @@ class Experiment:
                 should_terminate=should_terminate,
             )
         except TerminationRequested as exc:
-            raise ExperimentTerminated("Final run terminated.") from exc
+            kind = "Validation" if test_loader is None else "Final"
+            raise ExperimentTerminated(f"{kind} run terminated.") from exc
 
-        train_res = {LOSS: train_loss, SCORE: train_score}
-        val_res = {LOSS: val_loss, SCORE: val_score}
-        test_res = {LOSS: test_loss, SCORE: test_score}
-        return train_res, val_res, test_res
+        return (
+            {LOSS: train_loss, SCORE: train_score},
+            {LOSS: val_loss, SCORE: val_score},
+            {LOSS: test_loss, SCORE: test_score},
+        )
