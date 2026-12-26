@@ -21,6 +21,9 @@ change their files. Finished results open as before.
 2.0 samples other configurations, and would save them next to the old results.
 Use a new `exp_name` instead.
 
+**If you use graphs, install `mlwiz[graph]`** instead of `mlwiz`: PyTorch
+Geometric is now optional.
+
 Update your configuration files. Removed options raise an error:
 
 | 1.8 | 2.0 |
@@ -71,6 +74,8 @@ If you wrote custom classes:
 - the evaluator, the experiment, the metrics, the splitters and the data
   providers no longer contain copies of the same code. Configuration files,
   splits, results and random seeds do not change
+- PyTorch Geometric is needed only for graphs and is installed with
+  `mlwiz[graph]`. Without graphs, every process starts about 0.4 seconds sooner
 - all `engine.args` reach the engine, so a misspelled option raises an error
   instead of being ignored
 - the dashboard shows the model graph of the best checkpoint by default, also

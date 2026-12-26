@@ -1786,10 +1786,14 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "torch" },
-    { name = "torch-geometric" },
     { name = "torchvision" },
     { name = "tqdm" },
     { name = "tueplots" },
+]
+
+[package.optional-dependencies]
+graph = [
+    { name = "torch-geometric" },
 ]
 
 [package.metadata]
@@ -1804,12 +1808,12 @@ requires-dist = [
     { name = "scikit-learn", specifier = ">=1.3.0" },
     { name = "scipy", specifier = ">=1.15.3" },
     { name = "torch", specifier = ">=2.5.0,<2.16" },
-    { name = "torch-geometric", specifier = ">=2.6.0" },
+    { name = "torch-geometric", marker = "extra == 'graph'", specifier = ">=2.6.0" },
     { name = "torchvision", specifier = ">=0.18.1" },
     { name = "tqdm", specifier = ">=4.47.0" },
     { name = "tueplots", specifier = ">=0.2.6" },
 ]
-provides-extras = ["plots"]
+provides-extras = ["graph", "plots"]
 
 [[package]]
 name = "mpmath"

@@ -453,6 +453,9 @@ given splits, and the :class:`DataLoader` that needs to handle such data:
           num_workers: 2
           pin_memory: True  # should be True when device is set to `cuda`
 
+The data loader of PyTorch Geometric is needed only for graphs, and requires ``mlwiz[graph]``. For other data, use
+:class:`torch.utils.data.DataLoader`.
+
 
 Experiment Details
 --------------------

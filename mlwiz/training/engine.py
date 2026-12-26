@@ -9,8 +9,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import time
 import torch
+from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
-from torch_geometric.loader import DataLoader
 
 from mlwiz.exceptions import TerminationRequested
 from mlwiz.log.logger import Logger
