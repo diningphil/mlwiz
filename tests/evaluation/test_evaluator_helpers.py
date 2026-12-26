@@ -17,7 +17,6 @@ import pytest
 
 import mlwiz.evaluation.evaluator as evaluator
 from mlwiz.static import (
-    CONFIG,
     EXPERIMENT_LOGFILE,
     LOSS,
     MAIN_LOSS,
@@ -246,7 +245,7 @@ def test_make_termination_checker_errs_on_safe_side(monkeypatch):
     assert should_terminate() is True
 
 
-def test_run_valid_and_run_test_execute_in_process(tmp_path, monkeypatch):
+def test_run_experiment_executes_in_process(tmp_path, monkeypatch):
     """Execute Ray remote wrappers in-process and assert saved artifacts."""
     monkeypatch.setenv(MLWIZ_RAY_NUM_GPUS_PER_TASK, "0.0")
     monkeypatch.setattr(evaluator.ray, "get", lambda obj: obj)
@@ -347,57 +346,41 @@ def test_run_valid_and_run_test_execute_in_process(tmp_path, monkeypatch):
                 {LOSS: {MAIN_LOSS: 5.0}, SCORE: {MAIN_SCORE: 6.0}},
             )
 
-    run_valid_py = _unwrap_ray_remote(evaluator.run_valid)
-    run_test_py = _unwrap_ray_remote(evaluator.run_test)
+    run_experiment = _unwrap_ray_remote(evaluator.run_experiment)
 
-    fold_folder = tmp_path / "fold"
-    fold_folder.mkdir()
-    valid_out = tmp_path / "valid_results.dill"
+    def _run(name, inner_k):
+        """Execute one run in process and return it with its elapsed time."""
+        run = evaluator.Run(
+            outer_k=0,
+            inner_k=inner_k,
+            config_id=0,
+            run_id=0,
+            config={},
+            seed=0,
+            folder=str(tmp_path / name),
+        )
+        elapsed = run_experiment(
+            run,
+            _Experiment,
+            _DatasetGetter(outer_k=0, inner_k=inner_k),
+            training_timeout_seconds=-1,
+            logger=None,
+            progress_actor=progress_actor,
+        )
+        return run, elapsed
 
-    dataset_getter = _DatasetGetter(outer_k=0, inner_k=1)
-
-    result = run_valid_py(
-        _Experiment,
-        dataset_getter,
-        config={},
-        config_id=0,
-        run_id=0,
-        fold_run_exp_folder=str(fold_folder),
-        fold_run_results_torch_path=str(valid_out),
-        exp_seed=0,
-        training_timeout_seconds=-1,
-        logger=None,
-        progress_actor=progress_actor,
-    )
-
-    assert result[:4] == (0, 1, 0, 0)
-    train_res, val_res, elapsed = dill_load(str(valid_out))
+    run, elapsed = _run("fold", inner_k=1)
+    assert not run.is_final
+    assert elapsed == pytest.approx(3.5)
+    train_res, val_res, elapsed = dill_load(run.results_path)
     assert train_res[LOSS][MAIN_LOSS] == pytest.approx(1.0)
     assert val_res[SCORE][MAIN_SCORE] == pytest.approx(4.0)
     assert elapsed == pytest.approx(3.5)
 
-    final_folder = tmp_path / "final"
-    final_folder.mkdir()
-    test_out = tmp_path / "test_results.dill"
-
-    dataset_getter = _DatasetGetter(outer_k=0, inner_k=None)
-    outer_k, run_id, elapsed = run_test_py(
-        _Experiment,
-        dataset_getter,
-        best_config={CONFIG: {}, "best_config_id": 1},
-        outer_k=0,
-        run_id=0,
-        final_run_exp_path=str(final_folder),
-        final_run_torch_path=str(test_out),
-        exp_seed=0,
-        training_timeout_seconds=-1,
-        logger=None,
-        progress_actor=progress_actor,
-    )
-    assert (outer_k, run_id) == (0, 0)
+    run, elapsed = _run("final", inner_k=None)
+    assert run.is_final
     assert elapsed == pytest.approx(1.0)
-
-    train_res, val_res, test_res, elapsed = dill_load(str(test_out))
+    train_res, val_res, test_res, elapsed = dill_load(run.results_path)
     assert test_res[SCORE][MAIN_SCORE] == pytest.approx(6.0)
     assert elapsed == pytest.approx(1.0)
     assert pushed  # progress updates were forwarded
