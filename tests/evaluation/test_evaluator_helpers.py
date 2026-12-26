@@ -131,6 +131,21 @@ def test_mean_std_ci_matches_numpy():
     assert ci == pytest.approx(1.96 * (values.std() / np.sqrt(len(values))))
 
 
+def test_metric_names_can_contain_those_of_the_main_metrics():
+    """``domain_loss`` contains ``main_loss``, but it is another metric."""
+    results = {
+        LOSS: {"domain_loss": 1.0, MAIN_LOSS: 2.0},
+        SCORE: {"domain_score": 3.0, MAIN_SCORE: 4.0},
+    }
+
+    _, statistics = evaluator._average_results([(results, results, None)])
+
+    assert statistics["validation_domain_loss_loss"] == 1.0
+    assert statistics["validation_loss"] == 2.0
+    assert statistics["validation_domain_score_score"] == 3.0
+    assert statistics["validation_score"] == 4.0
+
+
 def test_push_progress_update_deepcopies_payload():
     """Progress updates should deepcopy payloads before forwarding."""
 

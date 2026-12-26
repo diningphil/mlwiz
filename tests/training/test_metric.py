@@ -8,7 +8,12 @@ from typing import Tuple, List
 import pytest
 import torch
 
-from mlwiz.training.callback.metric import Metric, AdditiveLoss, MultiScore
+from mlwiz.training.callback.metric import (
+    AdditiveLoss,
+    Metric,
+    MultiScore,
+    ToyMetric,
+)
 from mlwiz.training.event.state import State
 
 
@@ -641,3 +646,24 @@ def test_additive_loss_of_the_same_class_with_different_arguments():
     loss.on_training_epoch_end(state)
 
     assert torch.isclose(state.epoch_loss[loss.name], batch_loss)
+
+
+@pytest.mark.parametrize("name", ["main_loss", "main_score"])
+def test_names_of_the_main_metrics_are_reserved(name, monkeypatch):
+    """No metric can take them, also inside a combination of metrics."""
+    path = "mlwiz.training.callback.metric.ToyMetric"
+    metrics = [
+        ToyMetric(use_as_loss=True),
+        ToyMetric(use_as_loss=False),
+        MultiScore(use_as_loss=False, main_scorer=path),
+        AdditiveLoss(use_as_loss=True, first=path),
+    ]
+    for metric in metrics:
+        metric.on_training_epoch_start(None)
+
+    monkeypatch.setattr(ToyMetric, "name", name)
+    for metric in metrics:
+        with pytest.raises(ValueError, match=f"cannot be called '{name}'"):
+            metric.on_training_epoch_start(None)
+        with pytest.raises(ValueError, match=f"cannot be called '{name}'"):
+            metric.on_eval_epoch_start(None)

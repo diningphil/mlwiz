@@ -50,7 +50,9 @@ If you wrote custom classes:
 - **other callbacks**: `state.optimizer_state`, `state.scheduler_state` and
   `state.scaler_state` are removed
 - **metrics**: `self.batch_metrics` is a dictionary with one list per metric
-  name, as it already was in `MultiScore` and `AdditiveLoss`
+  name, as it already was in `MultiScore` and `AdditiveLoss`. No metric can be
+  called `main_loss` or `main_score`: MLWiz uses these names for the main loss
+  and score
 - **code that calls the evaluator**: the internal Ray tasks
   `mlwiz.evaluation.evaluator.run_valid` and `run_test` are replaced by
   `run_experiment`. `Experiment.run_valid` and `run_test` do not change
@@ -105,6 +107,8 @@ If you wrote custom classes:
 - random search samples its configurations with `reproducibility.seed`. Before,
   every launch sampled different ones, so restarting an interrupted search mixed
   the results of different hyperparameters
+- metrics whose name contains `main_loss` or `main_score`, such as `domain_loss`,
+  no longer stop the evaluation with a `KeyError`
 - random search keeps `null` values, such as `scheduler: null`, instead of
   dropping them or crashing
 - a DDP run that fails reports the error of the process that failed instead of

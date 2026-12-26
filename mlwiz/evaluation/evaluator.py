@@ -183,7 +183,7 @@ def _average_results(
             for kind, main in main_metrics
             for split, res in splits
             for key, value in res[kind].items()
-            if main not in key
+            if key != main
         }
         for kind, main in main_metrics:
             for split, res in splits:

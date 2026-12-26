@@ -9,7 +9,7 @@ import torch
 from torch.nn import Module, CrossEntropyLoss, MSELoss, L1Loss
 
 from mlwiz.util import s2c
-from mlwiz.static import ARGS, CLASS_NAME
+from mlwiz.static import ARGS, CLASS_NAME, MAIN_LOSS, MAIN_SCORE
 from mlwiz.training.event.handler import EventHandler
 from mlwiz.training.event.state import State
 
@@ -173,8 +173,18 @@ class Metric(Module, EventHandler):
     def _start_epoch(self):
         """
         Initialize the batch values, predictions and targets of each metric.
+
+        Raises:
+            ValueError: If a metric has a name that MLWiz reserves for the
+                main loss and score.
         """
         names = [metric.name for metric in self._tracked_metrics()]
+        for name in (self.name, *names):
+            if name in (MAIN_LOSS, MAIN_SCORE):
+                raise ValueError(
+                    f"A metric cannot be called '{name}': MLWiz uses this "
+                    "name for the main loss or score. Please rename it."
+                )
         self.batch_metrics = {name: [] for name in names}
         self.y_pred = {name: [] for name in names}
         self.y_true = {name: [] for name in names}
