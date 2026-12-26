@@ -45,6 +45,11 @@ If you wrote custom classes:
   checkpoints
 - **other callbacks**: `state.optimizer_state`, `state.scheduler_state` and
   `state.scaler_state` are removed
+- **metrics**: `self.batch_metrics` is a dictionary with one list per metric
+  name, as it already was in `MultiScore` and `AdditiveLoss`
+- **code that calls the evaluator**: the internal Ray tasks
+  `mlwiz.evaluation.evaluator.run_valid` and `run_test` are replaced by
+  `run_experiment`. `Experiment.run_valid` and `run_test` do not change
 
 ### Changed
 
@@ -57,6 +62,9 @@ If you wrote custom classes:
 - losses and scores are recorded even when no plotter is configured
 - `experiment.log` contains only events (configuration, resumes, stops, errors,
   final results, profiler report), written immediately
+- the evaluator, the experiment, the metrics, the splitters and the data
+  providers no longer contain copies of the same code. Configuration files,
+  splits, results and random seeds do not change
 - all `engine.args` reach the engine, so a misspelled option raises an error
   instead of being ignored
 - the dashboard shows the model graph of the best checkpoint by default, also
@@ -86,6 +94,24 @@ If you wrote custom classes:
 - `mlwiz-plot migrate` converts the specs of 1.8.0 and 1.8.1 (`routine`,
   `sources`, `params`), keeping the defaults of that version, instead of
   returning a figure without plots; it reports documents it cannot convert
+- a failed Telegram message no longer stops the experiments. Results are written
+  before the message is sent
+- an evaluation can be restarted when a custom experiment returned no main loss
+  or score for a final run; before, it crashed
+- random search keeps `null` values, such as `scheduler: null`, instead of
+  dropping them or crashing
+- a DDP run that fails reports the error of the process that failed instead of
+  "DDP worker exited early", and a DDP run that is stopped is no longer reported
+  as failed
+- `SingleGraphSplitter` works with `shuffle: false`
+- `DataStreamTrainingEngine` no longer crashes when the first epoch takes more
+  than two seconds
+- the epoch loss of `AdditiveLoss` is correct when two losses have the same class
+  but different arguments; before, the last one was counted twice. Training was
+  not affected
+- the live display no longer freezes when the final run being viewed fails
+- callbacks can read the number of epochs from `state.total_epochs`, which was
+  always `-1`
 
 ## [1.8.4]
 
