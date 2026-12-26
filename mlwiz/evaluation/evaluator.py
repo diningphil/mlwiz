@@ -148,7 +148,7 @@ def _mean_std_ci(values: np.ndarray) -> Tuple[float, float, float]:
     return mean, std, half_width
 
 
-def _store_statistics(target: dict, name: str, values: list, prefix: str = ""):
+def _store_statistics(target: dict, name: str, values: list, prefix: str):
     """
     Adds the mean, std, and 95% confidence interval of ``values`` to ``target``.
     """
@@ -597,10 +597,11 @@ class RiskAssesser:
         # Used to keep track of the scheduled jobs
         self.model_selection_job_list = []
         self.final_runs_job_list = []
-        # Runs that were already completed on disk (restart flow)
+        # Runs that were already completed on disk (restart flow), each with
+        # its elapsed time
         self.completed_model_selection_runs = []
         self.completed_final_runs = []
-        self._jobs = {}  # Ray job -> Run
+        self._jobs = {}  # pending Ray job -> Run
         self.progress_actor = None
         self._detailed_gui_enabled = False
 
@@ -757,14 +758,12 @@ class RiskAssesser:
             # Scoring the outer fold will report what is wrong with the file.
             results, elapsed = [None], 0.0
 
-        if run.is_final:
-            self.completed_final_runs.append(
-                (run.outer_k, run.run_id, elapsed)
-            )
-        else:
-            self.completed_model_selection_runs.append(
-                (run.outer_k, run.inner_k, run.config_id, run.run_id, elapsed)
-            )
+        recovered = (
+            self.completed_final_runs
+            if run.is_final
+            else self.completed_model_selection_runs
+        )
+        recovered.append((run, elapsed))
 
         # Show the results of this run in the UI too.
         try:
@@ -1005,7 +1004,13 @@ class RiskAssesser:
         self.final_runs_job_list = []
         self.completed_model_selection_runs = []
         self.completed_final_runs = []
-        self._jobs = {}  # Ray job -> Run
+        self._jobs = {}
+        self._skip_config_ids = skip_config_ids
+        self._selection_runs_completed = np.zeros(
+            (self.outer_folds, len(self.model_configs), self.inner_folds),
+            dtype=int,
+        )
+        self._final_runs_completed = [0] * self.outer_folds
         self._detailed_gui_enabled = (not debug) and bool(detailed_gui)
 
         self.progress_actor = None
@@ -1062,13 +1067,9 @@ class RiskAssesser:
         ]
 
         try:
-            success = True
             for outer_k in range(self.outer_folds):
                 # Create a separate folder for each experiment
-                kfold_folder = osp.join(
-                    self._ASSESSMENT_FOLDER,
-                    self._OUTER_FOLD_BASE + str(outer_k + 1),
-                )
+                kfold_folder = self._outer_folder(outer_k)
                 if not osp.exists(kfold_folder):
                     os.makedirs(kfold_folder)
 
@@ -1082,27 +1083,21 @@ class RiskAssesser:
                     skip_config_ids,
                 )
 
+                # Must stay separate from Ray distributed computing logic
+                if debug and self.failure_message is None:
+                    self.run_final_model(outer_k, True)
                 if self.failure_message is not None:
-                    success = False
                     break
 
-                # Must stay separate from Ray distributed computing logic
-                if debug:
-                    self.run_final_model(outer_k, True)
-                    if self.failure_message is not None:
-                        success = False
-                        break
-
             # We launched all model selection jobs, now it is time to wait
-            if not debug and success:
+            if not debug:
                 # This will also launch the final runs jobs once the model
                 # selection for a specific outer folds is completed.
                 # It returns when everything has completed
-                success = self.wait_configs(skip_config_ids)
+                self.wait_configs(skip_config_ids)
 
-            if not success or self.failure_message is not None:
-                if self.failure_message is not None:
-                    print(self.failure_message)
+            if self.failure_message is not None:
+                print(self.failure_message)
                 if self.progress_actor is not None:
                     try:
                         self.progress_actor.close.remote()
@@ -1141,218 +1136,178 @@ class RiskAssesser:
         Returns:
             bool: ``True`` if all runs completed successfully, ``False`` otherwise.
         """
-        no_model_configs = len(self.model_configs)
-        skip_model_selection = no_model_configs == 1
-
-        # Copy the list of jobs (only for model selection atm)
-        waiting = [el for el in self.model_selection_job_list]
-
-        # Counters to keep track of what has completed
-        inner_runs_completed = np.zeros(
-            (self.outer_folds, no_model_configs, self.inner_folds), dtype=int
-        )
-        # keeps track of the final run jobs completed for each outer fold
-        # the max value for each position is self.risk_assessment_training_runs
-        final_runs_completed = [0 for _ in range(self.outer_folds)]
-
-        # Cached (already completed) runs that must be replayed
-
-        def handle_model_selection_result(result):
-            """
-            Process a completed model-selection run and update bookkeeping/UI.
-
-            Args:
-                result (tuple): Tuple returned by :func:`run_valid` containing
-                    ``(outer_k, inner_k, config_id, run_id, elapsed)``.
-
-            Side effects:
-                Updates internal completion counters, pushes UI events, and may
-                schedule final runs once an outer fold finishes model selection.
-            """
-            outer_k, inner_k, config_id, run_id, elapsed = result
-
-            ms_exp_path = osp.join(
-                self._ASSESSMENT_FOLDER,
-                self._OUTER_FOLD_BASE + str(outer_k + 1),
-                self._SELECTION_FOLDER,
-            )
-            config_folder = osp.join(
-                ms_exp_path, self._CONFIG_BASE + str(config_id + 1)
-            )
-
-            config_inner_fold_folder = osp.join(
-                config_folder, self._INNER_FOLD_BASE + str(inner_k + 1)
-            )
-
-            # if all runs for a certain config and inner fold are
-            # completed, then update the progress manager
-            inner_runs_completed[outer_k][config_id][inner_k] += 1
-            if (
-                inner_runs_completed[outer_k][config_id][inner_k]
-                == self.model_selection_training_runs
-            ):
-                _push_progress_update(
-                    self.progress_actor,
-                    dict(
-                        type=END_CONFIG,
-                        outer_fold=outer_k,
-                        inner_fold=inner_k,
-                        config_id=config_id,
-                        elapsed=elapsed,
-                        message=[
-                            f"Outer fold {outer_k + 1}, "
-                            f"inner fold {inner_k + 1}, "
-                            f"configuration {config_id + 1} completed."
-                        ],
-                    ),
-                )
-
-                self.process_model_selection_runs(
-                    config_inner_fold_folder, inner_k
-                )
-
-            # if all inner folds completed (including their runs),
-            # process that configuration and compute its average scores
-            if (
-                inner_runs_completed[outer_k, config_id, :].sum()
-                == self.inner_folds * self.model_selection_training_runs
-            ):
-                self.process_config_results_across_inner_folds(
-                    config_folder,
-                    deepcopy(self.model_configs[config_id]),
-                )
-
-            # if model selection is complete, launch final runs
-            if (
-                inner_runs_completed[outer_k, :, :].sum()
-                == self.inner_folds
-                * no_model_configs
-                * self.model_selection_training_runs
-            ):  # outer fold completed - schedule final runs
-                self.compute_best_hyperparameters(
-                    ms_exp_path,
-                    outer_k,
-                    len(self.model_configs),
-                    skip_config_ids,
-                )
-                # Only enqueue newly scheduled final runs to avoid duplicates
-                prev_len = len(self.final_runs_job_list)
-                self.run_final_model(outer_k, False)
-                waiting.extend(self.final_runs_job_list[prev_len:])
-
-        def handle_final_run_result(result):
-            """
-            Process a completed final run and update bookkeeping/UI.
-
-            Args:
-                result (tuple): Tuple returned by :func:`run_test` containing
-                    ``(outer_k, run_id, elapsed)``.
-
-            Side effects:
-                Updates internal completion counters, pushes UI events, and may
-                compute outer-fold results once all final runs complete.
-            """
-            outer_k, run_id, elapsed = result
-            _push_progress_update(
-                self.progress_actor,
-                dict(
-                    type=END_FINAL_RUN,
-                    outer_fold=outer_k,
-                    run_id=run_id,
-                    elapsed=elapsed,
-                    message=[
-                        f"Outer fold {outer_k + 1}, "
-                        f"final run {run_id + 1} completed."
-                    ],
-                ),
-            )
-
-            final_runs_completed[outer_k] += 1
-            if (
-                final_runs_completed[outer_k]
-                == self.risk_assessment_training_runs
-            ):
-                # Time to produce self._OUTER_RESULTS_FILENAME
-                self.compute_final_runs_score_per_fold(outer_k)
-
-        def process_cached_results():
-            """
-            Replay previously completed runs to keep UI and counters consistent.
-
-            Side effects:
-                Invokes the local handlers for all cached model-selection and
-                final-run results, then clears the caches.
-            """
-            for cached in self.completed_model_selection_runs:
-                handle_model_selection_result(cached)
-            self.completed_model_selection_runs = []
-            for cached in self.completed_final_runs:
-                handle_final_run_result(cached)
-            self.completed_final_runs = []
-
-        if skip_model_selection:
+        if len(self.model_configs) == 1:
+            # There was no model selection to wait for.
             for outer_k in range(self.outer_folds):
-                # no need to call process_inner_results() here
-                prev_len = len(self.final_runs_job_list)
                 self.run_final_model(outer_k, False)
-                waiting.extend(self.final_runs_job_list[prev_len:])
-            process_cached_results()
+            self._process_recovered_runs()
 
-        # Ad-hoc code to skip configs in the evaluator
-        for skipped_config_id in skip_config_ids:
-            inner_runs_completed[:, skipped_config_id, :] = (
+        for config_id in skip_config_ids:
+            self._selection_runs_completed[:, config_id, :] = (
                 self.model_selection_training_runs
             )
-
             for outer_k in range(self.outer_folds):
                 for inner_k in range(self.inner_folds):
-                    _push_progress_update(
-                        self.progress_actor,
-                        dict(
-                            type=END_CONFIG,
-                            outer_fold=outer_k,
-                            inner_fold=inner_k,
-                            config_id=skipped_config_id,
-                            elapsed=0.0,
-                            message=[
-                                f"Outer fold {outer_k + 1}, "
-                                f"inner fold {inner_k + 1}, "
-                                f"configuration {skipped_config_id + 1} skipped."
-                            ],
-                        ),
+                    self._push_end_config(
+                        outer_k, inner_k, config_id, 0.0, "skipped"
                     )
 
-        # This is necessary in case all model selection runs
-        # have been completed and we only need to launch
-        # the final runs. If this is not called and waiting is empty,
-        # handle_model_selection_result will not launch the final
-        # run jobs
-        process_cached_results()
+        return self._wait_for_jobs()
 
-        success = True
-        while waiting:
-            completed, waiting = ray.wait(waiting)
-            for future in completed:
-                run = self._jobs.pop(future)
-                elapsed = ray.get(future)
+    def _wait_for_jobs(self) -> bool:
+        """
+        Processes the recovered runs, then every job as soon as it finishes.
 
-                if elapsed is None:
-                    self._run_failed(run)
-                    success = False
-                elif run.is_final:
-                    handle_final_run_result((run.outer_k, run.run_id, elapsed))
-                else:
-                    handle_model_selection_result(
-                        (
-                            run.outer_k,
-                            run.inner_k,
-                            run.config_id,
-                            run.run_id,
-                            elapsed,
-                        )
-                    )
+        Returns:
+            ``False`` if a run failed
+        """
+        # If all runs of a model selection are recovered, this launches its
+        # final runs. NOTE: final runs that are recovered later than this are
+        # not processed, so the scores of their outer fold are not updated.
+        self._process_recovered_runs()
+        while self._jobs:
+            self._process_finished_jobs()
+        return self.failure_message is None
 
-        return success
+    def _process_finished_jobs(self):
+        """
+        Waits until a job finishes, and processes its run.
+        """
+        finished, _ = ray.wait(list(self._jobs))
+        for job in finished:
+            run = self._jobs.pop(job)
+            elapsed = ray.get(job)
+            if elapsed is None:
+                self._run_failed(run)
+            else:
+                self._process_run(run, elapsed)
+
+    # Position of the next recovered run to process
+    _NEXT_RECOVERED_RUN = 0
+
+    def _process_recovered_runs(self):
+        """
+        Processes the runs that were already completed on disk.
+        """
+        for recovered in (
+            self.completed_model_selection_runs,
+            self.completed_final_runs,
+        ):
+            while recovered:
+                self._process_run(*recovered.pop(self._NEXT_RECOVERED_RUN))
+
+    def _process_run(self, run: Run, elapsed: float):
+        """
+        Updates the UI and the results that depend on a completed run.
+        """
+        if run.is_final:
+            self._process_final_run(run, elapsed)
+        else:
+            self._process_selection_run(run, elapsed)
+
+    def _process_final_run(self, run: Run, elapsed: float):
+        """
+        Computes the scores of an outer fold once its final runs are completed.
+        """
+        _push_progress_update(
+            self.progress_actor,
+            dict(
+                type=END_FINAL_RUN,
+                outer_fold=run.outer_k,
+                run_id=run.run_id,
+                elapsed=elapsed,
+                message=[
+                    f"Outer fold {run.outer_k + 1}, "
+                    f"final run {run.run_id + 1} completed."
+                ],
+            ),
+        )
+        self._final_runs_completed[run.outer_k] += 1
+        if (
+            self._final_runs_completed[run.outer_k]
+            == self.risk_assessment_training_runs
+        ):
+            self.compute_final_runs_score_per_fold(run.outer_k)
+
+    def _process_selection_run(self, run: Run, elapsed: float):
+        """
+        Launches the final runs of an outer fold once its model selection is
+        completed.
+        """
+        self._average_completed_runs(run, elapsed)
+        completed = self._selection_runs_completed[run.outer_k]
+        if (
+            completed.sum()
+            == completed.size * self.model_selection_training_runs
+        ):
+            self._launch_final_runs(run.outer_k)
+
+    def _average_completed_runs(self, run: Run, elapsed: float) -> bool:
+        """
+        Averages the results of an inner fold, and then of a configuration,
+        once their runs are completed.
+
+        Returns:
+            whether all runs of the configuration are completed
+        """
+        completed = self._selection_runs_completed[run.outer_k, run.config_id]
+        completed[run.inner_k] += 1
+        if completed[run.inner_k] == self.model_selection_training_runs:
+            self._push_end_config(
+                run.outer_k, run.inner_k, run.config_id, elapsed, "completed"
+            )
+            self.process_model_selection_runs(
+                osp.dirname(run.folder), run.inner_k
+            )
+
+        if (
+            completed.sum()
+            != self.inner_folds * self.model_selection_training_runs
+        ):
+            return False
+        self.process_config_results_across_inner_folds(
+            self._config_folder(run.outer_k, run.config_id), run.config
+        )
+        return True
+
+    def _launch_final_runs(self, outer_k: int):
+        """
+        Chooses the best configuration of an outer fold and launches its final
+        runs.
+        """
+        self.compute_best_hyperparameters(
+            osp.join(self._outer_folder(outer_k), self._SELECTION_FOLDER),
+            outer_k,
+            len(self.model_configs),
+            self._skip_config_ids,
+        )
+        self.run_final_model(outer_k, False)
+
+    def _push_end_config(
+        self,
+        outer_k: int,
+        inner_k: int,
+        config_id: int,
+        elapsed: float,
+        outcome: str,
+    ):
+        """
+        Tells the UI that a configuration has no more runs on an inner fold.
+        """
+        _push_progress_update(
+            self.progress_actor,
+            dict(
+                type=END_CONFIG,
+                outer_fold=outer_k,
+                inner_fold=inner_k,
+                config_id=config_id,
+                elapsed=elapsed,
+                message=[
+                    f"Outer fold {outer_k + 1}, inner fold {inner_k + 1}, "
+                    f"configuration {config_id + 1} {outcome}."
+                ],
+            ),
+        )
 
     def model_selection(
         self,
@@ -1845,9 +1800,7 @@ class RiskAssesser:
         Args:
             outer_k (int): id of the outer fold from 0 to K-1
         """
-        outer_folder = osp.join(
-            self._ASSESSMENT_FOLDER, self._OUTER_FOLD_BASE + str(outer_k + 1)
-        )
+        outer_folder = self._outer_folder(outer_k)
         config_fname = osp.join(
             outer_folder, self._SELECTION_FOLDER, self._WINNER_CONFIG
         )
@@ -1922,11 +1875,9 @@ class RiskAssesser:
         outer_results = {TRAINING: [], VALIDATION: [], TEST: []}
         assessment_results = {}
 
-        for i in range(1, self.outer_folds + 1):
+        for outer_k in range(self.outer_folds):
             config_filename = osp.join(
-                self._ASSESSMENT_FOLDER,
-                self._OUTER_FOLD_BASE + str(i),
-                self._OUTER_RESULTS_FILENAME,
+                self._outer_folder(outer_k), self._OUTER_RESULTS_FILENAME
             )
             with open(config_filename, "r") as fp:
                 fold_results = json.load(fp)
@@ -2002,13 +1953,8 @@ class BayesOptRiskAssesser(RiskAssesser):
         aggregate outer-fold metrics into final assessment results
     """
 
-    def _ask_next_bayes_config(
-        self, outer_k: int
-    ) -> Optional[Tuple[int, Config]]:
-        """
-        Ask the adaptive search object for the next config to evaluate.
-        """
-        return self.model_configs.ask(outer_k)
+    # Recovered runs are processed starting from the last one
+    _NEXT_RECOVERED_RUN = -1
 
     def _tell_bayes_objective(self, outer_k: int, config_id: int):
         """
@@ -2037,16 +1983,10 @@ class BayesOptRiskAssesser(RiskAssesser):
         """
         Ask for and schedule the next BO configuration for an outer fold.
         """
-        proposal = self._ask_next_bayes_config(outer_k)
+        proposal = self.model_configs.ask(outer_k)
         if proposal is None:
             return None
         config_id, config = proposal
-
-        if not hasattr(self, "_bo_configs_by_outer"):
-            self._bo_configs_by_outer = {}
-        self._bo_configs_by_outer.setdefault(outer_k, {})[config_id] = (
-            deepcopy(config)
-        )
 
         # Refresh UI list because adaptive search materializes configs lazily.
         self.progress_manager.set_model_configs(
@@ -2056,6 +1996,18 @@ class BayesOptRiskAssesser(RiskAssesser):
         if debug and completed:
             self._tell_bayes_objective(outer_k, config_id)
         return config_id
+
+    @staticmethod
+    def _check_no_skipped_configs(skip_config_ids: List[int]):
+        """
+        Raises an error if some configurations should be skipped.
+        """
+        if len(skip_config_ids) > 0:
+            raise ValueError(
+                "skip_config_ids is not supported by BayesOptRiskAssesser "
+                "because adaptive BO proposes configurations sequentially "
+                "via ask/tell."
+            )
 
     def model_selection(
         self,
@@ -2082,22 +2034,13 @@ class BayesOptRiskAssesser(RiskAssesser):
                 "BayesOptRiskAssesser because adaptive BO proposes "
                 "configurations sequentially via ask/tell."
             )
-        if len(skip_config_ids) > 0:
-            raise ValueError(
-                "skip_config_ids is not supported by BayesOptRiskAssesser "
-                "because adaptive BO proposes configurations sequentially "
-                "via ask/tell."
-            )
+        self._check_no_skipped_configs(skip_config_ids)
 
         model_selection_folder = osp.join(kfold_folder, self._SELECTION_FOLDER)
         if not osp.exists(model_selection_folder):
             os.makedirs(model_selection_folder)
 
         self.model_configs.start_outer(outer_k)
-
-        if not hasattr(self, "_bo_configs_by_outer"):
-            self._bo_configs_by_outer = {}
-        self._bo_configs_by_outer[outer_k] = {}
 
         # BO configs are generated lazily. Start by exposing placeholders.
         self.progress_manager.set_model_configs(
@@ -2125,150 +2068,23 @@ class BayesOptRiskAssesser(RiskAssesser):
         """
         Wait for BO tasks and schedule new configs sequentially as they finish.
         """
-        if len(skip_config_ids) > 0:
-            raise ValueError(
-                "skip_config_ids is not supported by BayesOptRiskAssesser "
-                "because adaptive BO proposes configurations sequentially "
-                "via ask/tell."
-            )
+        self._check_no_skipped_configs(skip_config_ids)
+        return self._wait_for_jobs()
 
-        no_model_configs = len(self.model_configs)
-        waiting = [el for el in self.model_selection_job_list]
+    def _process_finished_jobs(self):
+        """
+        Waits until a job finishes, and processes its run and the runs that
+        were recovered as a consequence.
+        """
+        super()._process_finished_jobs()
+        self._process_recovered_runs()
 
-        inner_runs_completed = np.zeros(
-            (self.outer_folds, no_model_configs, self.inner_folds), dtype=int
-        )
-        final_runs_completed = [0 for _ in range(self.outer_folds)]
-        finished_outer_model_selection = set()
-
-        def handle_model_selection_result(result):
-            outer_k, inner_k, config_id, run_id, elapsed = result
-            ms_exp_path = osp.join(
-                self._ASSESSMENT_FOLDER,
-                self._OUTER_FOLD_BASE + str(outer_k + 1),
-                self._SELECTION_FOLDER,
-            )
-            config_folder = osp.join(
-                ms_exp_path, self._CONFIG_BASE + str(config_id + 1)
-            )
-            config_inner_fold_folder = osp.join(
-                config_folder, self._INNER_FOLD_BASE + str(inner_k + 1)
-            )
-
-            inner_runs_completed[outer_k][config_id][inner_k] += 1
-            if (
-                inner_runs_completed[outer_k][config_id][inner_k]
-                == self.model_selection_training_runs
-            ):
-                _push_progress_update(
-                    self.progress_actor,
-                    dict(
-                        type=END_CONFIG,
-                        outer_fold=outer_k,
-                        inner_fold=inner_k,
-                        config_id=config_id,
-                        elapsed=elapsed,
-                        message=[
-                            f"Outer fold {outer_k + 1}, "
-                            f"inner fold {inner_k + 1}, "
-                            f"configuration {config_id + 1} completed."
-                        ],
-                    ),
-                )
-                self.process_model_selection_runs(
-                    config_inner_fold_folder, inner_k
-                )
-
-            if (
-                inner_runs_completed[outer_k, config_id, :].sum()
-                == self.inner_folds * self.model_selection_training_runs
-            ):
-                # One BO configuration is fully evaluated: aggregate it, tell
-                # BO the objective, then ask/schedule the next config.
-                self.process_config_results_across_inner_folds(
-                    config_folder,
-                    deepcopy(self._bo_configs_by_outer[outer_k][config_id]),
-                )
-                self._tell_bayes_objective(outer_k, config_id)
-
-                prev_len = len(self.model_selection_job_list)
-                next_config_id = self._schedule_next_bayes_config(
-                    outer_k, False
-                )
-                waiting.extend(self.model_selection_job_list[prev_len:])
-
-                if (
-                    next_config_id is None
-                    and outer_k not in finished_outer_model_selection
-                ):
-                    self.compute_best_hyperparameters(
-                        ms_exp_path,
-                        outer_k,
-                        len(self.model_configs),
-                        [],
-                    )
-                    prev_final_len = len(self.final_runs_job_list)
-                    self.run_final_model(outer_k, False)
-                    waiting.extend(self.final_runs_job_list[prev_final_len:])
-                    finished_outer_model_selection.add(outer_k)
-
-        def handle_final_run_result(result):
-            outer_k, run_id, elapsed = result
-            _push_progress_update(
-                self.progress_actor,
-                dict(
-                    type=END_FINAL_RUN,
-                    outer_fold=outer_k,
-                    run_id=run_id,
-                    elapsed=elapsed,
-                    message=[
-                        f"Outer fold {outer_k + 1}, "
-                        f"final run {run_id + 1} completed."
-                    ],
-                ),
-            )
-            final_runs_completed[outer_k] += 1
-            if (
-                final_runs_completed[outer_k]
-                == self.risk_assessment_training_runs
-            ):
-                self.compute_final_runs_score_per_fold(outer_k)
-
-        def process_cached_results():
-            # Drain caches repeatedly because processing one cached config may
-            # schedule another config/final run that is also cached.
-            while self.completed_model_selection_runs:
-                handle_model_selection_result(
-                    self.completed_model_selection_runs.pop()
-                )
-            while self.completed_final_runs:
-                handle_final_run_result(self.completed_final_runs.pop())
-
-        success = True
-        process_cached_results()
-        while waiting:
-            completed, waiting = ray.wait(waiting)
-            for future in completed:
-                run = self._jobs.pop(future)
-                elapsed = ray.get(future)
-
-                if elapsed is None:
-                    self._run_failed(run)
-                    success = False
-                elif run.is_final:
-                    handle_final_run_result((run.outer_k, run.run_id, elapsed))
-                else:
-                    handle_model_selection_result(
-                        (
-                            run.outer_k,
-                            run.inner_k,
-                            run.config_id,
-                            run.run_id,
-                            elapsed,
-                        )
-                    )
-
-            process_cached_results()
-
-        process_cached_results()
-        return success
+    def _process_selection_run(self, run: Run, elapsed: float):
+        """
+        Once a configuration is evaluated, tells its objective to the search
+        and launches the next one, or the final runs if there are none left.
+        """
+        if self._average_completed_runs(run, elapsed):
+            self._tell_bayes_objective(run.outer_k, run.config_id)
+            if self._schedule_next_bayes_config(run.outer_k, False) is None:
+                self._launch_final_runs(run.outer_k)

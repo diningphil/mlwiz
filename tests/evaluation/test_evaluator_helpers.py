@@ -581,4 +581,5 @@ def test_final_run_without_main_loss_can_be_recovered(tmp_path, monkeypatch):
 
     assesser.run_final_model(0, debug=False)
 
-    assert [run[:2] for run in assesser.completed_final_runs] == [(0, 0)]
+    [(run, _)] = assesser.completed_final_runs
+    assert run.is_final and (run.outer_k, run.run_id) == (0, 0)
