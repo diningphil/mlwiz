@@ -62,9 +62,9 @@ from mlwiz.training.profiler import Profiler
 from mlwiz.training.util import (
     atomic_torch_save,
     get_rng_state,
-    numpy_to_python,
     record_model_graph_input_spec,
     set_rng_state,
+    to_python,
 )
 from mlwiz.training.distributed import (
     dist_is_initialized as _dist_is_initialized,
@@ -327,7 +327,11 @@ class TrainingEngine(EventDispatcher):
             best = self.state[BEST_EPOCH_RESULTS]
             if best is not None and best[BEST_EPOCH] != self._saved_best_epoch:
                 atomic_torch_save(
-                    best, Path(self.exp_path, BEST_CHECKPOINT_FILENAME)
+                    {
+                        **to_python(best, keep_tensors=True),
+                        MODEL_STATE: best[MODEL_STATE],
+                    },
+                    Path(self.exp_path, BEST_CHECKPOINT_FILENAME),
                 )
                 self._saved_best_epoch = best[BEST_EPOCH]
 
@@ -348,10 +352,12 @@ class TrainingEngine(EventDispatcher):
                         if self.grad_scaler is not None
                         else None
                     ),
-                    STORED_METRICS: numpy_to_python(
-                        self.plotter.stored_metrics
+                    STORED_METRICS: to_python(
+                        self.plotter.stored_metrics, keep_tensors=True
                     ),
                     RNG_STATES: rng_states,
+                    # The losses and scores of this epoch
+                    **to_python(self.state.epoch_results, keep_tensors=True),
                 },
                 Path(self.exp_path, LAST_CHECKPOINT_FILENAME),
             )
@@ -361,7 +367,7 @@ class TrainingEngine(EventDispatcher):
         """Write a copy of the curves for the dashboard."""
         if self.exp_path is not None and _is_main_process():
             atomic_torch_save(
-                numpy_to_python(self.plotter.stored_metrics),
+                to_python(self.plotter.stored_metrics, keep_tensors=True),
                 Path(self.exp_path, METRICS_FILENAME),
             )
 
@@ -397,6 +403,7 @@ class TrainingEngine(EventDispatcher):
             initial_epoch=last[EPOCH] + 1,
             stop_training=last[STOP_TRAINING],
             current_elapsed_time=last[LAST_RUN_ELAPSED_TIME],
+            epoch_results={key: last.get(key, {}) for key in (LOSSES, SCORES)},
         )
 
         path = Path(self.exp_path, BEST_CHECKPOINT_FILENAME)
@@ -930,13 +937,14 @@ class TrainingEngine(EventDispatcher):
             TEST: test_loader,
         }
 
-        self.set_device()
-        # Final-evaluation callbacks also need this when no epoch runs.
-        self.state.update(epoch_results={LOSSES: {}, SCORES: {}})
-        rng_state = self._restore()
-
+        restored = False
         try:
             self._check_termination()
+            self.set_device()
+            # Final-evaluation callbacks also need this when no epoch runs.
+            self.state.update(epoch_results={LOSSES: {}, SCORES: {}})
+            rng_state = self._restore()
+            restored = True
             self._dispatch(EventHandler.ON_FIT_START, self.state)
 
             self.state.update(total_epochs=max_epochs)
@@ -1054,7 +1062,8 @@ class TrainingEngine(EventDispatcher):
             raise e
         finally:
             self._dispatch(EventHandler.ON_TERMINATION, self.state)
-            self._save_metrics()
+            if restored:  # Otherwise, keep the curves that are on the disk.
+                self._save_metrics()
 
         # Log profile results
         report = self.profiler.report()

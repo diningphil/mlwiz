@@ -97,6 +97,12 @@ If you wrote custom classes:
   training metrics; before, they were computed on differently shuffled data
 - restarting a run with `checkpoint: false` no longer adds its curves to the old
   ones
+- relaunching a run that had stopped early no longer trains it for one more epoch
+- after a resume, `ReduceLROnPlateau` continues with the right learning rate;
+  before, it lost its last reduction
+- without an early stopper, the chosen epoch of a run that reached its timeout,
+  or had no epochs left, is no longer one too high
+- a score that returns a NumPy number no longer prevents the run from resuming
 - `eval_test_every_epoch` in `engine.args` now works. It was documented but had no
   effect, so configurations that set it will start evaluating on the test set at
   every epoch

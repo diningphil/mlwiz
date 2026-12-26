@@ -37,6 +37,7 @@ from mlwiz.static import SYNC_BATCHNORM
 from mlwiz.log.logger import Logger
 from mlwiz.training.distributed import dist_is_initialized
 from mlwiz.training.engine import TrainingEngine
+from mlwiz.training.util import to_python
 
 
 def _find_free_port() -> int:
@@ -46,26 +47,6 @@ def _find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-def _to_queue_safe(obj):
-    """
-    Convert tensors/numpy values to plain Python before queue transfer.
-    """
-    if torch.is_tensor(obj):
-        obj = obj.detach().cpu()
-        return obj.item() if obj.numel() == 1 else obj.tolist()
-    if isinstance(obj, np.ndarray):
-        return obj.tolist()
-    if isinstance(obj, np.generic):
-        return obj.item()
-    if isinstance(obj, dict):
-        return {k: _to_queue_safe(v) for k, v in obj.items()}
-    if isinstance(obj, tuple):
-        return tuple(_to_queue_safe(v) for v in obj)
-    if isinstance(obj, list):
-        return [_to_queue_safe(v) for v in obj]
-    return obj
 
 
 def _ddp_worker(
@@ -121,7 +102,7 @@ def _ddp_worker(
         results = None
     if rank == 0:
         # Keep queue payload plain Python to avoid shared-memory FD issues.
-        result_queue.put(_to_queue_safe(results))
+        result_queue.put(to_python(results))
     experiment._cleanup_ddp()
 
 
@@ -522,8 +503,8 @@ class Experiment:
             optimizer=optimizer,
             scorer=scorer,
             scheduler=scheduler,
-            early_stopper=_create("early_stopper"),
             gradient_clipper=_create("gradient_clipper"),
+            early_stopper=_create("early_stopper"),
             device=device,
             plotter=_create("plotter", exp_path=self.exp_path),
             exp_path=self.exp_path,

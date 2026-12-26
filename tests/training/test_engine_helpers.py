@@ -332,6 +332,26 @@ def test_on_termination_called_on_normal_end_and_interrupt(tmp_path):
     assert interrupt_recorder.termination_calls == 1
 
 
+@pytest.mark.parametrize("step", ["set_device", "_restore"])
+def test_errors_before_the_first_epoch_are_logged(tmp_path, monkeypatch, step):
+    """For example, the model may not fit in the memory of the GPU."""
+    recorder = _TerminationRecorder()
+    engine = _make_engine(tmp_path, plotter=recorder)
+
+    def _fail():
+        """Raise the error of PyTorch."""
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(engine, step, _fail)
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        engine.train(
+            train_loader=None,
+            logger=Logger(tmp_path / "experiment.log", "a", debug=False),
+        )
+    assert recorder.termination_calls == 1
+    assert "CUDA out of memory" in (tmp_path / "experiment.log").read_text()
+
+
 @pytest.mark.parametrize("elapsed_days,previous_days", [(8, 0), (2, 6)])
 def test_week_timeout_counts_whole_days_and_previous_attempts(
     tmp_path, monkeypatch, elapsed_days, previous_days

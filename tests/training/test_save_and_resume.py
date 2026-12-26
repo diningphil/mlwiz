@@ -24,14 +24,16 @@ from mlwiz.static import (
     METRICS_FILENAME,
     MODEL_STATE,
     RNG_STATES,
+    SCORES,
 )
 from mlwiz.training.callback.early_stopping import PatienceEarlyStopper
 from mlwiz.training.callback.engine_callback import EngineCallback
-from mlwiz.training.callback.metric import MeanSquareError
+from mlwiz.training.callback.metric import MeanSquareError, MultiScore
 from mlwiz.training.callback.optimizer import Optimizer
-from mlwiz.training.callback.plotter import WidthPlotter
-from mlwiz.training.callback.scheduler import EpochScheduler
+from mlwiz.training.callback.plotter import Plotter, WidthPlotter
+from mlwiz.training.callback.scheduler import EpochScheduler, MetricScheduler
 from mlwiz.training.profiler import Profiler
+from mlwiz.training.util import to_python
 
 EPOCHS = 5
 
@@ -53,15 +55,38 @@ class _Model(torch.nn.Module):
 
 
 class _Plotter(WidthPlotter):
-    """Draw random numbers when the training starts, also when it resumes."""
+    """Use everything that a callback may need after a run is resumed."""
 
     def on_fit_start(self, state):
         """Change the state of the random generators."""
         random.random(), np.random.rand(), torch.rand(1)
 
+    def on_epoch_start(self, state):
+        """Record the results of the previous epoch and the learning rate."""
+        group = state.optimizer.optimizer.param_groups[0]
+        self.stored_metrics.setdefault("epoch_start", []).append(
+            [to_python(state.epoch_results), group["lr"]]
+        )
+
+
+class _ConstantScore(MeanSquareError):
+    """A score that does not return a tensor with one number."""
+
+    value = None
+
+    def compute_metric(self, targets, predictions):
+        """Return the value chosen by the test."""
+        return self.value
+
 
 def _make_engine(
-    folder, mode="min", patience=100, plotter_class=_Plotter, **kwargs
+    folder,
+    mode="min",
+    patience=100,
+    plotter_class=_Plotter,
+    scheduler="StepLR",
+    scorer=None,
+    **kwargs,
 ):
     """Build an engine that uses every kind of state that must be saved."""
     random.seed(0)
@@ -76,11 +101,23 @@ def _make_engine(
         model,
         MeanSquareError(use_as_loss=True),
         optimizer,
-        MeanSquareError(use_as_loss=False),
-        scheduler=EpochScheduler(
-            "torch.optim.lr_scheduler.StepLR",
-            optimizer.optimizer,
-            step_size=2,
+        scorer or MeanSquareError(use_as_loss=False),
+        scheduler=(
+            EpochScheduler(
+                "torch.optim.lr_scheduler.StepLR",
+                optimizer.optimizer,
+                step_size=2,
+            )
+            if scheduler == "StepLR"
+            else MetricScheduler(
+                "torch.optim.lr_scheduler.ReduceLROnPlateau",
+                use_loss=True,
+                monitor="validation_main_loss",
+                optimizer=optimizer.optimizer,
+                patience=0,
+                threshold=10,  # Reduce it at every epoch but the first one.
+                threshold_mode="abs",
+            )
         ),
         early_stopper=PatienceEarlyStopper(
             "validation_main_loss", mode, patience=patience
@@ -134,16 +171,18 @@ def test_state_knows_the_requested_epochs(tmp_path):
         assert engine.state.total_epochs == max_epochs
 
 
-@pytest.mark.parametrize("evaluate_every", [1, 2])
-@pytest.mark.parametrize("save_every_N_seconds", [0, 60])
-def test_resume_after_a_kill_at_any_moment(
-    tmp_path, monkeypatch, save_every_N_seconds, evaluate_every
-):
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"save_every_N_seconds": 0},
+        {"save_every_N_seconds": 60},
+        {"save_every_N_seconds": 0, "evaluate_every": 2},
+        {"save_every_N_seconds": 60, "evaluate_every": 2},
+        {"save_every_N_seconds": 0, "scheduler": "ReduceLROnPlateau"},
+    ],
+)
+def test_resume_after_a_kill_at_any_moment(tmp_path, monkeypatch, options):
     """Resuming from any state of the folder gives the uninterrupted run."""
-    options = {
-        "save_every_N_seconds": save_every_N_seconds,
-        "evaluate_every": evaluate_every,
-    }
     run = tmp_path / "run"
     run.mkdir()
     killed_runs = []
@@ -190,6 +229,23 @@ def _train_on_two_ranks(rank, folder):
         draws = (random.random(), np.random.rand(), torch.rand(1))
         outcomes.append((results, draws))
     assert outcomes[0] == outcomes[1]
+
+    # Both ranks return the average of their metrics, and decide together.
+    vector = torch.tensor([rank, rank])
+    metrics = {"tensor": torch.tensor([rank]), "number": rank, "vector": vector}
+    metrics = engine._average_epoch_metrics_across_ranks(metrics)
+    expected = {"tensor": [0.5], "number": 0.5, "vector": [rank, rank]}
+    assert {name: value.tolist() for name, value in metrics.items()} == expected
+    assert engine._on_any_rank(rank == 0, rank == 1, False) == [1, 1, 0]
+
+    # If one rank wants to stop, the other must not wait for it forever.
+    engine = _make_engine(Path(folder, "stopped"))
+    if rank == 1:
+        engine.plotter.on_epoch_end = lambda state: state.update(
+            stop_training=True
+        )
+    _train(engine)
+    assert engine.state.epoch == 0
     torch.distributed.destroy_process_group()
 
 
@@ -218,6 +274,36 @@ def test_resume_with_another_number_of_processes(tmp_path, processes):
     assert _load(tmp_path, LAST_CHECKPOINT_FILENAME)[EPOCH] == EPOCHS - 1
     log = (tmp_path / "experiment.log").read_text()
     assert f"{processes} random states were saved" in log
+
+
+def test_ddp_ranks_shuffle_the_data_differently_at_each_epoch(tmp_path):
+    """The sampler must know the epoch, or it repeats the same order."""
+    engine = _make_engine(tmp_path)
+    sampler = DistributedSampler(range(8), num_replicas=2, rank=0)
+    epochs = []
+    engine.plotter.on_training_epoch_start = lambda _state: epochs.append(
+        sampler.epoch
+    )
+    x = torch.ones(8, 1)
+    engine.train(
+        DataLoader(TensorDataset(x, x), batch_size=4, sampler=sampler),
+        DataLoader(TensorDataset(x, x), batch_size=4),
+        max_epochs=3,
+    )
+    assert epochs == [0, 1, 2]
+
+
+def test_curves_can_be_read_during_training(tmp_path):
+    """The dashboard shows the epochs that were saved so far."""
+    engine = _make_engine(tmp_path, save_every_N_seconds=0)
+    curves = []
+    engine.plotter.on_training_epoch_start = lambda state: curves.append(
+        len(_load(tmp_path, METRICS_FILENAME)[LOSSES]["training_main_loss"])
+        if state.epoch > 0
+        else 0
+    )
+    _train(engine, max_epochs=3)
+    assert curves == [0, 1, 2]
 
 
 def test_saves_only_when_the_interval_has_passed(tmp_path, monkeypatch):
@@ -304,6 +390,36 @@ def test_numpy_curves_can_be_resumed(tmp_path):
         "scalar": [0.0, 1.0, 2.0, 3.0],
         "array": [[0.0, 0.5], [1.0, 0.5], [2.0, 0.5], [3.0, 0.5]],
     }
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        0.5,
+        np.float64(0.5),
+        np.array([0.5, 1.0]),
+        torch.tensor([0.5]),
+        torch.tensor([0.5, 1.0]),
+    ],
+)
+def test_scores_of_any_type_are_saved_and_resumed(tmp_path, value):
+    """Extra scores can be numbers, NumPy values or vectors."""
+    scorer = MultiScore(
+        use_as_loss=False,
+        main_scorer="mlwiz.training.callback.metric.MeanSquareError",
+    )
+    scorer.scores.append(_ConstantScore())
+    scorer.scores[-1].value = value
+    for epochs in (2, 4):  # The second run resumes the first one.
+        engine = _make_engine(
+            tmp_path,
+            scorer=scorer,
+            plotter_class=lambda folder, **_: Plotter(folder),
+        )
+        _train(engine, max_epochs=epochs)
+    curves = _load(tmp_path, METRICS_FILENAME)
+    expected = to_python(value)
+    assert curves[SCORES]["validation__ConstantScore"] == [expected] * 4
 
 
 def test_without_checkpoint_a_new_run_starts_clean(tmp_path):
