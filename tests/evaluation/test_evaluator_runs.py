@@ -2,11 +2,18 @@
 
 Ray is replaced by a stand-in that executes a job when its result is requested,
 so that every possible interruption can be tried quickly.
+
+``reference_evaluations.json`` was recorded with mlwiz 1.8.4, after fixing only
+the bugs of its evaluator that are listed in the changelog. If a change of
+behavior is intended, call ``record_all_evaluations()`` and review the
+differences in the file.
 """
 
 import json
+from copy import copy
 from itertools import product
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +25,19 @@ from mlwiz.static import LOSS, MAIN_LOSS, MAIN_SCORE, SCORE
 CONFIGS, OUTER, INNER, RUNS, FINAL_RUNS = 3, 2, 2, 2, 2
 TOTAL_RUNS = OUTER * (CONFIGS * INNER * RUNS + FINAL_RUNS)
 
+REFERENCE = Path(__file__).with_name("reference_evaluations.json")
+# name: (search, options of the first launch and of the next one)
+EVALUATIONS = {
+    "grid": ("grid", {}),
+    "grid with a priority": ("grid", {"execute_config_id": 2, "fail_at": 9}),
+    "grid without the best one": ("grid", {"skip_config_ids": [3]}),
+    "one configuration": ("one configuration", {}),
+    "bayes": ("bayes", {"fail_at": 14}),  # a final run
+}
+
+launched = []  # the jobs, in order
 executed = []  # what each executed run received, in order
+stopped = []  # what the evaluator stopped, in order
 
 
 class _Provider:
@@ -44,6 +63,7 @@ class _Experiment:
     """Experiment whose results depend on its configuration, folds and seed."""
 
     fail_at = None
+    error = ValueError("out of memory")
 
     def __init__(self, config, folder, seed):
         self.config, self.folder, self.seed = config, folder, seed
@@ -53,7 +73,7 @@ class _Experiment:
         fold = (provider.outer_k, provider.inner_k)
         executed.append((Path(self.folder), fold, self.seed))
         if len(executed) == self.fail_at:
-            raise ValueError("out of memory")
+            raise self.error
         value = (self.config["hp"] + 1) * (1 + self.seed % 100 / 1000)
         return tuple(
             {
@@ -85,15 +105,20 @@ class _RemoteFunction:
         return self
 
     def remote(self, *args):
-        """Return a job. Its arguments are frozen now, as Ray does."""
-        provider = _Provider()
-        provider.__dict__.update(args[2].__dict__)
-        return lambda: self.function(*args[:2], provider, *args[3:])
+        """Return a job. Its provider is frozen now, as Ray does."""
+        args = [copy(arg) if isinstance(arg, _Provider) else arg for arg in args]
+        launched.append(lambda: self.function(*args))
+        return launched[-1]
 
 
 @pytest.fixture(autouse=True)
 def _no_ray(monkeypatch):
     """Replace Ray and the progress UI."""
+    _replace_ray(monkeypatch)
+
+
+def _replace_ray(monkeypatch):
+    """Use the stand-ins, and forget the runs of the previous test."""
     task = evaluator.run_experiment
     monkeypatch.setattr(
         evaluator,
@@ -107,12 +132,23 @@ def _no_ray(monkeypatch):
             get=lambda job: job(),
             # The last job finishes first
             wait=lambda jobs: ([jobs[-1]], jobs[:-1]),
+            cancel=lambda job, force: stopped.append((job, force)),
         ),
     )
     monkeypatch.setattr(
         evaluator,
         "ProgressManagerActor",
-        SimpleNamespace(remote=lambda: None),
+        SimpleNamespace(
+            remote=lambda: SimpleNamespace(
+                is_terminated=SimpleNamespace(remote=lambda: lambda: False),
+                terminate=SimpleNamespace(
+                    remote=lambda: stopped.append("workers")
+                ),
+                close=SimpleNamespace(
+                    remote=lambda: stopped.append("progress")
+                ),
+            )
+        ),
     )
     monkeypatch.setattr(
         evaluator,
@@ -121,10 +157,13 @@ def _no_ray(monkeypatch):
             update_state=lambda: None, set_model_configs=lambda _configs: None
         ),
     )
+    monkeypatch.setattr(evaluator, "clear_screen", lambda: None)
+    launched.clear()
     executed.clear()
+    stopped.clear()
 
 
-def _evaluate(folder, search, debug, fail_at=None):
+def _evaluate(folder, search, debug, fail_at=None, telegram=None, **options):
     """Launch the evaluator on ``folder`` and return it."""
     module = "tests.evaluation.test_evaluator_runs"
     config = {
@@ -159,8 +198,9 @@ def _evaluate(folder, search, debug, fail_at=None):
             "model_selection_training_runs": RUNS,
         },
     }
-    if search == "grid":
-        configs = evaluator.Grid({**config, "grid": {"hp": [0, 1, 2]}})
+    if search != "bayes":
+        values = [1] if search == "one configuration" else [0, 1, 2]
+        configs = evaluator.Grid({**config, "grid": {"hp": values}})
         assesser_class = evaluator.RiskAssesser
     else:
         space = {
@@ -175,7 +215,7 @@ def _evaluate(folder, search, debug, fail_at=None):
         }
         configs = BayesianSearch({**config, "bayes": space})
         assesser_class = evaluator.BayesOptRiskAssesser
-    configs.telegram_config = None
+    configs.telegram_config = telegram
 
     _Experiment.fail_at = fail_at
     assesser = assesser_class(
@@ -190,7 +230,7 @@ def _evaluate(folder, search, debug, fail_at=None):
         higher_is_better=None,
         gpus_per_task=0,
     )
-    assesser.risk_assessment(debug=debug)
+    assesser.risk_assessment(debug=debug, **options)
     return assesser
 
 
@@ -233,6 +273,90 @@ def test_every_run_is_executed_once_with_its_folds_and_seed(
             )
     assert len(executed) == TOTAL_RUNS
     assert {run[:2]: run[2] for run in executed} == expected
+
+
+def _leaves(value, name=""):
+    """Return all values of a nested object, by name."""
+    if isinstance(value, float):
+        return {name: round(value, 9)}
+    if isinstance(value, str):  # Errors: without the lines of code
+        return {name: value.split("\nTraceback")[0]}
+    if not isinstance(value, (dict, list, tuple)):
+        return {name: value}
+    items = value.items() if isinstance(value, dict) else enumerate(value)
+    return {
+        key: leaf
+        for child, item in items
+        if child != "elapsed"
+        for key, leaf in _leaves(item, f"{name}/{child}").items()
+    }
+
+
+def _record_evaluation(name, folder, monkeypatch):
+    """Return the runs, the messages and the files of an evaluation."""
+    search, options = EVALUATIONS[name]
+    messages = []
+    monkeypatch.setattr(
+        evaluator,
+        "_push_progress_update",
+        lambda _actor, payload: messages.append(_leaves(payload)),
+    )
+    monkeypatch.setattr(
+        evaluator,
+        "send_telegram_update",
+        lambda _token, _chat, text: messages.append({"telegram": text}),
+    )
+    telegram = {
+        "bot_token": "",
+        "bot_chat_ID": "",
+        "log_model_selection": True,
+        "log_final_runs": True,
+    }
+    folder = folder / "evaluation"  # This name is in the messages.
+    folder.mkdir()
+    _evaluate(folder, search, debug=False, telegram=telegram, **options)
+    messages.append({"launch": "completes the first one"})
+    options = {**options, "fail_at": None}
+    _evaluate(folder, search, debug=False, telegram=telegram, **options)
+    record = {
+        "runs": [
+            [str(run.relative_to(folder)), *fold, seed]
+            for run, fold, seed in executed
+        ],
+        "messages": messages,
+        "files": {
+            str(path): _leaves(content)
+            for path, content in sorted(_results(folder).items())
+            # The manifest contains the version of mlwiz.
+            if path.name.endswith(("_results.json", "winner_config.json"))
+        },
+    }
+    # Use the same path in every recording, and the types of JSON.
+    return json.loads(json.dumps(record).replace(str(folder), "FOLDER"))
+
+
+def record_all_evaluations():
+    """Write the reference."""
+    reference = {}
+    for name in EVALUATIONS:
+        with TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as m:
+            _replace_ray(m)
+            reference[name] = _record_evaluation(name, Path(folder), m)
+    lines = json.dumps(reference).replace('}, "', '},\n"')
+    REFERENCE.write_text(lines.replace("}, {", "},\n{") + "\n")
+
+
+@pytest.mark.parametrize("name", EVALUATIONS)
+def test_evaluation_is_the_same_as_in_1_8_4(name, tmp_path, monkeypatch):
+    """Compare the runs, the progress, the Telegram messages and the files."""
+    record = _record_evaluation(name, tmp_path, monkeypatch)
+    expected = json.loads(REFERENCE.read_text())[name]
+
+    assert record["runs"] == expected["runs"]
+    assert record["messages"] == expected["messages"]
+    assert list(record["files"]) == list(expected["files"])
+    for path, content in record["files"].items():
+        assert content == pytest.approx(expected["files"][path]), path
 
 
 def test_config_results_contain_each_metric_once(tmp_path):
@@ -282,6 +406,28 @@ def test_relaunch_after_a_failure_gives_the_same_results(
         assert assesser.failure_message is None
         assert len(executed) == TOTAL_RUNS - completed
         assert _results(folder) == expected
+
+
+@pytest.mark.parametrize("fail_at", [3, TOTAL_RUNS])
+@pytest.mark.parametrize("search", ["grid", "bayes"])
+def test_ctrl_c_stops_all_jobs(tmp_path, monkeypatch, search, fail_at):
+    """An interrupted evaluation can be launched again."""
+    _evaluate(tmp_path / "complete", search, debug=False)
+    assert stopped == ["progress"]
+    launched.clear()
+    executed.clear()
+    stopped.clear()
+
+    monkeypatch.setattr(_Experiment, "error", KeyboardInterrupt())
+    folder = tmp_path / "interrupted"
+    assesser = _evaluate(folder, search, debug=False, fail_at=fail_at)
+    assert assesser.failure_message == "Execution interrupted by user."
+    assert (stopped[0], stopped[-1]) == ("workers", "progress")
+    assert set(stopped[1:-1]) == {(job, True) for job in launched}
+    assert len(executed) == fail_at
+
+    _evaluate(folder, search, debug=False)
+    assert _results(folder) == _results(tmp_path / "complete")
 
 
 def test_wait_configs_tells_whether_all_runs_succeeded(tmp_path, monkeypatch):

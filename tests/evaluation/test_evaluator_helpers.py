@@ -498,6 +498,43 @@ def test_compute_best_hyperparameters_uses_ordered_criteria(tmp_path):
     assert winner["best_config_id"] == 2
 
 
+@pytest.mark.parametrize(
+    "higher_is_better,scores_and_stds,best",
+    [
+        (True, [(1, 0), (3, 9), (2, 0)], 2),
+        (False, [(2, 0), (3, 0), (1, 9)], 3),
+        # Configurations with the same score: the lowest deviation, then the
+        # first one
+        (True, [(3, 2), (3, 1), (3, 5)], 2),
+        (True, [(3, 1), (3, 1), (2, 0)], 1),
+        (True, [(3, 1), (2, 0), (3, 2)], 1),
+    ],
+)
+def test_best_configuration_without_criteria(
+    tmp_path, higher_is_better, scores_and_stds, best
+):
+    """Without criteria, the evaluator compares the main validation score."""
+    assesser = _grid_assesser(tmp_path)
+    assesser.model_selection_criteria = None
+    assesser.higher_is_better = higher_is_better
+    for i, (score, std) in enumerate(scores_and_stds):
+        folder = tmp_path / f"config_{i + 1}"
+        folder.mkdir()
+        results = {
+            "config": {},
+            "avg_validation_score": score,
+            "std_validation_score": std,
+        }
+        (folder / "config_results.json").write_text(json.dumps(results))
+
+    assesser.compute_best_hyperparameters(
+        str(tmp_path), 0, len(scores_and_stds), skip_config_ids=[]
+    )
+
+    winner = json.loads((tmp_path / "winner_config.json").read_text())
+    assert winner["best_config_id"] == best
+
+
 def test_compute_best_hyperparameters_requires_source_for_non_main_metric(
     tmp_path,
 ):
