@@ -6,6 +6,7 @@ Includes helper functions for safe and memory-aware checkpoint serialization.
 import copy
 import json
 import os
+import random
 from pathlib import Path
 from typing import Any
 
@@ -138,21 +139,57 @@ def atomic_torch_save(data: dict, filepath: str):
         raise e
 
 
-def numpy_to_python(obj):
+def to_python(obj, keep_tensors: bool = False):
     """
-    Recursively convert NumPy values to Python numbers and lists.
+    Recursively convert tensors and NumPy values to Python numbers and lists.
 
-    :func:`torch.load` refuses NumPy values when ``weights_only=True``.
+    :func:`torch.load` accepts tensors when ``weights_only=True``, but it
+    refuses NumPy values: use ``keep_tensors=True`` for data to be saved.
     """
+    if torch.is_tensor(obj):
+        if keep_tensors:
+            return obj
+        obj = obj.detach().cpu()
+        return obj.item() if obj.numel() == 1 else obj.tolist()
     if isinstance(obj, (np.generic, np.ndarray)):
         return obj.tolist()
     if isinstance(obj, dict):
-        return {numpy_to_python(k): numpy_to_python(v) for k, v in obj.items()}
+        return {
+            to_python(k, keep_tensors): to_python(v, keep_tensors)
+            for k, v in obj.items()
+        }
     if isinstance(obj, list):
-        return [numpy_to_python(v) for v in obj]
+        return [to_python(v, keep_tensors) for v in obj]
     if isinstance(obj, tuple):
-        return tuple(numpy_to_python(v) for v in obj)
+        return tuple(to_python(v, keep_tensors) for v in obj)
     return obj
+
+
+def get_rng_state() -> dict:
+    """Return the state of the global random generators of this process."""
+    return {
+        "python": random.getstate(),
+        "numpy": to_python(np.random.get_state()),
+        "torch": torch.get_rng_state(),
+        # Runs on the CPU must not initialize CUDA.
+        "cuda": (
+            torch.cuda.get_rng_state_all()
+            if torch.cuda.is_initialized()
+            else []
+        ),
+    }
+
+
+def set_rng_state(state: dict):
+    """Restore a state returned by :func:`get_rng_state`."""
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"])
+    # A run may continue with fewer GPUs than before.
+    for device, cuda_state in zip(
+        range(torch.cuda.device_count()), state["cuda"]
+    ):
+        torch.cuda.set_rng_state(cuda_state, device)
 
 
 def clone_to_cpu(obj):

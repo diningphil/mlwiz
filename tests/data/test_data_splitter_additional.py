@@ -7,6 +7,7 @@ existing split-overlap integration test.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
@@ -346,3 +347,26 @@ def test_single_graph_splitter_rejects_non_single_graph_datasets():
     )
     with pytest.raises(ValueError, match="single graph datasets"):
         splitter.split(_LenOnlyDataset(2), targets=torch.zeros(2).numpy())
+
+
+def test_single_graph_splitter_without_shuffling():
+    """Without shuffling there is no seed, and nodes are split in order."""
+    graph = SimpleNamespace(x=torch.zeros(10, 1))
+    splitter = SingleGraphSplitter(
+        n_outer_folds=1,
+        n_inner_folds=1,
+        seed=0,
+        stratify=False,
+        shuffle=False,
+        inner_val_ratio=0.25,
+        outer_val_ratio=0.25,
+        test_ratio=0.2,
+    )
+
+    splitter.split([(graph, None)])
+
+    (outer_fold,), ((inner_fold,),) = splitter.outer_folds, splitter.inner_folds
+    assert inner_fold.todict() == {"train": [0, 1, 2, 3, 4, 5], "val": [6, 7]}
+    assert sorted(outer_fold.train_idxs) == [0, 1, 2, 3, 4, 5]
+    assert sorted(outer_fold.val_idxs) == [6, 7]
+    assert sorted(outer_fold.test_idxs) == [8, 9]

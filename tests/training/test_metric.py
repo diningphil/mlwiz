@@ -3,12 +3,24 @@
 Covers :class:`~mlwiz.training.callback.metric.Metric` and composite metrics such as ``AdditiveLoss`` and ``MultiScore``.
 """
 
+from math import log
 from typing import Tuple, List
 
 import pytest
 import torch
 
-from mlwiz.training.callback.metric import Metric, AdditiveLoss, MultiScore
+from mlwiz.training.callback.metric import (
+    AdditiveLoss,
+    MeanAbsoluteError,
+    MeanSquareError,
+    Metric,
+    MulticlassAccuracy,
+    MulticlassClassification,
+    MultiScore,
+    SingleGraphMulticlassAccuracy,
+    SingleGraphMulticlassClassification,
+    ToyMetric,
+)
 from mlwiz.training.event.state import State
 
 
@@ -233,12 +245,12 @@ def test_metric(fake_metric):
                             # average resuls for each individual batch
                             expected_results = expected_results.mean(dim=1)
 
-                        assert (
-                            expected_results.mean()
-                            == state.epoch_loss[metric.name]
+                        epoch = (
+                            state.epoch_loss
                             if use_as_loss
-                            else state.epoch_score[metric.name]
+                            else state.epoch_score
                         )
+                        assert epoch[metric.name] == expected_results.mean()
 
 
 class FakeAdditiveLoss(AdditiveLoss):
@@ -420,12 +432,12 @@ def test_additive_loss(fake_additive_loss):
                             # average resuls for each individual batch
                             expected_results = expected_results.mean(dim=1)
 
-                        assert (
-                            expected_results.mean()
-                            == state.epoch_loss[metric.name]
+                        epoch = (
+                            state.epoch_loss
                             if use_as_loss
-                            else state.epoch_score[metric.name]
+                            else state.epoch_score
                         )
+                        assert epoch[metric.name] == expected_results.mean()
 
 
 class FakeMultiScore(MultiScore):
@@ -613,11 +625,138 @@ def test_multi_score(fake_multi_score):
                             # average resuls for each individual batch
                             expected_results = expected_results.mean(dim=1)
 
-                        assert (
-                            expected_results.mean()
-                            == state.epoch_loss[metric.get_main_metric_name()]
+                        epoch = (
+                            state.epoch_loss
                             if use_as_loss
-                            else state.epoch_score[
-                                metric.get_main_metric_name()
-                            ]
+                            else state.epoch_score
                         )
+                        result = epoch[metric.get_main_metric_name()]
+                        assert result == expected_results.mean()
+
+
+LOGITS = torch.tensor([[log(3), 0.0], [0.0, -1000.0], [0.0, 0.0]])
+
+
+@pytest.mark.parametrize(
+    "metric_class,targets,outputs,expected",
+    [
+        (MeanSquareError, [[0.0], [1.0]], ([[1.0], [4.0]],), 5.0),
+        (MeanAbsoluteError, [0.0, 1.0], ([[1.0], [4.0]],), 2.0),
+        (MulticlassClassification, [1, 0, 0], (LOGITS,), log(8) / 3),
+        (MulticlassAccuracy, [1, 0, 0], (LOGITS,), 200 / 3),
+        (MulticlassAccuracy, [[1], [0], [0]], (LOGITS,), 200 / 3),
+        # Only the last three nodes are evaluated.
+        (
+            SingleGraphMulticlassClassification,
+            [1, 1, 0, 0],
+            (LOGITS, None, [1, 2, 3]),
+            log(8) / 3,
+        ),
+        (
+            SingleGraphMulticlassAccuracy,
+            [[1], [1], [0], [0]],
+            (LOGITS, None, [1, 2, 3]),
+            200 / 3,
+        ),
+        (ToyMetric, [0], ([[1.0]],), 100.0),
+    ],
+)
+def test_value_of_each_metric(metric_class, targets, outputs, expected):
+    """Compare each metric with a value computed by hand."""
+    metric = metric_class()
+    outputs = [torch.as_tensor(o) if o is not None else o for o in outputs]
+    predictions, targets = metric.get_predictions_and_targets(
+        torch.tensor(targets), *outputs
+    )
+    value = metric.compute_metric(targets, predictions).item()
+    assert value == pytest.approx(expected)
+
+
+def test_additive_loss_adds_weighted_losses():
+    """Each loss can have its own arguments and its own weight."""
+    path = "mlwiz.training.callback.metric"
+    loss = AdditiveLoss(
+        use_as_loss=True,
+        losses_weights={"MeanSquareError": 0.5, "MeanAbsoluteError": 2.0},
+        first={
+            "class_name": f"{path}.MeanSquareError",
+            "args": {"reduction": "sum"},
+        },
+        second=f"{path}.MeanAbsoluteError",
+    )
+    targets, predictions = torch.tensor([0.0, 1.0]), torch.tensor([1.0, 4.0])
+    # Squares: 1 + 9 (sum); absolute values: (1 + 3) / 2 (mean)
+    expected = 0.5 * 10 + 2 * 2
+    assert loss.compute_metric(targets, predictions) == expected
+    batch = loss.forward(targets, predictions.unsqueeze(1))
+    assert batch == {
+        "AdditiveLoss": expected,
+        "MeanSquareError": 0.5 * 10,
+        "MeanAbsoluteError": 2 * 2,
+    }
+
+
+@pytest.mark.parametrize("use_as_loss", [True, False])
+def test_snapshots_of_a_batch_are_added(use_as_loss):
+    """Temporal models compute their metrics several times in a batch."""
+    metric = MeanSquareError(
+        use_as_loss=use_as_loss, accumulate_over_epoch=False
+    )
+    state = State(model=None, optimizer=None, device="cpu")
+    state.update(batch_loss=None, batch_score=None)
+    metric.on_eval_epoch_start(state)
+    metric.on_eval_batch_start(state)
+    for prediction in (1.0, 3.0):
+        state.update(
+            batch_outputs=(torch.tensor([[prediction]]),),
+            batch_targets=torch.tensor([0.0]),
+        )
+        metric.on_compute_metrics(state)
+    batch = state.batch_loss if use_as_loss else state.batch_score
+    assert batch == {"MeanSquareError": 10.0}
+
+    metric.on_eval_batch_end(state)
+    metric.on_eval_epoch_end(state)
+    epoch = state.epoch_loss if use_as_loss else state.epoch_score
+    assert epoch == {"MeanSquareError": 5.0}
+
+
+def test_additive_loss_of_the_same_class_with_different_arguments():
+    """The epoch loss is the sum of both losses, as in each batch."""
+    name = "mlwiz.training.callback.metric.MulticlassClassification"
+    loss = AdditiveLoss(use_as_loss=True, first=name, second=name)
+    loss.losses[1].metric = torch.nn.CrossEntropyLoss(label_smoothing=0.5)
+    state = State(model=None, optimizer=None, device="cpu")
+    state.batch_outputs = (torch.tensor([[2.0, 0.0], [0.0, 1.0]]),)
+    state.batch_targets = torch.tensor([0, 0])
+    state.update(batch_loss=None)
+
+    loss.on_training_epoch_start(state)
+    loss.on_training_batch_start(state)
+    loss.on_compute_metrics(state)
+    batch_loss = state.batch_loss[loss.name]
+    loss.on_training_batch_end(state)
+    loss.on_training_epoch_end(state)
+
+    assert torch.isclose(state.epoch_loss[loss.name], batch_loss)
+
+
+@pytest.mark.parametrize("name", ["main_loss", "main_score"])
+def test_names_of_the_main_metrics_are_reserved(name, monkeypatch):
+    """No metric can take them, also inside a combination of metrics."""
+    path = "mlwiz.training.callback.metric.ToyMetric"
+    metrics = [
+        ToyMetric(use_as_loss=True),
+        ToyMetric(use_as_loss=False),
+        MultiScore(use_as_loss=False, main_scorer=path),
+        AdditiveLoss(use_as_loss=True, first=path),
+    ]
+    for metric in metrics:
+        metric.on_training_epoch_start(None)
+
+    monkeypatch.setattr(ToyMetric, "name", name)
+    for metric in metrics:
+        with pytest.raises(ValueError, match=f"cannot be called '{name}'"):
+            metric.on_training_epoch_start(None)
+        with pytest.raises(ValueError, match=f"cannot be called '{name}'"):
+            metric.on_eval_epoch_start(None)

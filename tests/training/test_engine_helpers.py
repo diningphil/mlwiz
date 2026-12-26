@@ -22,17 +22,26 @@ from mlwiz.static import (
     MAIN_LOSS,
     MAIN_SCORE,
     MODEL_STATE,
+    RUN_PROGRESS,
     SCORES,
     TEST,
+    TOTAL_BATCHES,
     TRAINING,
     VALIDATION,
 )
 from mlwiz.training.callback.early_stopping import PatienceEarlyStopper
-from mlwiz.training.callback.engine_callback import EngineCallback
-from mlwiz.training.callback.metric import ToyMetric
+from mlwiz.training.callback.engine_callback import (
+    EngineCallback,
+    IterableEngineCallback,
+)
+from mlwiz.training.callback.metric import MeanSquareError, ToyMetric
 from mlwiz.training.callback.optimizer import Optimizer
 from mlwiz.training.callback.plotter import Plotter
-from mlwiz.training.engine import TrainingEngine, fmt
+from mlwiz.training.engine import (
+    DataStreamTrainingEngine,
+    TrainingEngine,
+    fmt,
+)
 from mlwiz.training.profiler import Profiler
 
 
@@ -323,6 +332,26 @@ def test_on_termination_called_on_normal_end_and_interrupt(tmp_path):
     assert interrupt_recorder.termination_calls == 1
 
 
+@pytest.mark.parametrize("step", ["set_device", "_restore"])
+def test_errors_before_the_first_epoch_are_logged(tmp_path, monkeypatch, step):
+    """For example, the model may not fit in the memory of the GPU."""
+    recorder = _TerminationRecorder()
+    engine = _make_engine(tmp_path, plotter=recorder)
+
+    def _fail():
+        """Raise the error of PyTorch."""
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(engine, step, _fail)
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        engine.train(
+            train_loader=None,
+            logger=Logger(tmp_path / "experiment.log", "a", debug=False),
+        )
+    assert recorder.termination_calls == 1
+    assert "CUDA out of memory" in (tmp_path / "experiment.log").read_text()
+
+
 @pytest.mark.parametrize("elapsed_days,previous_days", [(8, 0), (2, 6)])
 def test_week_timeout_counts_whole_days_and_previous_attempts(
     tmp_path, monkeypatch, elapsed_days, previous_days
@@ -389,3 +418,25 @@ def test_unlimited_training_tracks_time_for_future_resume(tmp_path, monkeypatch)
         should_terminate=lambda: False,
     )
     assert engine.state.current_elapsed_time == 2 * 86400
+
+
+def test_stream_engine_reports_slow_epochs(monkeypatch):
+    """The number of batches of a stream is known at the end of an epoch."""
+    monkeypatch.setattr("mlwiz.training.engine.TIME_DELTA", 0.0)
+    model = _EmbeddingModel()
+    engine = DataStreamTrainingEngine(
+        IterableEngineCallback,
+        model,
+        MeanSquareError(use_as_loss=True),
+        Optimizer(model, "torch.optim.SGD", lr=0.1),
+        ToyMetric(use_as_loss=False),
+    )
+    loader = DataLoader(
+        TensorDataset(torch.ones(6, 1), torch.ones(6, 1)), batch_size=2
+    )
+    messages = []
+
+    engine.train(loader, max_epochs=1, progress_callback=messages.append)
+
+    (message,) = [m for m in messages if m["type"] == RUN_PROGRESS]
+    assert message[TOTAL_BATCHES] == 3 + 1

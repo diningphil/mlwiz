@@ -85,13 +85,8 @@ _numbered_directories = artifacts.numbered_directories
 _read_json = artifacts.read_json
 _file_signature = artifacts.file_signature
 _json_safe = artifacts.json_safe
-_numeric_series = artifacts.numeric_series
-_step_epoch_boundaries = artifacts.step_epoch_boundaries
-_inferred_step_epoch_boundaries = artifacts.inferred_step_epoch_boundaries
 _configuration_leaves = artifacts.configuration_leaves
 _unique_configuration_values = artifacts.unique_in_order
-_history_series = artifacts.history_series
-_recorded_epoch_count = artifacts.recorded_epoch_count
 
 
 def _mapping_values_form_cartesian_product(values: list[dict[str, Any]]) -> bool:

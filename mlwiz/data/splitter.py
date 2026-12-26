@@ -370,6 +370,12 @@ class Splitter:
 
         return splitter
 
+    def _count_items(self, dataset: DatasetInterface) -> int:
+        """
+        Returns the number of items to split.
+        """
+        return len(dataset)
+
     def split(
         self,
         dataset: DatasetInterface,
@@ -393,10 +399,8 @@ class Splitter:
             torch.cuda.manual_seed(self.seed)
             random.seed(self.seed)
 
-        idxs = range(len(dataset))
-
         stratified = self.stratify
-        outer_idxs = np.array(idxs)
+        outer_idxs = np.arange(self._count_items(dataset))
 
         outer_splitter = self._get_splitter(
             n_splits=self.n_outer_folds,
@@ -407,15 +411,6 @@ class Splitter:
         for train_idxs, test_idxs in outer_splitter.split(
             outer_idxs, y=targets if stratified else None
         ):
-            if set(train_idxs) != set(outer_idxs[train_idxs]):
-                raise RuntimeError(
-                    "Unexpected mismatch between train indices and outer index mapping."
-                )
-            if set(test_idxs) != set(outer_idxs[test_idxs]):
-                raise RuntimeError(
-                    "Unexpected mismatch between test indices and outer index mapping."
-                )
-
             inner_fold_splits = []
             inner_idxs = outer_idxs[
                 train_idxs
@@ -439,24 +434,6 @@ class Splitter:
                 )
                 inner_fold_splits.append(inner_fold)
 
-                # False if empty
-                if bool(
-                    set(inner_train_idxs)
-                    & set(inner_val_idxs)
-                    & set(test_idxs)
-                ):
-                    raise RuntimeError(
-                        "Data splits overlap across inner train/val/test indices."
-                    )
-                if bool(
-                    set(inner_idxs[inner_train_idxs])
-                    & set(inner_idxs[inner_val_idxs])
-                    & set(test_idxs)
-                ):
-                    raise RuntimeError(
-                        "Data splits overlap across inner train/val/test indices."
-                    )
-
             self.inner_folds.append(inner_fold_splits)
 
             # Obtain outer val from outer train in an holdout fashion
@@ -468,28 +445,6 @@ class Splitter:
             outer_train_idxs, outer_val_idxs = list(
                 outer_val_splitter.split(inner_idxs, y=inner_targets)
             )[0]
-
-            # False if empty
-            if bool(
-                set(outer_train_idxs) & set(outer_val_idxs) & set(test_idxs)
-            ):
-                raise RuntimeError(
-                    "Data splits overlap across outer train/val/test indices."
-                )
-            if bool(
-                set(outer_train_idxs) & set(outer_val_idxs) & set(test_idxs)
-            ):
-                raise RuntimeError(
-                    "Data splits overlap across outer train/val/test indices."
-                )
-            if bool(
-                set(inner_idxs[outer_train_idxs])
-                & set(inner_idxs[outer_val_idxs])
-                & set(test_idxs)
-            ):
-                raise RuntimeError(
-                    "Data splits overlap across outer train/val/test indices."
-                )
 
             np.random.shuffle(outer_train_idxs)
             np.random.shuffle(outer_val_idxs)
@@ -621,135 +576,12 @@ class SingleGraphSplitter(Splitter):
 
     split_kind = SPLIT_KIND_NODE
 
-    def split(
-        self,
-        dataset: DatasetInterface,
-        targets: np.ndarray = None,
-    ):
-        r"""
-        Compared with the superclass version, the only difference is that the
-        range of indices spans across the number of nodes of the single
-        graph taken into consideration.
-
-        Args:
-            dataset (:class:`~mlwiz.data.dataset.DatasetInterface`):
-                the Dataset object
-            targets (np.ndarray]): targets used for stratification.
-                Default is ``None``
+    def _count_items(self, dataset: DatasetInterface) -> int:
         """
-        np.random.seed(self.seed)
-        torch.manual_seed(self.seed)
-        torch.cuda.manual_seed(self.seed)
-        random.seed(self.seed)
-
+        Returns the number of nodes of the only graph in the dataset.
+        """
         if len(dataset) != 1:
             raise ValueError(
                 "This class works only with single graph datasets"
             )
-        idxs = range(dataset[0][0].x.shape[0])
-        stratified = self.stratify
-        outer_idxs = np.array(idxs)
-
-        # all this code below could be reused from the original splitter
-        outer_splitter = self._get_splitter(
-            n_splits=self.n_outer_folds,
-            stratified=stratified,
-            eval_ratio=self.test_ratio,
-        )  # This is the true test (outer test)
-
-        for train_idxs, test_idxs in outer_splitter.split(
-            outer_idxs, y=targets
-        ):
-            if set(train_idxs) != set(outer_idxs[train_idxs]):
-                raise RuntimeError(
-                    "Unexpected mismatch between train indices and outer index mapping."
-                )
-            if set(test_idxs) != set(outer_idxs[test_idxs]):
-                raise RuntimeError(
-                    "Unexpected mismatch between test indices and outer index mapping."
-                )
-
-            inner_fold_splits = []
-            inner_idxs = outer_idxs[
-                train_idxs
-            ]  # equals train_idxs because outer_idxs was ordered
-            inner_targets = (
-                targets[train_idxs] if targets is not None else None
-            )
-
-            inner_splitter = self._get_splitter(
-                n_splits=self.n_inner_folds,
-                stratified=stratified,
-                eval_ratio=self.inner_val_ratio,
-            )  # The inner "test" is, instead, the validation set
-
-            for inner_train_idxs, inner_val_idxs in inner_splitter.split(
-                inner_idxs, y=inner_targets
-            ):
-                inner_fold = InnerFold(
-                    train_idxs=inner_idxs[inner_train_idxs].tolist(),
-                    val_idxs=inner_idxs[inner_val_idxs].tolist(),
-                )
-                inner_fold_splits.append(inner_fold)
-
-                # False if empty
-                if bool(
-                    set(inner_train_idxs)
-                    & set(inner_val_idxs)
-                    & set(test_idxs)
-                ):
-                    raise RuntimeError(
-                        "Data splits overlap across inner train/val/test indices."
-                    )
-                if bool(
-                    set(inner_idxs[inner_train_idxs])
-                    & set(inner_idxs[inner_val_idxs])
-                    & set(test_idxs)
-                ):
-                    raise RuntimeError(
-                        "Data splits overlap across inner train/val/test indices."
-                    )
-
-            self.inner_folds.append(inner_fold_splits)
-
-            # Obtain outer val from outer train in an holdout fashion
-            outer_val_splitter = self._get_splitter(
-                n_splits=1,
-                stratified=stratified,
-                eval_ratio=self.outer_val_ratio,
-            )
-            outer_train_idxs, outer_val_idxs = list(
-                outer_val_splitter.split(inner_idxs, y=inner_targets)
-            )[0]
-
-            # False if empty
-            if bool(
-                set(outer_train_idxs) & set(outer_val_idxs) & set(test_idxs)
-            ):
-                raise RuntimeError(
-                    "Data splits overlap across outer train/val/test indices."
-                )
-            if bool(
-                set(outer_train_idxs) & set(outer_val_idxs) & set(test_idxs)
-            ):
-                raise RuntimeError(
-                    "Data splits overlap across outer train/val/test indices."
-                )
-            if bool(
-                set(inner_idxs[outer_train_idxs])
-                & set(inner_idxs[outer_val_idxs])
-                & set(test_idxs)
-            ):
-                raise RuntimeError(
-                    "Data splits overlap across outer train/val/test indices."
-                )
-
-            np.random.shuffle(outer_train_idxs)
-            np.random.shuffle(outer_val_idxs)
-            np.random.shuffle(test_idxs)
-            outer_fold = OuterFold(
-                train_idxs=inner_idxs[outer_train_idxs].tolist(),
-                val_idxs=inner_idxs[outer_val_idxs].tolist(),
-                test_idxs=outer_idxs[test_idxs].tolist(),
-            )
-            self.outer_folds.append(outer_fold)
+        return dataset[0][0].x.shape[0]

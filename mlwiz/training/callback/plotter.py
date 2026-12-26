@@ -13,6 +13,7 @@ import torch
 from mlwiz.static import LOSSES, SCORES, TRAINING
 from mlwiz.training.event.handler import EventHandler
 from mlwiz.training.event.state import State
+from mlwiz.training.util import to_python
 
 
 class Plotter(EventHandler):
@@ -100,7 +101,7 @@ class Plotter(EventHandler):
         for group in (LOSSES, SCORES):
             for name, value in state.epoch_results[group].items():
                 self.stored_metrics[group].setdefault(name, []).append(
-                    value.item()
+                    to_python(value)
                 )
         if "step" in self.stored_metrics:
             history = self.stored_metrics["step"]
