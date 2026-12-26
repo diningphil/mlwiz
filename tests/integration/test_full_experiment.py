@@ -3,6 +3,7 @@
 Exercises dataset creation, experiment execution, and artifact loading in debug mode.
 """
 
+from importlib.util import find_spec
 from shutil import rmtree
 
 import pytest
@@ -33,10 +34,13 @@ def test_datasets_creation():
     yaml_files = [
         "tests/integration/DATA_CONFIGS/config_FakeMNIST.yml",
         "tests/integration/DATA_CONFIGS/config_FakeMNISTTemporal.yml",
-        "tests/integration/DATA_CONFIGS/config_FakeNCI1.yml",
-        "tests/integration/DATA_CONFIGS/config_FakeCora.yml",
         "tests/integration/DATA_CONFIGS/config_FakeToyIterableDataset.yml",
     ]
+    if find_spec("torch_geometric"):
+        yaml_files += [
+            "tests/integration/DATA_CONFIGS/config_FakeNCI1.yml",
+            "tests/integration/DATA_CONFIGS/config_FakeCora.yml",
+        ]
     for y in yaml_files:
         config = yaml.load(
             open(y, "r"),
@@ -81,10 +85,13 @@ def test_experiments():
         "tests/integration/MODEL_CONFIGS/config_MLP.yml",
         "tests/integration/MODEL_CONFIGS/config_CNN.yml",
         "tests/integration/MODEL_CONFIGS/config_GRU.yml",
-        "tests/integration/MODEL_CONFIGS/config_DGN.yml",
-        "tests/integration/MODEL_CONFIGS/config_DGN_SingleGraph.yml",
         "tests/integration/MODEL_CONFIGS/config_MLP_IterableDataset.yml",
     ]
+    if find_spec("torch_geometric"):
+        config_files += [
+            "tests/integration/MODEL_CONFIGS/config_DGN.yml",
+            "tests/integration/MODEL_CONFIGS/config_DGN_SingleGraph.yml",
+        ]
     for i, config_file in enumerate(config_files):
         config = {}
         config[CONFIG_FILE] = config_file

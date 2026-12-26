@@ -6,7 +6,6 @@ Defines :class:`~mlwiz.model.interface.ModelInterface`, a :class:`torch.nn.Modul
 from typing import Tuple, Optional, List, Union
 
 import torch
-import torch_geometric
 
 
 class ModelInterface(torch.nn.Module):
@@ -50,9 +49,7 @@ class ModelInterface(torch.nn.Module):
         self.dim_target = dim_target
         self.config = config
 
-    def forward(
-        self, data: Union[torch.Tensor, torch_geometric.data.Batch]
-    ) -> Union[
+    def forward(self, data: object) -> Union[
         Tuple[torch.Tensor, Optional[torch.Tensor]],
         Tuple[torch.Tensor, Optional[torch.Tensor], Optional[List[object]]],
     ]:
@@ -60,7 +57,8 @@ class ModelInterface(torch.nn.Module):
         Perform a forward pass over a batch of samples.
 
         Args:
-            data: a batch of samples
+            data: a batch of samples, for example a :class:`torch.Tensor` or a
+                :class:`torch_geometric.data.Batch`
 
         Returns:
             Either:

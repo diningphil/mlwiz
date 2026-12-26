@@ -7,8 +7,13 @@ import inspect
 import json
 import os
 import os.path as osp
+import sys
 import warnings
+from collections.abc import Mapping, Sequence
 from typing import Callable
+
+import torch
+from torch.utils.data import default_collate
 
 from mlwiz.util import s2c, dill_load, return_class_and_args
 from mlwiz.static import (
@@ -187,6 +192,33 @@ def load_dataset(
         dataset = dataset_class(**dataset_args)
 
     return dataset
+
+
+def collate(batch: Sequence) -> object:
+    """
+    Build a batch as PyTorch Geometric does, also if it is not installed.
+    Unlike in PyTorch, Python floats become 32-bit tensors.
+
+    Args:
+        batch (Sequence): the samples, which can contain graphs
+
+    Returns:
+        object: the batch
+    """
+    if "torch_geometric" in sys.modules:  # Otherwise, there are no graphs.
+        from torch_geometric.loader.dataloader import Collater
+
+        return Collater(None)(batch)
+    sample = batch[0]
+    if isinstance(sample, float):
+        return torch.tensor(batch, dtype=torch.float)
+    if isinstance(sample, Mapping):
+        return {key: collate([s[key] for s in batch]) for key in sample}
+    if isinstance(sample, tuple) and hasattr(sample, "_fields"):
+        return type(sample)(*map(collate, zip(*batch)))
+    if isinstance(sample, Sequence) and not isinstance(sample, str):
+        return [collate(values) for values in zip(*batch)]
+    return default_collate(batch)
 
 
 def single_graph_collate(batch):

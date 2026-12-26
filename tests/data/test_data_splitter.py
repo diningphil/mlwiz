@@ -6,65 +6,27 @@ Checks overlap and size consistency for standard and single-graph splitters.
 import shutil
 
 import pytest
-import torch
-import torch_geometric
 
 from mlwiz.data.splitter import (
     Splitter,
     SingleGraphSplitter,
 )
-from tests.integration.fake_dataset import (
-    FakeMNIST,
-    FakeMNISTTemporal,
-    FakeNCI1,
-    FakeCora,
-)
-
-
-@pytest.fixture
-def datasets():
-    """
-    Provide dataset/loader pairs used by splitter tests.
-
-    Returns:
-        list[tuple[DatasetInterface, type]]: Tuples of ``(dataset, loader_class)``
-        for different task types (vector, temporal, and graph datasets).
-
-    Side effects:
-        Instantiates fake datasets under ``tests/tmp/DATA`` (may create files).
-    """
-    return [
-        (FakeMNIST("tests/tmp/DATA"), torch.utils.data.DataLoader),
-        (FakeMNISTTemporal("tests/tmp/DATA"), torch.utils.data.DataLoader),
-        (FakeNCI1("tests/tmp/DATA"), torch_geometric.loader.DataLoader),
-    ]
-
-
-@pytest.fixture
-def single_graph_datasets():
-    """
-    Provide single-graph dataset/loader pairs used by splitter tests.
-
-    Returns:
-        list[tuple[DatasetInterface, type]]: Tuples of ``(dataset, loader_class)``
-        where the dataset represents a single graph with node-level splits.
-
-    Side effects:
-        Instantiates fake datasets under ``tests/tmp/DATA`` (may create files).
-    """
-    return [(FakeCora("tests/tmp/DATA"), torch_geometric.loader.DataLoader)]
 
 
 # To each task its own splitter
-@pytest.fixture
-def node_and_graph_task_input(datasets, single_graph_datasets):
+@pytest.fixture(
+    params=[
+        ("datasets", Splitter),
+        ("single_graph_datasets", SingleGraphSplitter),
+    ],
+    ids=["samples", "single graph"],
+)
+def node_and_graph_task_input(request):
     """
     Returns tuples (dataset, splitter) to test for data splits overlap
     """
-    return [
-        (datasets, Splitter),
-        (single_graph_datasets, SingleGraphSplitter),
-    ]
+    datasets, splitter_class = request.param
+    return [(request.getfixturevalue(datasets), splitter_class)]
 
 
 def test_node_graph_split_overlap(node_and_graph_task_input):

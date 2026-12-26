@@ -3,6 +3,7 @@
 Includes dotted-path resolution, config parsing helpers, and atomic dill serialization utilities.
 """
 
+from importlib.util import find_spec
 from pydoc import locate
 from typing import Tuple, Callable
 
@@ -48,6 +49,15 @@ def return_class_and_args(
         )
 
 
+def require_pyg():
+    """Explain how to install PyTorch Geometric if it is missing."""
+    if find_spec("torch_geometric") is None:
+        raise ImportError(
+            "Graphs need PyTorch Geometric. Install it with: "
+            "pip install 'mlwiz[graph]'"
+        )
+
+
 def s2c(class_name: str) -> Callable[..., object]:
     r"""
     Converts a dotted path to the corresponding class
@@ -58,6 +68,8 @@ def s2c(class_name: str) -> Callable[..., object]:
     Returns:
         the class to be used
     """
+    if class_name.startswith("torch_geometric."):
+        require_pyg()
     result = locate(class_name)
     if result is None:
         raise ImportError(

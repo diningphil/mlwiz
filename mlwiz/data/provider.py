@@ -6,14 +6,12 @@ Provides :class:`~mlwiz.data.provider.DataProvider` variants that expose train/v
 import math
 import random
 from copy import deepcopy
-from typing import Union, Callable, Sequence, List, T_co
+from typing import Callable, Sequence, List, T_co
 
 import numpy as np
 import torch
-import torch_geometric.loader
 from torch.utils.data import Subset
 from torch.utils.data.distributed import DistributedSampler
-from torch_geometric.loader.dataloader import Collater
 
 import mlwiz.data.dataset
 from mlwiz.data.dataset import DatasetInterface
@@ -24,7 +22,7 @@ from mlwiz.data.splitter import (
     OuterFold,
     Splitter,
 )
-from mlwiz.data.util import load_dataset, single_graph_collate
+from mlwiz.data.util import collate, load_dataset, single_graph_collate
 
 import functools
 
@@ -171,10 +169,7 @@ class DataProvider:
         storage_folder: str,
         splits_filepath: str,
         dataset_class: Callable[..., mlwiz.data.dataset.DatasetInterface],
-        data_loader_class: Union[
-            Callable[..., torch.utils.data.DataLoader],
-            Callable[..., torch_geometric.loader.DataLoader],
-        ],
+        data_loader_class: Callable[..., torch.utils.data.DataLoader],
         data_loader_args: dict,
         outer_folds: int,
         inner_folds: int,
@@ -335,7 +330,7 @@ class DataProvider:
 
     def _get_loader(
         self, indices: list, is_eval: bool, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         r"""
         Instantiates the data loader.
 
@@ -400,7 +395,7 @@ class DataProvider:
 
     def _load_split(
         self, fold: Fold, split: str, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         """
         Returns the data loader of one split of a fold.
 
@@ -416,7 +411,7 @@ class DataProvider:
 
     def get_inner_train(
         self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         r"""
         Returns the training set for model selection associated with specific
         outer and inner folds
@@ -434,7 +429,7 @@ class DataProvider:
 
     def get_inner_val(
         self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         r"""
         Returns the validation set for model selection associated with
         specific outer and inner folds
@@ -452,7 +447,7 @@ class DataProvider:
 
     def get_outer_train(
         self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         r"""
         Returns the training set for risk assessment associated with specific
         outer and inner folds
@@ -470,7 +465,7 @@ class DataProvider:
 
     def get_outer_val(
         self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         r"""
         Returns the validation set for risk assessment associated with
         specific outer and inner folds
@@ -488,7 +483,7 @@ class DataProvider:
 
     def get_outer_test(
         self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         r"""
         Returns the test set for risk assessment associated with specific
         outer and inner folds
@@ -575,7 +570,7 @@ class IterableDataProvider(DataProvider):
 
     def _get_loader(
         self, indices: list, is_eval: bool, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         r"""
         Instantiates the data loader, passing to the dataset an additional
         `url_indices` argument with the indices to fetch. This is because
@@ -617,7 +612,7 @@ class IterableDataProvider(DataProvider):
         dataloader = self.data_loader_class(
             dataset,
             sampler=None,
-            collate_fn=Collater(None, None),
+            collate_fn=collate,
             worker_init_fn=functools.partial(
                 _iterable_worker_init_fn, exp_seed=self.exp_seed
             ),
@@ -685,7 +680,7 @@ class SingleGraphDataProvider(DataProvider):
 
     def _load_split(
         self, fold: Fold, split: str, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         """
         Compared to superclass method, it also provides the indices of the
         training nodes.
@@ -697,7 +692,7 @@ class SingleGraphDataProvider(DataProvider):
 
     def _get_loader(
         self, eval_indices: list, training_indices: list, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+    ) -> torch.utils.data.DataLoader:
         r"""
         Compared to superclass method, returns a dataloader with the single
         graph augmented with additional fields. These are `training_indices`

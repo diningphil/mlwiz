@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Union, Tuple, List, Callable, Optional
 
 import torch
-from torch_geometric.data import Data
 
 from mlwiz.data.dataset import DatasetInterface, IterableDatasetInterface
 from mlwiz.util import atomic_dill_save
@@ -94,6 +93,8 @@ class FakeNCI1(DatasetInterface):
             :class:`torch_geometric.data.Data` object and ``y`` is a scalar
             class label tensor.
         """
+        from torch_geometric.data import Data
+
         dataset = []
         num_nodes = 5
         for _ in range(50):
@@ -133,6 +134,8 @@ class FakeCora(DatasetInterface):
             ``graph`` is a :class:`torch_geometric.data.Data` object and ``y``
             is a tensor of node labels of shape ``(num_nodes,)``.
         """
+        from torch_geometric.data import Data
+
         dataset = []
         num_nodes = 5
         dataset.append(

@@ -65,7 +65,7 @@ jobs:
         run: node --test tests/ui/*.cjs
 
   tests:
-    name: Tests (Python ${{ matrix.python-version }})
+    name: Tests (Python ${{ matrix.python-version }}${{ matrix.extra == '' && ', without PyG' || '' }})
     runs-on: ${{ matrix.os }}
     needs: lint
 
@@ -75,6 +75,11 @@ jobs:
         os: [ubuntu-latest]
         # When requested, run a single version to generate coverage+badges once.
         python-version: ${{ fromJSON(inputs.generate_badges && '["3.11"]' || '["3.10","3.11","3.12","3.13"]') }}
+        extra: ["[graph]"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.12"
+            extra: ""
 
     steps:
       - uses: actions/checkout@v7
@@ -92,7 +97,7 @@ jobs:
           cache-dependency-glob: pyproject.toml
 
       - name: Install dependencies
-        run: uv pip install --system -e . pytest
+        run: uv pip install --system -e ".${{ matrix.extra }}" pytest
 
       - name: Install badge tooling
         if: ${{ inputs.generate_badges && matrix.python-version == '3.11' }}

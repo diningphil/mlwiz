@@ -10,10 +10,9 @@ from typing import List, Union, Tuple, Optional, Callable
 
 import torch
 import torchvision
-from torch_geometric.datasets import TUDataset, Planetoid
 
 from mlwiz.data.util import get_or_create_dir
-from mlwiz.util import atomic_dill_save, dill_load
+from mlwiz.util import atomic_dill_save, dill_load, require_pyg
 
 
 class DatasetInterface:
@@ -351,6 +350,9 @@ class NCI1(DatasetInterface):
         should generate files according to the obj:`self.dataset_file_names`
         list.
         """
+        require_pyg()
+        from torch_geometric.datasets import TUDataset
+
         self.dataset = TUDataset(root=self.dataset_folder, name="NCI1")
         # casting class to int will allow PyG collater to create a tensor of
         # size (batch_size) instead of (batch_size, 1), making it consistent
@@ -410,6 +412,9 @@ class Cora(DatasetInterface):
         should generate files according to the obj:`self.dataset_file_names`
         list.
         """
+        require_pyg()
+        from torch_geometric.datasets import Planetoid
+
         self.dataset = Planetoid(root=self.dataset_folder, name="Cora")
 
         g = self.dataset[0]

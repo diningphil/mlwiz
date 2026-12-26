@@ -3,9 +3,10 @@
 Provides common fake datasets and loader configurations used across modules.
 """
 
+from importlib.util import find_spec
+
 import pytest
 import torch
-import torch_geometric
 
 from tests.integration.fake_dataset import (
     FakeMNIST,
@@ -22,16 +23,20 @@ def datasets():
 
     Returns:
         list[tuple[DatasetInterface, type]]: Tuples of ``(dataset, loader_class)``
-        for classic tensor datasets and PyG graph datasets.
+        for classic tensor datasets and, if PyG is installed, graph datasets.
 
     Side effects:
         Instantiates fake datasets under ``tests/tmp/DATA`` (may create files).
     """
-    return [
+    datasets = [
         (FakeMNIST("tests/tmp/DATA"), torch.utils.data.DataLoader),
         (FakeMNISTTemporal("tests/tmp/DATA"), torch.utils.data.DataLoader),
-        (FakeNCI1("tests/tmp/DATA"), torch_geometric.loader.DataLoader),
     ]
+    if find_spec("torch_geometric"):
+        from torch_geometric.loader import DataLoader
+
+        datasets.append((FakeNCI1("tests/tmp/DATA"), DataLoader))
+    return datasets
 
 
 @pytest.fixture
@@ -46,4 +51,5 @@ def single_graph_datasets():
     Side effects:
         Instantiates fake datasets under ``tests/tmp/DATA`` (may create files).
     """
-    return [(FakeCora("tests/tmp/DATA"), torch_geometric.loader.DataLoader)]
+    loader = pytest.importorskip("torch_geometric.loader")
+    return [(FakeCora("tests/tmp/DATA"), loader.DataLoader)]

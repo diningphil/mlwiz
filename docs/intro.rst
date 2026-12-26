@@ -32,6 +32,11 @@ project environment and dependencies. Create a project and add MLWiz:
     uv add mlwiz
 
 If the project already has a ``pyproject.toml``, run only ``uv add mlwiz`` from
-its root. For GPU or graph workloads, configure ``torch`` and
-``torch_geometric`` following their official installation instructions before
-adding MLWiz.
+its root. For GPU workloads, configure ``torch`` following its official
+installation instructions before adding MLWiz.
+
+Graphs also need PyTorch Geometric, which is an optional dependency:
+
+.. code-block:: bash
+
+    uv add "mlwiz[graph]"

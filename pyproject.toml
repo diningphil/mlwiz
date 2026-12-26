@@ -45,15 +45,16 @@ dependencies = [
     "tqdm>=4.47.0",
     "ray[default]>=2.6.0",
     "torchvision>=0.18.1",
-    # Released PyG versions still use TorchScript APIs removed in PyTorch 2.16.
+    # PyTorch 2.16 refuses to safely load the tensors in saved results, and
+    # removes TorchScript APIs that released PyG versions still use.
     "torch>=2.5.0,<2.16",
-    "torch-geometric>=2.6.0",
     "gpustat",
     "matplotlib>=3.7",
     "tueplots>=0.2.6",
 ]
 
 [project.optional-dependencies]
+graph = ["torch-geometric>=2.6.0"]
 # Kept as an empty compatibility alias; plotting is always installed.
 plots = []
 

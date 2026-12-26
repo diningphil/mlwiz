@@ -2,7 +2,7 @@ defaults:
   - dataset: mnist
   - resources: cpu
   - reproducibility: default
-  - data_loading: pyg
+  - data_loading: torch
   - experiment: grid
   - _self_
 

@@ -32,12 +32,12 @@ Inspired by (and a generalized version of) [PyDGN](https://github.com/diningphil
 
 ## 🚀 Getting started
 
-MLWiz supports Python 3.10+. For GPU or graph workloads, install PyTorch and
-PyG following their instructions first.
+MLWiz supports Python 3.10+. For GPU workloads, install PyTorch following its
+instructions first.
 
 ```bash
 uv init my-ml-project && cd my-ml-project
-uv add mlwiz
+uv add mlwiz            # or "mlwiz[graph]" for graphs (adds PyTorch Geometric)
 ```
 
 ```bash
