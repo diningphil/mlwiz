@@ -17,7 +17,13 @@ from torch_geometric.loader.dataloader import Collater
 
 import mlwiz.data.dataset
 from mlwiz.data.dataset import DatasetInterface
-from mlwiz.data.splitter import SPLIT_KIND_NODE, Splitter
+from mlwiz.data.splitter import (
+    SPLIT_KIND_NODE,
+    Fold,
+    InnerFold,
+    OuterFold,
+    Splitter,
+)
 from mlwiz.data.util import load_dataset, single_graph_collate
 
 import functools
@@ -372,16 +378,41 @@ class DataProvider:
             dataloader = self.data_loader_class(
                 dataset, sampler=sampler, batch_size=batch_size, **kwargs
             )
-        elif shuffle is True:
-            dataloader = self.data_loader_class(
-                dataset, shuffle=True, batch_size=batch_size, **kwargs
-            )
         else:
             dataloader = self.data_loader_class(
-                dataset, shuffle=False, batch_size=batch_size, **kwargs
+                dataset,
+                shuffle=shuffle is True,
+                batch_size=batch_size,
+                **kwargs,
             )
 
         return dataloader
+
+    def _get_inner_fold(self) -> InnerFold:
+        """Returns the indices of the current inner fold"""
+        self._require_outer_and_inner_k()
+        return self._get_splitter().inner_folds[self.outer_k][self.inner_k]
+
+    def _get_outer_fold(self) -> OuterFold:
+        """Returns the indices of the current outer fold"""
+        self._require_outer_k()
+        return self._get_splitter().outer_folds[self.outer_k]
+
+    def _load_split(
+        self, fold: Fold, split: str, **kwargs: dict
+    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+        """
+        Returns the data loader of one split of a fold.
+
+        Args:
+            fold (:class:`~mlwiz.data.splitter.Fold`): the fold
+            split (str): one of ``train``, ``val`` and ``test``
+            kwargs (dict): a dictionary of additional arguments to be passed
+                to :meth:`_get_loader`
+        """
+        indices = getattr(fold, f"{split}_idxs")
+        is_eval = split != "train"
+        return self._get_loader(indices, is_eval, **kwargs)
 
     def get_inner_train(
         self, **kwargs: dict
@@ -399,11 +430,7 @@ class DataProvider:
             :class:`torch_geometric.loader.DataLoader`] object
 
         """
-        is_eval = False
-        self._require_outer_and_inner_k()
-        splitter = self._get_splitter()
-        indices = splitter.inner_folds[self.outer_k][self.inner_k].train_idxs
-        return self._get_loader(indices, is_eval, **kwargs)
+        return self._load_split(self._get_inner_fold(), "train", **kwargs)
 
     def get_inner_val(
         self, **kwargs: dict
@@ -421,11 +448,7 @@ class DataProvider:
             :class:`torch_geometric.loader.DataLoader`] object
 
         """
-        is_eval = True
-        self._require_outer_and_inner_k()
-        splitter = self._get_splitter()
-        indices = splitter.inner_folds[self.outer_k][self.inner_k].val_idxs
-        return self._get_loader(indices, is_eval, **kwargs)
+        return self._load_split(self._get_inner_fold(), "val", **kwargs)
 
     def get_outer_train(
         self, **kwargs: dict
@@ -443,11 +466,7 @@ class DataProvider:
             :class:`torch_geometric.loader.DataLoader`] object
 
         """
-        is_eval = False
-        self._require_outer_k()
-        splitter = self._get_splitter()
-        train_indices = splitter.outer_folds[self.outer_k].train_idxs
-        return self._get_loader(train_indices, is_eval, **kwargs)
+        return self._load_split(self._get_outer_fold(), "train", **kwargs)
 
     def get_outer_val(
         self, **kwargs: dict
@@ -465,11 +484,7 @@ class DataProvider:
             :class:`torch_geometric.loader.DataLoader`] object
 
         """
-        is_eval = True
-        self._require_outer_k()
-        splitter = self._get_splitter()
-        val_indices = splitter.outer_folds[self.outer_k].val_idxs
-        return self._get_loader(val_indices, is_eval, **kwargs)
+        return self._load_split(self._get_outer_fold(), "val", **kwargs)
 
     def get_outer_test(
         self, **kwargs: dict
@@ -487,11 +502,7 @@ class DataProvider:
             :class:`torch_geometric.loader.DataLoader`] object
 
         """
-        is_eval = True
-        self._require_outer_k()
-        splitter = self._get_splitter()
-        indices = splitter.outer_folds[self.outer_k].test_idxs
-        return self._get_loader(indices, is_eval, **kwargs)
+        return self._load_split(self._get_outer_fold(), "test", **kwargs)
 
     def get_dim_input_features(self) -> int:
         r"""
@@ -668,27 +679,21 @@ class SingleGraphDataProvider(DataProvider):
         Returns:
             a :class:`~mlwiz.data.dataset.DatasetInterface` object
         """
-        if "shuffle" in kwargs:
-            raise ValueError(
-                "Your implementation of _get_loader should remove `shuffle` "
-                "from kwargs before calling _get_dataset"
-            )
-        if "batch_size" in kwargs:
-            raise ValueError(
-                "Your implementation of _get_loader should remove `batch_size` "
-                "from kwargs before calling _get_dataset"
-            )
-
-        # we probably need to pass run-time specific parameters, so load the
-        # dataset in memory again
-        # an example is the subset of urls in Iterable style datasets
-        dataset = load_dataset(
-            self.storage_folder, self.dataset_class, **kwargs
-        )
-
-        self.dim_input_features = dataset.dim_input_features
-        self.dim_target = dataset.dim_target
+        dataset = super()._get_dataset(**kwargs)
+        self.dataset = None  # do not reuse it
         return dataset
+
+    def _load_split(
+        self, fold: Fold, split: str, **kwargs: dict
+    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
+        """
+        Compared to superclass method, it also provides the indices of the
+        training nodes.
+        """
+        indices = getattr(fold, f"{split}_idxs")
+        return self._get_loader(
+            indices, training_indices=fold.train_idxs, **kwargs
+        )
 
     def _get_loader(
         self, eval_indices: list, training_indices: list, **kwargs: dict
@@ -742,144 +747,12 @@ class SingleGraphDataProvider(DataProvider):
 
         kwargs.update(self.data_loader_args)
 
-        if shuffle is True:
-            dataloader = self.data_loader_class(
-                dataset,
-                shuffle=True,
-                batch_size=batch_size,
-                collate_fn=single_graph_collate,
-                **kwargs,
-            )
-        else:
-            dataloader = self.data_loader_class(
-                dataset,
-                shuffle=False,
-                batch_size=batch_size,
-                collate_fn=single_graph_collate,
-                **kwargs,
-            )
+        dataloader = self.data_loader_class(
+            dataset,
+            shuffle=shuffle is True,
+            batch_size=batch_size,
+            collate_fn=single_graph_collate,
+            **kwargs,
+        )
 
         return dataloader
-
-    def get_inner_train(
-        self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
-        r"""
-        Returns the training set for model selection associated with specific
-        outer and inner folds
-
-        Args:
-            kwargs (dict): a dictionary of additional arguments to be passed
-                to the dataset being loaded. Not used in the base version
-
-        Returns:
-            a Union[:class:`torch.utils.data.DataLoader`,
-            :class:`torch_geometric.loader.DataLoader`] object
-
-        """
-        self._require_outer_and_inner_k()
-        splitter = self._get_splitter()
-        train_indices = splitter.inner_folds[self.outer_k][
-            self.inner_k
-        ].train_idxs
-        return self._get_loader(
-            train_indices, training_indices=train_indices, **kwargs
-        )
-
-    def get_inner_val(
-        self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
-        r"""
-        Returns the validation set for model selection associated with
-        specific outer and inner folds
-
-        Args:
-            kwargs (dict): a dictionary of additional arguments to be passed
-                to the dataset being loaded. Not used in the base version
-
-        Returns:
-            a Union[:class:`torch.utils.data.DataLoader`,
-            :class:`torch_geometric.loader.DataLoader`] object
-
-        """
-        self._require_outer_and_inner_k()
-        splitter = self._get_splitter()
-        train_indices = splitter.inner_folds[self.outer_k][
-            self.inner_k
-        ].train_idxs
-        val_indices = splitter.inner_folds[self.outer_k][self.inner_k].val_idxs
-        return self._get_loader(
-            val_indices, training_indices=train_indices, **kwargs
-        )
-
-    def get_outer_train(
-        self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
-        r"""
-        Returns the training set for risk assessment associated with specific
-        outer and inner folds
-
-        Args:
-            kwargs (dict): a dictionary of additional arguments to be passed
-                to the dataset being loaded. Not used in the base version
-
-        Returns:
-            a Union[:class:`torch.utils.data.DataLoader`,
-            :class:`torch_geometric.loader.DataLoader`] object
-
-        """
-        self._require_outer_k()
-        splitter = self._get_splitter()
-
-        train_indices = splitter.outer_folds[self.outer_k].train_idxs
-        return self._get_loader(
-            train_indices, training_indices=train_indices, **kwargs
-        )
-
-    def get_outer_val(
-        self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
-        r"""
-        Returns the validation set for risk assessment associated with
-        specific outer and inner folds
-
-        Args:
-            kwargs (dict): a dictionary of additional arguments to be passed
-                to the dataset being loaded.Not used in the base version
-
-        Returns:
-            a Union[:class:`torch.utils.data.DataLoader`,
-            :class:`torch_geometric.loader.DataLoader`] object
-
-        """
-        self._require_outer_k()
-        splitter = self._get_splitter()
-        train_indices = splitter.outer_folds[self.outer_k].train_idxs
-        val_indices = splitter.outer_folds[self.outer_k].val_idxs
-        return self._get_loader(
-            val_indices, training_indices=train_indices, **kwargs
-        )
-
-    def get_outer_test(
-        self, **kwargs: dict
-    ) -> Union[torch.utils.data.DataLoader, torch_geometric.loader.DataLoader]:
-        r"""
-        Returns the test set for risk assessment associated with specific
-        outer and inner folds
-
-        Args:
-            kwargs (dict): a dictionary of additional arguments to be passed
-                to the dataset being loaded. Not used in the base version
-
-        Returns:
-            a Union[:class:`torch.utils.data.DataLoader`,
-            :class:`torch_geometric.loader.DataLoader`] object
-
-        """
-        self._require_outer_k()
-        splitter = self._get_splitter()
-        train_indices = splitter.outer_folds[self.outer_k].train_idxs
-        test_indices = splitter.outer_folds[self.outer_k].test_idxs
-        return self._get_loader(
-            test_indices, training_indices=train_indices, **kwargs
-        )
