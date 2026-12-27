@@ -197,7 +197,7 @@ class PythonAudit(ast.NodeVisitor):
 def audit_python(path: Path) -> list[Finding]:
     text = path.read_text(encoding="utf-8")
     findings: list[Finding] = []
-    if "--skip-splits-check" in text:
+    if "--skip-data-splits-check" in text:
         findings.append(
             Finding("ERROR", path, "code invokes MLWiz with split checking disabled")
         )
