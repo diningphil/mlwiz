@@ -1031,6 +1031,29 @@ to ``mlwiz-exp``. This will ignore the specified configurations across all outer
 experiments. It cannot be used together with ``--execute-config-id``.
 
 
+Running behind an HTTP proxy
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If the ``http_proxy`` or ``https_proxy`` environment variable is set, gRPC, which Ray uses, sends its traffic to that
+proxy. MLWiz excludes the local addresses, because a proxy usually refuses them and the output would be full of
+``HTTP proxy handshake`` errors. You normally do not need to change anything.
+
+To choose the hosts that are contacted without the proxy, pass them as a comma-separated list:
+
+.. code-block:: bash
+
+    mlwiz-exp --config-file examples/MODEL_CONFIGS/config_MLP.yml --no-grpc-proxy 127.0.0.1,localhost,my.server
+
+MLWiz uses the first of these that is set:
+
+1. ``--no-grpc-proxy``. It replaces the whole list, so include ``127.0.0.1,localhost`` to keep excluding them
+2. the ``no_grpc_proxy`` environment variable
+3. the default: ``127.0.0.1``, ``localhost`` and the hosts in the ``no_proxy`` environment variable
+
+This only affects gRPC. Other traffic, such as dataset downloads, still follows ``no_proxy``. On a cluster, Ray is
+already running when MLWiz connects to it, so also set ``no_grpc_proxy`` where you run ``ray start``.
+
+
 Storing logged metrics on disk
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
