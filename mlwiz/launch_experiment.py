@@ -5,6 +5,7 @@ Handles resource setup (CPU/GPU, Ray) and runs model selection and risk assessme
 
 import argparse
 import os
+import signal
 import sys
 from typing import Optional
 
@@ -281,6 +282,10 @@ def evaluation(options: argparse.Namespace):
             )
 
         print("Started local ray instance.")
+
+    # `mlwiz-stop`, `kill` and SLURM send SIGTERM: treat it like Ctrl-C. This
+    # must follow ray.init(), which sets a handler that skips our cleanup.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
 
     data_splits_file = dataset_config[DATA_SPLITS_FILE]
 

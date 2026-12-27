@@ -84,6 +84,8 @@ If you wrote custom classes:
 
 ### Added
 
+- `mlwiz-ps` lists your experiments running on this machine, and `mlwiz-stop PID`
+  stops the ones you choose, as `Ctrl-C` does
 - custom plotters can store NumPy values in `self.stored_metrics`; before, they
   prevented the run from resuming and the dashboard from showing its curves
 - `--strict` for `mlwiz-plot render` and `mlwiz-table`: exit with status 1 and
@@ -122,6 +124,8 @@ If you wrote custom classes:
   before the message is sent
 - a short connection problem inside Ray no longer stops a run, which also
   prevented the experiment from finishing
+- `SIGTERM` (sent by `kill` and SLURM) stops an experiment as `Ctrl-C` does;
+  before, the main process crashed
 - an evaluation can be restarted when a custom experiment returned no main loss
   or score for a final run; before, it crashed
 - random search samples its configurations with `reproducibility.seed`. Before,

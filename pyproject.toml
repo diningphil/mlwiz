@@ -44,6 +44,7 @@ dependencies = [
     "pandas>=2.0.0",
     "tqdm>=4.47.0",
     "ray[default]>=2.11.0",
+    "psutil",
     "torchvision>=0.18.1",
     # PyTorch 2.16 refuses to safely load the tensors in saved results, and
     # removes TorchScript APIs that released PyG versions still use.
@@ -66,6 +67,8 @@ plots = []
 [project.scripts]
 mlwiz-data = "mlwiz.build_dataset:main"
 mlwiz-exp = "mlwiz.launch_experiment:main"
+mlwiz-ps = "mlwiz.active_experiments:ps_main"
+mlwiz-stop = "mlwiz.active_experiments:stop_main"
 mlwiz-config-duplicator = "mlwiz.config_duplicator:main"
 mlwiz-dashboard = "mlwiz.ui.dashboard:main"
 mlwiz-plot = "mlwiz.analysis.cli:plot_main"
