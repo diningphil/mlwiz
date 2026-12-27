@@ -1,6 +1,6 @@
 ---
 name: reproducible-prototyping-mlwiz
-description: Build, extend, audit, and run reproducible machine-learning prototypes with MLWiz and uv. Use for creating a new MLWiz project or environment; adding datasets, splitters, data providers, PyTorch or PyG models, metrics, losses, optimizers, schedulers, callbacks, training engines, experiment classes, YAML search spaces, model-selection runs, or risk assessment; diagnosing MLWiz configurations; plotting or tabulating MLWiz results; and checking experiment code for test leakage, invalid preprocessing, unsafe split units, or weak reproducibility. Do not use for generic ML code that is intentionally outside MLWiz.
+description: Build, extend, audit, and run reproducible machine-learning prototypes with MLWiz and uv. Use for creating a new MLWiz project or environment; adding datasets, splitters, data providers, PyTorch or PyG models, metrics, losses, optimizers, schedulers, callbacks, training engines, experiment classes, YAML search spaces, model-selection runs, or risk assessment; diagnosing MLWiz configurations; listing, stopping, or resuming running experiments; plotting or tabulating MLWiz results; and checking experiment code for test leakage, invalid preprocessing, unsafe split units, or weak reproducibility. Do not use for generic ML code that is intentionally outside MLWiz.
 ---
 
 # Reproducible MLWiz prototyping
@@ -21,7 +21,7 @@ Recommend a split strategy instead of asking the user to choose unfamiliar stati
 
 For a new directory, run `uv init --package <project>` unless the user requests a script-only layout. For an existing project, preserve its build system and package layout. Then:
 
-1. Add MLWiz with `uv add mlwiz`; use a user-requested constraint or record the resolved version rather than guessing one.
+1. Add MLWiz with `uv add mlwiz`, or `uv add "mlwiz[graph]"` for graphs, which adds PyG; use a user-requested constraint or record the resolved version rather than guessing one.
 2. Configure PyTorch, CUDA, and PyG from their official installation guidance when hardware-specific wheels are needed; do not silently replace an existing Torch installation.
 3. Add development tools only when useful, normally `uv add --dev pytest ruff`.
 4. Keep `pyproject.toml` and `uv.lock` under version control. Run commands through `uv run`.
@@ -31,7 +31,7 @@ Never run `uv init` over a populated project without inspecting it. Never delete
 
 ## Route the request
 
-- For project setup or YAML composition, read [references/configuration.md](references/configuration.md).
+- For project setup or YAML composition, or to check, stop, or resume running experiments, read [references/configuration.md](references/configuration.md).
 - For a custom dataset, splitter, provider, model, metric, optimizer wrapper, scheduler, engine, or experiment, read [references/api-contracts.md](references/api-contracts.md) before coding.
 - For any data, split, preprocessing, model-selection, early-stopping, final-evaluation, or result-reporting change, read [references/integrity.md](references/integrity.md).
 - For any figure, table, or summary number from MLWiz results, read [references/plots-and-tables.md](references/plots-and-tables.md) before writing code.
@@ -61,7 +61,7 @@ A render can exit successfully with an empty or incomplete figure. Use `--strict
 
 Treat the following as hard gates:
 
-- Generate train/validation/test indices with `mlwiz-data`; never pass `--skip-splits-check` in routine work.
+- Generate train/validation/test indices with `mlwiz-data`; never pass `--skip-data-splits-check` in routine work.
 - Fit learned preprocessing, imputers, vocabulary, normalization statistics, feature selection, resampling, and augmentation policy using training data only. Apply the fitted state to validation and test data.
 - Use inner train/validation folds for model and hyperparameter selection. Keep the outer test fold unavailable to model selection, early stopping, threshold choice, calibration, debugging, and per-epoch evaluation.
 - Keep evaluation transforms deterministic and free of train-derived mutation. Never augment validation or test examples with stochastic training transforms.

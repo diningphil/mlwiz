@@ -3,6 +3,7 @@
 - [Recommended layout](#recommended-layout)
 - [Minimal data configuration](#minimal-data-configuration)
 - [Minimal experiment configuration](#minimal-experiment-configuration)
+- [Running experiments](#running-experiments)
 - [Search methods](#search-methods)
 - [Reproducible workflow](#reproducible-workflow)
 
@@ -50,7 +51,7 @@ dataset:
 
 Ratios apply to holdout cases and are ignored where the corresponding fold count is greater than one. Do not copy this sample split design for grouped or temporal observations.
 
-Run `uv run mlwiz-data --config-file configs/data.yml`. Do not use `--skip-splits-check` except to diagnose a known issue; never use its output for an experiment.
+Run `uv run mlwiz-data --config-file configs/data.yml`. Do not use `--skip-data-splits-check` except to diagnose a known issue; never use its output for an experiment.
 
 ## Minimal experiment configuration
 
@@ -117,6 +118,23 @@ Per-epoch losses and scores are always recorded in `metrics_data.torch`. Configu
 Confirm the emitted metric key before relying on `main_score`, especially for `MultiScore` or a custom metric. Choose `direction: min` for loss-like metrics and `max` for utility-like metrics.
 
 Run a smoke test with `uv run mlwiz-exp --config-file configs/experiment.yml --debug`. Then use the same command without `--debug` for Ray-parallel execution.
+
+## Running experiments
+
+Without `--debug`, an experiment can run for days. Manage it from another terminal on the same machine:
+
+```bash
+uv run mlwiz-ps                            # the user's running experiments: PID, running time, arguments, folder
+uv run mlwiz-stop <PID>                    # stop one or more, and wait until they end
+uv run mlwiz-dashboard --logdir results    # follow the metrics
+```
+
+- Run `mlwiz-ps` before launching. Two launches of the same experiment write to the same folder.
+- Stop only the experiments that you launched, or that the user asked you to stop. `mlwiz-ps` also lists the others.
+- Do not use `ray stop` or `pkill`, which can stop all the experiments of the user, or `kill -9`, which skips the cleanup.
+- To resume, run the same `mlwiz-exp` command again, without changing the configuration. Finished runs are reused. With `checkpoint: true`, the others continue from their last save; otherwise they start again.
+- Do not change the project code or the environment (`uv add`, `uv sync`) while an experiment is running: each new run imports what it finds when it starts.
+- Behind an HTTP proxy, change nothing: the local traffic of Ray already avoids it. Use `--no-grpc-proxy` only to choose other hosts; see `uv run mlwiz-exp --help`.
 
 ## Search methods
 

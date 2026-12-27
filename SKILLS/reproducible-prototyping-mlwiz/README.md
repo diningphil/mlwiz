@@ -36,7 +36,7 @@ Example prompts:
 
 > Use $reproducible-prototyping-mlwiz to audit this project for test leakage, train-only preprocessing, and reproducibility. Explain the evidence for each finding.
 
-The agent uses `uv add mlwiz` when setting up a new environment, records the resolved version, and runs project commands with `uv run`. Hardware-specific Torch/PyG dependencies depend on the target machine.
+The agent uses `uv add mlwiz` (or `mlwiz[graph]` for graphs) when setting up a new environment, records the resolved version, and runs project commands with `uv run`. Hardware-specific Torch/PyG dependencies depend on the target machine.
 
 ## Checks and limitations
 
