@@ -80,6 +80,7 @@ If you wrote custom classes:
   instead of being ignored
 - the dashboard shows the model graph of the best checkpoint by default, also
   while a run is in progress
+- Ray 2.11 or later is required
 
 ### Added
 
@@ -119,6 +120,8 @@ If you wrote custom classes:
   returning a figure without plots; it reports documents it cannot convert
 - a failed Telegram message no longer stops the experiments. Results are written
   before the message is sent
+- a short connection problem inside Ray no longer stops a run, which also
+  prevented the experiment from finishing
 - an evaluation can be restarted when a custom experiment returned no main loss
   or score for a final run; before, it crashed
 - random search samples its configurations with `reproducibility.seed`. Before,

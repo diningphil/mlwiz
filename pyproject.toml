@@ -43,7 +43,7 @@ dependencies = [
     "scipy>=1.15.3",
     "pandas>=2.0.0",
     "tqdm>=4.47.0",
-    "ray[default]>=2.6.0",
+    "ray[default]>=2.11.0",
     "torchvision>=0.18.1",
     # PyTorch 2.16 refuses to safely load the tensors in saved results, and
     # removes TorchScript APIs that released PyG versions still use.
