@@ -246,8 +246,10 @@ def _make_termination_checker(
         Check whether the run should terminate.
 
         This is a lightweight wrapper around the progress actor termination
-        flag with a minimum polling interval. It errs on the safe side: if the
-        actor cannot be queried, it returns ``True``.
+        flag with a minimum polling interval. If the actor does not answer for
+        a moment, the run continues and asks again later. If the actor cannot
+        be queried for any other reason, it errs on the safe side and returns
+        ``True``.
 
         Returns:
             bool: ``True`` if termination was requested or cannot be checked;
@@ -265,6 +267,8 @@ def _make_termination_checker(
             termination_state["stop"] = ray.get(
                 progress_actor.is_terminated.remote()
             )
+        except ray.exceptions.ActorUnavailableError:
+            return False  # temporary, e.g. a connection that timed out
         except Exception:
             return True  # errs on the safe side: stop if we cannot check
         return termination_state["stop"]

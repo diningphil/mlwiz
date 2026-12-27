@@ -102,6 +102,7 @@ DETAILED_GUI_CLI_ARGUMENT = "--detailed-gui"
 EXECUTE_CONFIG_ID_CLI_ARGUMENT = "--execute-config-id"
 SKIP_SPLITS_CHECK_CLI_ARGUMENT = "--skip-data-splits-check"
 SKIP_CONFIG_IDS_CLI_ARGUMENT = "--skip-config-ids"
+NO_GRPC_PROXY_CLI_ARGUMENT = "--no-grpc-proxy"
 TIME_DELTA = 2.0  # MIN time that needs to pass between two batches or epochs to notify the ProgressManager
 CUMULATIVE_UNSENT_DELTA = 10.0  # MAX time that needs to pass between two batches or epochs to notify the ProgressManager
 
@@ -118,6 +119,7 @@ DETAILED_GUI = "detailed_gui"
 DEVICE = "device"
 EXECUTE_CONFIG_ID = "execute_config_id"
 SKIP_CONFIG_IDS = "skip_config_ids"
+NO_GRPC_PROXY = "no_grpc_proxy"  # also the environment variable of gRPC
 EXPERIMENT = "experiment"
 RISK_ASSESSMENT_TRAINING_RUNS = "risk_assessment_training_runs"
 MODEL_SELECTION_TRAINING_RUNS = "model_selection_training_runs"

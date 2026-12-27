@@ -888,9 +888,33 @@ Focused run view (same as what you see when running with ``--debug``):
 .. image:: _static/run_view.png
    :width: 600
 
-To stop the computation, use ``CTRL-C`` to send a ``SIGINT`` signal, and consider using the command ``ray stop`` to stop
-all Ray processes. **Warning:** ``ray stop`` stops **all** ray processes you have launched, including those of other
-experiments in progress, if any.
+To stop the computation, press ``CTRL-C``, or use ``mlwiz-stop`` from another terminal.
+
+Listing and stopping active experiments
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``mlwiz-ps`` lists the experiments that you launched with ``mlwiz-exp`` and are running on this machine:
+
+.. code-block:: text
+
+    $ mlwiz-ps
+         PID       RUNNING FOR  EXPERIMENT
+       41207           2:14:09  --config-file MODEL_CONFIGS/config_MLP.yml (in /home/me/project)
+       41533           0:03:51  --config-file MODEL_CONFIGS/config_CNN.yml (in /home/me/project)
+
+``mlwiz-stop`` stops the ones you choose, one or more, and waits until they end. The others keep running:
+
+.. code-block:: text
+
+    $ mlwiz-stop 41533
+    Stopping 41533...
+    Stopped.
+
+This is the same as pressing ``CTRL-C`` in the terminal of the experiment, and it also works for experiments running in
+the background. If the configuration has ``checkpoint: true``, launch the same command again to resume the experiment.
+
+If some Ray processes are still running after a crash, ``ray stop`` stops them. **Warning:** it stops **all** the Ray
+processes you have launched, including those of other experiments in progress, if any.
 
 Useful Features to Know About
 ------------------------------
@@ -1005,6 +1029,29 @@ You can skip its execution during model selection (**note: for all outer folds!*
 by passing the argument ``--skip-config-ids [config_id1] [config_id2] ...``
 to ``mlwiz-exp``. This will ignore the specified configurations across all outer folds and continue with the remaining
 experiments. It cannot be used together with ``--execute-config-id``.
+
+
+Running behind an HTTP proxy
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If the ``http_proxy`` or ``https_proxy`` environment variable is set, gRPC, which Ray uses, sends its traffic to that
+proxy. MLWiz excludes the local addresses, because a proxy usually refuses them and the output would be full of
+``HTTP proxy handshake`` errors. You normally do not need to change anything.
+
+To choose the hosts that are contacted without the proxy, pass them as a comma-separated list:
+
+.. code-block:: bash
+
+    mlwiz-exp --config-file examples/MODEL_CONFIGS/config_MLP.yml --no-grpc-proxy 127.0.0.1,localhost,my.server
+
+MLWiz uses the first of these that is set:
+
+1. ``--no-grpc-proxy``. It replaces the whole list, so include ``127.0.0.1,localhost`` to keep excluding them
+2. the ``no_grpc_proxy`` environment variable
+3. the default: ``127.0.0.1``, ``localhost`` and the hosts in the ``no_proxy`` environment variable
+
+This only affects gRPC. Other traffic, such as dataset downloads, still follows ``no_proxy``. On a cluster, Ray is
+already running when MLWiz connects to it, so also set ``no_grpc_proxy`` where you run ``ray start``.
 
 
 Storing logged metrics on disk

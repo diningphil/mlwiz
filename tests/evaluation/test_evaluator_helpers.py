@@ -14,6 +14,7 @@ import types
 
 import numpy as np
 import pytest
+from ray.exceptions import ActorDiedError, ActorUnavailableError
 
 import mlwiz.evaluation.evaluator as evaluator
 from mlwiz.static import (
@@ -235,8 +236,18 @@ def test_set_cuda_memory_limit_from_env_calls_torch_cuda(monkeypatch):
     ]
 
 
-def test_make_termination_checker_errs_on_safe_side(monkeypatch):
-    """If the actor cannot be queried, the checker should return True."""
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (RuntimeError("boom"), True),
+        (ActorDiedError(), True),
+        (ActorUnavailableError("Connection timed out", b"0" * 16), False),
+    ],
+)
+def test_make_termination_checker_errs_on_safe_side(
+    monkeypatch, error, expected
+):
+    """A run stops if the actor cannot be queried, unless it is temporary."""
 
     class _Terminated:
         """Actor method stub returning an opaque reference."""
@@ -251,13 +262,13 @@ def test_make_termination_checker_errs_on_safe_side(monkeypatch):
     monkeypatch.setattr(
         evaluator.ray,
         "get",
-        lambda _obj: (_ for _ in ()).throw(RuntimeError("boom")),
+        lambda _obj: (_ for _ in ()).throw(error),
     )
 
     should_terminate = evaluator._make_termination_checker(
         actor, min_interval=0.0
     )
-    assert should_terminate() is True
+    assert should_terminate() is expected
 
 
 def test_run_experiment_executes_in_process(tmp_path, monkeypatch):

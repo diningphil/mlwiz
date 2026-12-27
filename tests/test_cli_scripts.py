@@ -15,7 +15,8 @@ import yaml
 from mlwiz.build_dataset import get_args_dict as build_dataset_get_args_dict
 from mlwiz.build_dataset import main as build_dataset_main
 from mlwiz.config_duplicator import main as config_duplicator_main
-from mlwiz.static import CONFIG_FILE, SKIP_SPLITS_CHECK
+from mlwiz.launch_experiment import get_args, set_no_grpc_proxy
+from mlwiz.static import CONFIG_FILE, NO_GRPC_PROXY, SKIP_SPLITS_CHECK
 
 
 def test_build_dataset_get_args_dict_parses_flags(monkeypatch, tmp_path):
@@ -155,3 +156,25 @@ def test_config_duplicator_exits_with_usage_on_missing_args(
         config_duplicator_main()
     assert exc_info.value.code == 1
     assert "Usage:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "arguments, environment, expected",
+    [
+        ([], {}, "127.0.0.1,localhost"),
+        ([], {"no_proxy": "a.com,b.com"}, "127.0.0.1,localhost,a.com,b.com"),
+        ([], {"no_proxy": "a.com", "no_grpc_proxy": "c.com"}, "c.com"),
+        (["--no-grpc-proxy", "d.com"], {"no_grpc_proxy": "c.com"}, "d.com"),
+        (["--no-grpc-proxy", ""], {}, ""),
+    ],
+)
+def test_no_grpc_proxy(monkeypatch, arguments, environment, expected):
+    """
+    ``mlwiz-exp`` prefers its argument, then the environment, then the default.
+    """
+    monkeypatch.setattr(os, "environ", dict(environment))
+    monkeypatch.setattr(
+        "sys.argv", ["mlwiz-exp", "--config-file", "cfg.yml", *arguments]
+    )
+    set_no_grpc_proxy(getattr(get_args(), NO_GRPC_PROXY))
+    assert os.environ == {**environment, "no_grpc_proxy": expected}

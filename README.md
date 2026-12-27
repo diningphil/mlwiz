@@ -49,6 +49,7 @@ mlwiz-dashboard --logdir RESULTS                                  # explore the 
 Aggregated results are in `RESULTS/<exp_name>_<dataset>/MODEL_ASSESSMENT/assessment_results.json`.
 Press `Ctrl-C` to stop a running experiment, and run the same command to resume it
 (with `checkpoint: true`, at most about a minute of training, or one epoch if longer, is repeated).
+From another terminal, `mlwiz-ps` lists your running experiments and `mlwiz-stop PID` stops the ones you choose.
 
 **Upgrading from 1.x?** Finish your running experiments first, then follow the
 [migration guide](CHANGELOG.md#migrating-from-18).

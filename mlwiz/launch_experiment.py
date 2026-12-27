@@ -5,6 +5,7 @@ Handles resource setup (CPU/GPU, Ray) and runs model selection and risk assessme
 
 import argparse
 import os
+import signal
 import sys
 from typing import Optional
 
@@ -33,6 +34,8 @@ from mlwiz.static import (
     MAX_GPUS,
     MLWIZ_RAY_NUM_GPUS_PER_TASK,
     MODEL_SELECTION_TRAINING_RUNS,
+    NO_GRPC_PROXY,
+    NO_GRPC_PROXY_CLI_ARGUMENT,
     RANDOM_SEARCH,
     RESOURCES,
     RESULT_FOLDER,
@@ -113,6 +116,27 @@ def set_gpus(num_gpus: int, gpus_subset: Optional[str] = None):
         os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(selected)
     except BaseException as e:
         print("GPU not available: " + str(e))
+
+
+def set_no_grpc_proxy(hosts: Optional[str] = None):
+    """
+    Chooses which hosts Ray contacts directly on machines with an HTTP proxy.
+    By default, local traffic does not go through the proxy, which would refuse
+    it and fill the output with ``HTTP proxy handshake`` errors.
+
+    Sets the ``no_grpc_proxy`` env variable. It has no effect without a proxy,
+    or on traffic that does not use gRPC, such as dataset downloads.
+
+    Args:
+        hosts (str): comma-separated list of hosts. If ``None``, keep the value
+            of the env variable. If that is not set either, use the local
+            addresses and the hosts in the ``no_proxy`` env variable, which
+            gRPC ignores when ``no_grpc_proxy`` is set
+    """
+    if hosts is None:
+        default = ["127.0.0.1", "localhost", os.environ.get("no_proxy")]
+        hosts = os.environ.get(NO_GRPC_PROXY, ",".join(filter(None, default)))
+    os.environ[NO_GRPC_PROXY] = hosts
 
 
 def evaluation(options: argparse.Namespace):
@@ -241,6 +265,9 @@ def evaluation(options: argparse.Namespace):
     experiment_class = s2c(experiment)
     exp_path = os.path.join(experiment_config[RESULT_FOLDER], f"{search.exp_name}")
 
+    # The processes of Ray read it when they start.
+    set_no_grpc_proxy(kwargs.get(NO_GRPC_PROXY))
+
     # You can make MLWiz work on a cluster of machines!
     if os.environ.get("ip_head") is not None:
         if os.environ.get("redis_password") is None:
@@ -281,6 +308,10 @@ def evaluation(options: argparse.Namespace):
             )
 
         print("Started local ray instance.")
+
+    # `mlwiz-stop`, `kill` and SLURM send SIGTERM: treat it like Ctrl-C. This
+    # must follow ray.init(), which sets a handler that skips our cleanup.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
 
     data_splits_file = dataset_config[DATA_SPLITS_FILE]
 
@@ -360,6 +391,16 @@ def get_args() -> argparse.Namespace:
         SKIP_CONFIG_IDS_CLI_ARGUMENT,
         dest=SKIP_CONFIG_IDS,
         default=None,
+    )
+    parser.add_argument(
+        NO_GRPC_PROXY_CLI_ARGUMENT,
+        dest=NO_GRPC_PROXY,
+        metavar="HOSTS",
+        default=None,
+        help="comma-separated hosts that Ray contacts without the HTTP proxy "
+        "of this machine, if it has one (default: the no_grpc_proxy "
+        "environment variable or, if not set, 127.0.0.1, localhost and the "
+        "hosts in no_proxy)",
     )
 
     return parser.parse_args()

@@ -1,14 +1,22 @@
 """Integration tests for dataset preprocessing and full experiment runs.
 
-Exercises dataset creation, experiment execution, and artifact loading in debug mode.
+Exercises dataset creation, experiment execution, and artifact loading in debug mode,
+and stopping an experiment that runs in parallel.
 """
 
+import subprocess
+import sys
+import time
 from importlib.util import find_spec
+from pathlib import Path
 from shutil import rmtree
 
+import psutil
 import pytest
 import yaml
 
+from mlwiz.active_experiments import stop_main
+from mlwiz.config_loader import load_experiment_config
 from mlwiz.data.util import preprocess_data
 from mlwiz.evaluation.util import (
     retrieve_best_configuration,
@@ -142,6 +150,46 @@ def test_experiments():
 
     # Please refer to the DataProvider documentation to use it properly.
     # ------------------------------------------------------------------ #
+
+
+@pytest.mark.dependency(depends=["test_datasets_creation"])
+def test_stop_active_experiment(tmp_path, monkeypatch):
+    """
+    ``mlwiz-stop`` ends a real ``mlwiz-exp`` and all the processes it started.
+    """
+    config = load_experiment_config(
+        "tests/integration/MODEL_CONFIGS/config_MLP.yml"
+    )
+    config["grid"]["epochs"] = 10**6  # it cannot end on its own
+    config["experiment"]["result_folder"] = str(tmp_path / "RESULTS")
+    config_file = tmp_path / "config.yml"
+    config_file.write_text(yaml.safe_dump(config))
+
+    mlwiz_exp = Path(sys.executable).with_name("mlwiz-exp")
+    output = tmp_path / "output.txt"
+    with output.open("w") as stream:
+        experiment = subprocess.Popen(
+            [mlwiz_exp, "--config-file", config_file],
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+        )
+    try:
+        deadline = time.monotonic() + 120
+        while not list(tmp_path.rglob("last_checkpoint.pth")):
+            assert experiment.poll() is None, output.read_text()
+            assert time.monotonic() < deadline, output.read_text()
+            time.sleep(0.5)
+        started = psutil.Process(experiment.pid).children(recursive=True)
+
+        monkeypatch.setattr("sys.argv", ["mlwiz-stop", str(experiment.pid)])
+        stop_main()
+
+        assert experiment.wait() == 0
+        assert "Termination requested" in output.read_text()
+        _, running = psutil.wait_procs(started, timeout=10)
+        assert started and not running
+    finally:
+        experiment.kill()
 
 
 @pytest.mark.dependency(depends=["test_experiments"])

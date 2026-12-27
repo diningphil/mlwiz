@@ -80,9 +80,14 @@ If you wrote custom classes:
   instead of being ignored
 - the dashboard shows the model graph of the best checkpoint by default, also
   while a run is in progress
+- Ray 2.11 or later is required
 
 ### Added
 
+- `mlwiz-ps` lists your experiments running on this machine, and `mlwiz-stop PID`
+  stops the ones you choose, as `Ctrl-C` does
+- `--no-grpc-proxy` for `mlwiz-exp` chooses the hosts that Ray contacts without
+  the HTTP proxy of the machine. The tutorial describes the default
 - custom plotters can store NumPy values in `self.stored_metrics`; before, they
   prevented the run from resuming and the dashboard from showing its curves
 - `--strict` for `mlwiz-plot render` and `mlwiz-table`: exit with status 1 and
@@ -119,6 +124,12 @@ If you wrote custom classes:
   returning a figure without plots; it reports documents it cannot convert
 - a failed Telegram message no longer stops the experiments. Results are written
   before the message is sent
+- a short connection problem inside Ray no longer stops a run, which also
+  prevented the experiment from finishing
+- `SIGTERM` (sent by `kill` and SLURM) stops an experiment as `Ctrl-C` does;
+  before, the main process crashed
+- on machines with an HTTP proxy, the local traffic of Ray no longer goes through
+  it, which filled the output with `HTTP proxy handshake` errors
 - an evaluation can be restarted when a custom experiment returned no main loss
   or score for a final run; before, it crashed
 - random search samples its configurations with `reproducibility.seed`. Before,
