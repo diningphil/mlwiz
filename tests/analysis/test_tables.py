@@ -95,6 +95,18 @@ def test_pivot_and_transpose_have_no_implicit_aggregation(stored):
     assert table.iloc[0, 0] == "Name"
 
 
+@pytest.mark.parametrize("index", [[0, 1, 2], [5, 6, 7], [1, 0, 2]])
+def test_pivot_keeps_bold_cells_whatever_the_index(index):
+    source = pd.DataFrame(
+        {"Data": ["a", "a", "b"], "Model": ["M", "N", "M"], "Score": [1, 2, 3]},
+        index=index,
+    )
+    render.mark_bold(source, [(1, "Score")])
+    pivot = {"rows": "Data", "columns": "Model", "value": "Score"}
+    table = tables.configure(source, {"pivot": pivot})
+    assert table.attrs["bold"] == [(0, "N")]
+
+
 def test_sort_formatted_numbers_is_numeric():
     frame = pd.DataFrame({"Value": ["9.0 ± 0.2", "100.0 ± 0.3", "12.0 ± 0.1"]})
     table = tables.configure(frame, {"sort": [{"column": "Value"}]})
