@@ -1,7 +1,5 @@
 """Table presentation changes appearance while retaining source data."""
 
-import copy
-from pathlib import Path
 import pandas as pd
 import pytest
 from mlwiz.analysis import documents, render, tables

@@ -34,6 +34,7 @@ _EXTENSIONS = {"latex": "tex", "markdown": "md", "script": "py"}
 
 
 def default_examples_folder() -> Path:
+    """Folder of the synthetic example results, shared by all dashboards."""
     from mlwiz.analysis.examples import EXAMPLE_VERSION
 
     base = Path(
@@ -55,6 +56,7 @@ class AnalysisService:
         examples_folder: Optional[Path] = None,
         splits_roots: tuple[Path, ...] = (),
     ):
+        """Load the plugins and prepare the caches; the examples are created when needed."""
         self.root = Path(root).resolve()
         self.plugins = tuple(registry.load_plugins(list(plugins)))
         self._workspace_folder = workspace
@@ -80,6 +82,7 @@ class AnalysisService:
 
     @property
     def workspace(self) -> Workspace:
+        """Workspace that stores the saved items and inputs of this dashboard."""
         if self._workspace is None:
             self._workspace = Workspace(self.root, self._workspace_folder)
         return self._workspace
@@ -109,11 +112,13 @@ class AnalysisService:
         return workspace
 
     def stored_inputs(self, examples: bool = False) -> dict[str, Any]:
+        """List the stored inputs that plots and tables can use."""
         from mlwiz.analysis.inputs import catalog
 
         return {"inputs": catalog(self.input_workspace(examples))}
 
     def input_context(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Describe the data chosen for a plot: its quantities, scopes and available filters."""
         from mlwiz.analysis import inputs
 
         root = self._root_for(payload)
@@ -147,6 +152,7 @@ class AnalysisService:
     # ------------------------------------------------------------------ #
 
     def registry_info(self) -> dict[str, Any]:
+        """Describe the registered routines and the choices of the plot editor."""
         try:
             render._matplotlib()
             plotting = True
@@ -177,6 +183,7 @@ class AnalysisService:
         }
 
     def experiments(self, examples: bool = False) -> list[dict[str, str]]:
+        """List the experiments below the results folder, or the synthetic ones."""
         root = self._examples_root() if examples else self.root
         output = []
         for path in extract.find_experiments(root):
@@ -257,15 +264,19 @@ class AnalysisService:
     # ------------------------------------------------------------------ #
 
     def render_job(self, job_id="", mode="bulk"):
+        """Return the state of a render job."""
         return self.jobs.read(job_id, mode)
 
     def start_render_job(self, payload):
+        """Start rendering in the background, and return the job."""
         return self.jobs.start(payload)
 
     def cancel_render_job(self, payload):
+        """Ask a render job to stop, and return its state."""
         return self.jobs.cancel(payload)
 
     def render(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Render a plot or table document, and return its preview, data information and warnings."""
         document = payload.get("document")
         if not isinstance(document, dict):
             raise ValueError("Send {'document': {...}}.")
@@ -460,12 +471,14 @@ class AnalysisService:
         return result
 
     def list_items(self) -> list[dict[str, Any]]:
+        """Return the saved items, each with the last preview of its document, if any."""
         records = self.workspace.list_items()
         for record in records:
             record["preview"] = self.workspace.get_preview(record["document"])
         return records
 
     def save_item(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Validate a document, then create a saved item or update the one with the given ``id``."""
         document = payload.get("document")
         if not isinstance(document, dict):
             raise ValueError("Send {'document': {...}}.")
@@ -476,6 +489,7 @@ class AnalysisService:
         )
 
     def delete_item(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Delete a saved item."""
         item_id = payload.get("id")
         if not isinstance(item_id, str):
             raise ValueError("Send {'id': ...}.")
@@ -483,6 +497,7 @@ class AnalysisService:
         return {"deleted": item_id}
 
     def clear_cache(self) -> dict[str, Any]:
+        """Forget all extracted data, so that files are read again."""
         from mlwiz.analysis import artifacts
 
         self.cache.clear()

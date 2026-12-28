@@ -39,6 +39,7 @@ ContextFor = Callable[[list[extract.Source], str], dict[str, Any]]
 
 
 def scope_name(scope: str) -> str:
+    """Name of a scope in the messages for the user."""
     return SCOPE_NAMES.get(scope, scope)
 
 

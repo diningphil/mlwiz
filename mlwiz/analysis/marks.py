@@ -12,6 +12,8 @@ from mlwiz.analysis.registry import param
 
 @dataclass
 class MarkParams:
+    """Options shared by curves and scatter plots."""
+
     point_labels: dict = param(
         {},
         "Optional coordinate-to-text annotations, drawn next to each measured point or bar.",

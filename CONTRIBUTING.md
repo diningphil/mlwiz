@@ -28,6 +28,7 @@ If you want to contribute to the development of MLWiz, please feel free to open 
 - what is the reason for the changes / new feature - why you think it is useful
 - how well is your code documented (we'd like to keep 100% documentation percentage)
 - which tests you have implemented to check the correct functioning of your code
+- that the linter reports no problems: run `uvx ruff@0.17.8 check .` (its rules are in `pyproject.toml`)
 - a simple example using the new feature (you can store data/model configurations in the `examples` folder)
 
 # Seeking Support

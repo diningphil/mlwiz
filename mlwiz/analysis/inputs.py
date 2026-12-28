@@ -272,6 +272,8 @@ def import_frame(
 
 @dataclass(frozen=True)
 class MeasurementTable:
+    """A stored input: its validated table and schema, and the coordinate used as ``x``."""
+
     label: str
     frame: pd.DataFrame = field(compare=False, repr=False)
     schema: dict = field(compare=False, repr=False)
@@ -279,6 +281,7 @@ class MeasurementTable:
 
 
 def is_stored(source) -> bool:
+    """Whether ``source`` is a stored input rather than an experiment."""
     return isinstance(source, MeasurementTable)
 
 

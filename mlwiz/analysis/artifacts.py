@@ -533,6 +533,7 @@ class RestrictedUnpickler(pickle.Unpickler):
     }
 
     def find_class(self, module: str, name: str):
+        """Return an allowed class or function, and refuse any other."""
         if (module, name) == ("torch.storage", "_load_from_bytes"):
             return _safe_storage_from_bytes
         if (module, name) in self._ALLOWED:

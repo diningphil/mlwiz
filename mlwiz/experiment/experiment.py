@@ -81,7 +81,8 @@ def _ddp_worker(
     # Where to look if a rank crashes without a Python error
     rank_log = os.path.join(experiment.exp_path, f"ddp_rank_{rank}.log")
     os.makedirs(experiment.exp_path, exist_ok=True)
-    faulthandler.enable(open(rank_log, "a"))
+    # The file must stay open until this process ends
+    faulthandler.enable(open(rank_log, "a"))  # noqa: SIM115
 
     experiment._setup_ddp(rank, world_size, master_port)
     try:

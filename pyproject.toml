@@ -80,6 +80,26 @@ mlwiz-dashboard-import = "mlwiz.ui.dashboard_snapshot:import_main"
 version = {attr = "mlwiz.__version__"}
 
 
+[tool.ruff.lint]
+select = [
+    "E9",      # syntax errors
+    "F",       # undefined or unused names
+    "E721",    # types compared with ==
+    "E722",    # except without a type
+    "B006",    # mutable default arguments
+    "B904",    # errors raised without their cause
+    "SIM115",  # files that are not closed
+    "D1",      # missing docstrings
+]
+
+[tool.ruff.lint.per-file-ignores]
+"!mlwiz/**" = ["D1"]
+"tests/**" = ["SIM115"]
+"*.ipynb" = ["F403", "F405"]
+"mlwiz/model/__init__.py" = ["F403"]
+# These modules still miss some docstrings. Remove them from here once complete.
+"mlwiz/analysis/{comparison,documents,render,routines,tables,workspace}.py" = ["D1"]
+
 [tool.interrogate]
 fail-under = 80
 exclude = ["setup.py", "docs", "build", "mlwiz/ui", "mlwiz/analysis"]
