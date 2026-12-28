@@ -24,12 +24,13 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from mlwiz.analysis import aggregate, extract
+from mlwiz.analysis.aggregate import format_value
 from mlwiz.analysis.marks import MarkParams, draw_series
 from mlwiz.analysis.examples import example_sources, scaling_sources
 from mlwiz.analysis.registry import (
@@ -48,8 +49,16 @@ from mlwiz.analysis.render import (
     readable,
     series_styles,
 )
+from mlwiz.analysis.selection import (
+    SCOPE_CHOICES,
+    SelectionParams,
+    assessment_points,
+    attach_hyperparameters,
+    hyperparameter_columns,
+    restrict,
+    run_filter,
+)
 
-SCOPE_CHOICES = list(extract.SCOPES)
 SPREAD_CHOICES = list(aggregate.SPREADS)
 
 
@@ -77,34 +86,6 @@ def _at_param():
 
 
 _RUNS_HELP = "Under Runs, restrict the outer folds or configurations, or keep only the selected configuration."
-
-
-def _needed_hp_columns(*groupings: Any) -> list[str]:
-    columns = []
-    for grouping in groupings:
-        names = grouping if isinstance(grouping, (list, tuple)) else [grouping]
-        for name in names:
-            if isinstance(name, str) and (
-                name.startswith("hp:") or name.startswith("hp.")
-            ):
-                columns.append("hp." + name[3:])
-    return columns
-
-
-def _attach_hyperparameters(
-    frame: pd.DataFrame, ctx: Context, scope: str, columns: list[str]
-) -> pd.DataFrame:
-    """Join only the requested ``hp.*`` columns (and ``is_winner``) onto run-keyed rows."""
-    if frame.empty:
-        return frame
-    if ctx.input_schema:
-        for column in columns:
-            if column.startswith("hp.") and column not in frame and column[3:] in frame:
-                frame[column] = frame[column[3:]]
-        return frame
-    runs = ctx.read(extract.runs_table, scope=scope)
-    wanted = list(dict.fromkeys(columns + ["is_winner"]))
-    return extract.merge_runs(frame, runs, [c for c in wanted if c in runs])
 
 
 def _group_text(name: str, value: Any) -> str:
@@ -150,101 +131,6 @@ def _select(frame: pd.DataFrame, columns: list[str], key: tuple) -> pd.DataFrame
 
 def _source_order(ctx: Context) -> list[str]:
     return ctx.source_labels
-
-
-@dataclass
-class SelectionParams:
-    """Which runs to read."""
-
-    scope: str = param(
-        "final_runs",
-        "Final runs of risk assessment or model-selection runs.",
-        choices=SCOPE_CHOICES,
-        label="runs",
-    )
-    outer_folds: list[int] = param(
-        [],
-        "Outer folds to include (empty: all).",
-        label="outer folds",
-        section="runs",
-        derive="outer_folds",
-    )
-    winner_only: bool = param(
-        False,
-        "Model-selection scope: keep only each fold's selected configuration.",
-        label="selected config only",
-        section="runs",
-    )
-    configs: list[int] = param(
-        [],
-        "Model-selection scope: configuration ids to include (empty: all).",
-        label="configurations",
-        section="runs",
-        derive="configs",
-    )
-    where: dict = param(
-        {},
-        'Keep runs whose hyperparameters equal these values, e.g. {"theta_prior_scale": 10}; null keeps runs without a value.',
-        label="hyperparameter filter",
-        widget="where",
-        section="runs",
-    )
-
-
-def _run_filter(params) -> dict[str, Any]:
-    """Keyword arguments restricting extractors to the selected runs."""
-    configs = params.configs if params.scope == extract.MODEL_SELECTION else []
-    return {"outer_folds": params.outer_folds or None, "configs": configs or None}
-
-
-def _same_value(left: Any, right: Any) -> bool:
-    if right is None:
-        return left is None or isinstance(left, float) and math.isnan(left)
-    if (
-        isinstance(left, (int, float))
-        and isinstance(right, (int, float))
-        and not isinstance(left, bool)
-    ):
-        return math.isclose(float(left), float(right), rel_tol=1e-9, abs_tol=1e-12)
-    return str(left) == str(right)
-
-
-def _where_columns(params) -> list[str]:
-    return _needed_hp_columns(
-        ["hp." + name.removeprefix("hp:").removeprefix("hp.") for name in params.where]
-    )
-
-
-def _restrict(
-    frame: pd.DataFrame, ctx: Context, params, columns: list[str]
-) -> pd.DataFrame:
-    """Attach ``columns`` (``hp.*``) and apply the winner and hyperparameter filters."""
-    where = _where_columns(params)
-    winner = params.scope == extract.MODEL_SELECTION and params.winner_only
-    if winner and ctx.input_schema and "is_winner" not in frame:
-        raise ValueError(
-            "Stored inputs do not infer winning configurations; select config IDs or input filters explicitly."
-        )
-    if not (columns or where or winner):
-        return frame
-    frame = _attach_hyperparameters(
-        frame, ctx, params.scope, list(dict.fromkeys(columns + where))
-    )
-    if winner and "is_winner" in frame:
-        frame = frame[frame["is_winner"].fillna(False).astype(bool)]
-    for column, wanted in zip(where, params.where.values()):
-        if column not in frame:
-            return frame.iloc[0:0]
-        frame = frame[
-            frame[column].map(
-                lambda value: (
-                    any(_same_value(value, candidate) for candidate in wanted)
-                    if isinstance(wanted, list)
-                    else _same_value(value, wanted)
-                )
-            )
-        ]
-    return frame
 
 
 # --------------------------------------------------------------------------- #
@@ -330,18 +216,18 @@ def curves_data(ctx: Context, p: CurvesParams) -> pd.DataFrame:
         from mlwiz.analysis.inputs import summary_series
 
         frame = summary_series(
-            ctx.measurements, p.quantities, scope=p.scope, **_run_filter(p)
+            ctx.measurements, p.quantities, scope=p.scope, **run_filter(p)
         )
-        return _restrict(frame, ctx, p, _needed_hp_columns(p.group_by))
+        return restrict(frame, ctx, p, hyperparameter_columns(p.group_by))
     frame = ctx.read(
         extract.load_series,
         quantities=p.quantities,
         scope=p.scope,
-        **_run_filter(p),
+        **run_filter(p),
         unit=p.unit,
     )
-    hp = _needed_hp_columns(p.group_by)
-    frame = _restrict(frame, ctx, p, hp)
+    hp = hyperparameter_columns(p.group_by)
+    frame = restrict(frame, ctx, p, hp)
     by = list(
         dict.fromkeys(
             extract.RUN_KEYS
@@ -511,9 +397,9 @@ def distribution_data(ctx: Context, p: DistributionParams) -> pd.DataFrame:
         quantities=[p.quantity],
         scope=p.scope,
         at=p.at,
-        **_run_filter(p),
+        **run_filter(p),
     )
-    frame = _restrict(frame, ctx, p, _needed_hp_columns(p.group_by))
+    frame = restrict(frame, ctx, p, hyperparameter_columns(p.group_by))
     return frame.dropna(subset=["value"])
 
 
@@ -716,10 +602,10 @@ def sweep_data(ctx: Context, p: SweepParams) -> pd.DataFrame:
         quantities=[p.quantity],
         scope=p.scope,
         at=p.at,
-        **_run_filter(p),
+        **run_filter(p),
     )
     column = "hp." + p.hyperparameter.removeprefix("hp:").removeprefix("hp.")
-    frame = _restrict(frame, ctx, p, [column] + _needed_hp_columns(p.group_by))
+    frame = restrict(frame, ctx, p, [column] + hyperparameter_columns(p.group_by))
     if column not in frame:
         return frame.iloc[0:0]
     return frame.rename(columns={column: "x"}).dropna(subset=["value"])
@@ -977,7 +863,7 @@ def _points(
         from mlwiz.analysis.inputs import configuration_summaries
 
         wide = configuration_summaries(
-            ctx.measurements, quantities, scope=p.scope, **_run_filter(p)
+            ctx.measurements, quantities, scope=p.scope, **run_filter(p)
         )
     else:
         frame = ctx.read(
@@ -985,12 +871,12 @@ def _points(
             quantities=quantities,
             scope=p.scope,
             at=p.at,
-            **_run_filter(p),
+            **run_filter(p),
         )
         wide = _wide_values(frame, quantities, ctx.observation_keys)
-    columns = list(dict.fromkeys(hp_columns + _needed_hp_columns(p.front_by)))
-    wide = _attach_hyperparameters(wide, ctx, p.scope, columns)
-    wide = _restrict(wide, ctx, p, [])
+    columns = list(dict.fromkeys(hp_columns + hyperparameter_columns(p.front_by)))
+    wide = attach_hyperparameters(wide, ctx, p.scope, columns)
+    wide = restrict(wide, ctx, p, [])
     wide = wide.dropna(subset=quantities)
     if p.level == "config" and not wide.empty and not supplied:
         keys = list(
@@ -1136,7 +1022,7 @@ def _scatter_axes(p: ScatterParams) -> tuple[str, str]:
 
 def scatter_data(ctx: Context, p: ScatterParams) -> pd.DataFrame:
     x, y = _scatter_axes(p)
-    wide = _points(ctx, p, [x, y], _needed_hp_columns(p.color_by))
+    wide = _points(ctx, p, [x, y], hyperparameter_columns(p.color_by))
     if wide.empty:
         return wide
     wide = wide.assign(x=wide[x], y=wide[y])
@@ -1437,7 +1323,7 @@ def pareto_front(frame: pd.DataFrame, p: ParetoTableParams, ctx: Context):
     for quantity, direction in objectives.items():
         spread = rows.get(f"{quantity} std")
         table[f"{readable(quantity)} ({direction})"] = [
-            _format(
+            format_value(
                 mean,
                 None if spread is None else spread.loc[index],
                 p.decimals,
@@ -1511,11 +1397,11 @@ def heatmap_data(ctx: Context, p: HeatmapParams) -> pd.DataFrame:
         quantities=[p.quantity],
         scope=p.scope,
         at=p.at,
-        **_run_filter(p),
+        **run_filter(p),
     )
     x_column = "hp." + p.x_hyperparameter.removeprefix("hp:").removeprefix("hp.")
     y_column = "hp." + p.y_hyperparameter.removeprefix("hp:").removeprefix("hp.")
-    frame = _restrict(frame, ctx, p, [x_column, y_column])
+    frame = restrict(frame, ctx, p, [x_column, y_column])
     if x_column not in frame or y_column not in frame:
         return frame.iloc[0:0]
     return frame.rename(columns={x_column: "x", y_column: "y"}).dropna(subset=["value"])
@@ -1601,44 +1487,6 @@ def heatmap(frame: pd.DataFrame, p: HeatmapParams, ctx: Context):
 
 
 NUMBER_FORMATS = ["plain", "auto", "thousands", "millions"]
-_SCALES = {"thousands": (1e3, "k"), "millions": (1e6, "M")}
-
-
-def _number_scale(mean: float, number: str) -> tuple[float, str]:
-    if number == "auto":
-        magnitude = abs(mean)
-        number = (
-            "millions"
-            if magnitude >= 1e6
-            else "thousands"
-            if magnitude >= 1e4
-            else "plain"
-        )
-    return _SCALES.get(number, (1.0, ""))
-
-
-def _format(
-    mean: float,
-    spread: Optional[float],
-    decimals: int,
-    show_spread: bool,
-    style: str = "±",
-    number: str = "plain",
-) -> str:
-    if mean is None or (isinstance(mean, float) and math.isnan(mean)):
-        return "–"
-    scale, suffix = _number_scale(float(mean), number)
-    text = f"{mean / scale:.{decimals}f}{suffix}"
-    if (
-        show_spread
-        and spread is not None
-        and not (isinstance(spread, float) and math.isnan(spread))
-    ):
-        value = f"{spread / scale:.{decimals}f}{suffix}"
-        text += f" ({value})" if style == "()" else f" ± {value}"
-    return text
-
-
 @dataclass
 class SummaryParams:
     quantities: list[str] = param(
@@ -1697,14 +1545,6 @@ class SummaryParams:
     )
 
 
-def _assessment_points(ctx: Context, quantity: str) -> pd.DataFrame:
-    name = quantity.split(":", 1)[1]
-    split, _, metric = name.partition("_")
-    frame = ctx.read(extract.assessment_results)
-    frame = frame[(frame["split"] == split) & (frame["metric"] == metric)]
-    return frame.rename(columns={"avg": "value"})[["source", "value", "std", "ci"]]
-
-
 def summary_data(ctx: Context, p: SummaryParams) -> pd.DataFrame:
     if ctx.input_schema.get("kind") == "summary":
         frame = pd.concat(
@@ -1729,9 +1569,9 @@ def summary_data(ctx: Context, p: SummaryParams) -> pd.DataFrame:
         values = ctx.read(
             extract.endpoint_values, quantities=run_quantities, scope=p.scope, at=p.at
         )
-        hp = _needed_hp_columns(p.rows_by)
+        hp = hyperparameter_columns(p.rows_by)
         if hp:
-            values = _attach_hyperparameters(values, ctx, p.scope, hp)
+            values = attach_hyperparameters(values, ctx, p.scope, hp)
         values = values.dropna(subset=["value"])
         if not values.empty:
             frames.append(
@@ -1741,7 +1581,7 @@ def summary_data(ctx: Context, p: SummaryParams) -> pd.DataFrame:
         if rows_by != ["source"]:
             ctx.warn("assessment:* columns can only be grouped by source.")
             continue
-        points = _assessment_points(ctx, quantity)
+        points = assessment_points(ctx, quantity)
         frames.append(
             points.assign(quantity=quantity).rename(columns={"std": "stored_spread"})[
                 ["source", "quantity", "value", "stored_spread"]
@@ -1891,7 +1731,7 @@ def summary(frame: pd.DataFrame, p: SummaryParams, ctx: Context):
                 stats_row = aggregate.summarize(values, [], spread=p.spread).iloc[0]
                 mean, spread = stats_row["mean"], stats_row["spread"]
             means[(len(records), quantity)] = mean
-            record[column] = _format(
+            record[column] = format_value(
                 mean,
                 spread,
                 p.decimals,
@@ -2127,7 +1967,7 @@ def significance(frame: pd.DataFrame, p: SignificanceParams, ctx: Context):
         records.append(
             {
                 "": row.source,
-                "mean ± std": _format(row.mean, row.std, p.decimals, True),
+                "mean ± std": format_value(row.mean, row.std, p.decimals, True),
                 f"{int(p.confidence * 100)}% CI": f"± {row.ci:.{p.decimals}f}",
                 "samples": f"{row.samples} ({row.sample_origin.replace('_', ' ')})",
                 "p-value": "reference"

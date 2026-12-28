@@ -194,3 +194,43 @@ def pareto_rank(
 def relative_to(frame: pd.DataFrame, value: str, reference: pd.Series) -> pd.Series:
     """Express ``frame[value]`` as a percentage of ``reference`` aligned on the index."""
     return 100.0 * frame[value] / reference
+
+
+_SCALES = {"thousands": (1e3, "k"), "millions": (1e6, "M")}
+
+
+def _number_scale(mean: float, number: str) -> tuple[float, str]:
+    """Divisor and suffix of a number format; ``auto`` depends on the magnitude."""
+    if number == "auto":
+        magnitude = abs(mean)
+        number = (
+            "millions"
+            if magnitude >= 1e6
+            else "thousands"
+            if magnitude >= 1e4
+            else "plain"
+        )
+    return _SCALES.get(number, (1.0, ""))
+
+
+def format_value(
+    mean: float,
+    spread: Optional[float],
+    decimals: int,
+    show_spread: bool,
+    style: str = "±",
+    number: str = "plain",
+) -> str:
+    """Text of a value and, if wanted, of its spread; missing values become a dash."""
+    if mean is None or (isinstance(mean, float) and math.isnan(mean)):
+        return "–"
+    scale, suffix = _number_scale(float(mean), number)
+    text = f"{mean / scale:.{decimals}f}{suffix}"
+    if (
+        show_spread
+        and spread is not None
+        and not (isinstance(spread, float) and math.isnan(spread))
+    ):
+        value = f"{spread / scale:.{decimals}f}{suffix}"
+        text += f" ({value})" if style == "()" else f" ± {value}"
+    return text
