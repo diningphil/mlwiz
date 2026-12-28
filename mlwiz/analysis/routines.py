@@ -1134,7 +1134,7 @@ def scatter(frame: pd.DataFrame, p: ScatterParams, ctx: Context):
         if not draw_points(ax, points, p, style, label, error_bars=error_bars):
             continue
         if p.annotate and objectives:
-            _annotate_configs(ax, points)
+            _annotate_configs(ax, points, p)
         if p.mean_overlay and not subset.empty:
             _draw_mean(ax, subset, p, style["color"], ctx)
     if set(objectives) == {x, y} and not data.empty:
@@ -1168,14 +1168,14 @@ def _draw_dominated(ax, points: pd.DataFrame, p: ScatterParams, style: dict) -> 
     )
 
 
-def _annotate_configs(ax, points: pd.DataFrame) -> None:
+def _annotate_configs(ax, points: pd.DataFrame, p: ScatterParams) -> None:
     """Write the configuration number next to each point."""
     if "config" not in points:
         return
     for _, row in points[points["config"].notna()].iterrows():
         ax.annotate(
             f"c{int(row['config'])}",
-            (row["x"], row["y"]),
+            oriented(p, row["x"], row["y"]),
             textcoords="offset points",
             xytext=(3, 3),
             fontsize="x-small",

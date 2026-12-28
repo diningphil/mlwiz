@@ -126,6 +126,8 @@ If you wrote custom classes:
   before, one silently replaced the other
 - pivoting a table of a custom type keeps the right cells in bold when its
   DataFrame does not have the default index
+- in horizontal scatter plots, `annotate` writes the configuration numbers next to
+  their points; before, their coordinates were swapped
 - `mlwiz-plot migrate` converts the specs of 1.8.0 and 1.8.1 (`routine`,
   `sources`, `params`), keeping the defaults of that version, instead of
   returning a figure without plots; it reports documents it cannot convert
