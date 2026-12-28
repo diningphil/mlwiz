@@ -2410,7 +2410,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path in ("/", "/index.html"):
                 self._send_file(_ASSET_DIRECTORY / "index.html")
             elif parsed.path.startswith("/assets/"):
-                asset = (_ASSET_DIRECTORY / Path(parsed.path).name).resolve()
+                asset_name = Path(parsed.path).name
+                if not asset_name or not re.fullmatch(r"[A-Za-z0-9._-]+", asset_name):
+                    self._send_error(HTTPStatus.NOT_FOUND, "Asset not found.")
+                    return
+                asset = (_ASSET_DIRECTORY / asset_name).resolve()
                 if asset.parent == _ASSET_DIRECTORY.resolve():
                     self._send_file(asset)
                 else:
