@@ -446,6 +446,35 @@ def loguniform(*args):
     return base ** (random.uniform(log_min, log_max))
 
 
+def _load_json(*path: str) -> dict:
+    """Load the JSON file at the given path, whose parts are joined."""
+    with open(os.path.join(*path), "rb") as fp:
+        return json.load(fp)
+
+
+def _find_item(obj: dict, key: str) -> object:
+    """
+    Recursively search a nested dictionary for a key.
+
+    Args:
+        obj (dict): Dictionary (possibly nested) to search.
+        key (str): Key to locate.
+
+    Returns:
+        object: Found value, or ``None`` if the key is not present.
+    """
+    if key in obj:
+        return obj[key]
+
+    for v in obj.values():
+        if isinstance(v, dict):
+            item = _find_item(v, key)
+            if item is not None:
+                return item
+
+    return None
+
+
 def retrieve_experiments(
     model_selection_folder, skip_results_not_found: bool = False
 ) -> List[dict]:
@@ -480,9 +509,7 @@ def retrieve_experiments(
         if not os.path.exists(config_results_path) and skip_results_not_found:
             continue
 
-        exp_info = json.load(open(config_results_path, "rb"))
-        exp_config = exp_info
-
+        exp_config = _load_json(config_results_path)
         exp_config["exp_folder"] = cf
         configs.append(exp_config)
 
@@ -512,34 +539,12 @@ def create_dataframe(
             DataFrame cell will contain `None`.
     """
 
-    def _finditem(obj, key):
-        """
-        Recursively search a nested dictionary for a key.
-
-        Args:
-            obj (dict): Dictionary (possibly nested) to search.
-            key (str): Key to locate.
-
-        Returns:
-            object: Found value, or ``None`` if the key is not present.
-        """
-        if key in obj:
-            return obj[key]
-
-        for k, v in obj.items():
-            if isinstance(v, dict):
-                item = _finditem(v, key)
-                if item is not None:
-                    return item
-
-        return None
-
     df_rows = []
 
     for config in config_list:
         new_row = {"exp_folder": config["exp_folder"]}
         for hp_name, t_caster in key_mappings:
-            cf_v = _finditem(config, hp_name)
+            cf_v = _find_item(config, hp_name)
             new_row[hp_name] = t_caster(cf_v) if cf_v is not None else None
 
         # Append the new row to the DataFrame
@@ -553,7 +558,7 @@ def create_dataframe(
 
 
 def filter_experiments(
-    config_list: List[dict], logic: bool = "AND", parameters: dict = {}
+    config_list: List[dict], logic: str = "AND", parameters: dict = None
 ):
     """
     Filters the list of configurations returned by the method ``retrieve_experiments`` according to a dictionary.
@@ -569,44 +574,23 @@ def filter_experiments(
         config_list: The list of configuration files
         logic: if ``AND``, a configuration is selected iff all conditions are satisfied. If ``OR``, a config is selected when at least
             one of the criteria is met.
-        parameters: dictionary with parameters used to filter the configurations
+        parameters: dictionary with parameters used to filter the configurations. If ``None``, there are no conditions
 
     Returns:
         a list of filtered configurations like the one in input
     """
 
-    def _finditem(obj, key):
-        """
-        Recursively search a nested dictionary for a key.
-
-        Args:
-            obj (dict): Dictionary (possibly nested) to search.
-            key (str): Key to locate.
-
-        Returns:
-            object: Found value, or ``None`` if the key is not present.
-        """
-        if key in obj:
-            return obj[key]
-
-        for k, v in obj.items():
-            if isinstance(v, dict):
-                item = _finditem(v, key)
-                if item is not None:
-                    return item
-
-        return None
-
     if logic not in ["AND", "OR"]:
         raise ValueError("logic can only be AND/OR case sensitive")
 
+    parameters = parameters or {}
     filtered_config_list = []
 
     for config in config_list:
         keep = True if logic == "AND" else False
 
         for k, v in parameters.items():
-            cf_v = _finditem(config, k)
+            cf_v = _find_item(config, k)
             if cf_v is None:
                 raise ValueError(
                     f"Key {k} not found in the configuration, check your input"
@@ -658,10 +642,7 @@ def retrieve_best_configuration(model_selection_folder) -> dict:
     if not os.path.exists(config_directory):
         raise FileNotFoundError(f"Directory not found: {config_directory}")
 
-    best_config = json.load(
-        open(os.path.join(config_directory, "winner_config.json"), "rb")
-    )
-    return best_config
+    return _load_json(config_directory, "winner_config.json")
 
 
 def instantiate_dataset_from_config(config: dict) -> DatasetInterface:
@@ -760,14 +741,9 @@ def get_scores_from_outer_results(
         outer_fold_id (int): The ID of the outer fold, from 1 on.
         metric_key (str): The key for the metric to extract. Default is 'main_score'.
     """
-    config_dict = json.load(
-        open(
-            os.path.join(
-                exp_folder,
-                f"MODEL_ASSESSMENT/OUTER_FOLD_{outer_fold_id}/outer_results.json",
-            ),
-            "rb",
-        )
+    config_dict = _load_json(
+        exp_folder,
+        f"MODEL_ASSESSMENT/OUTER_FOLD_{outer_fold_id}/outer_results.json",
     )
 
     # Extract scores for the specified metric from the config dictionary
@@ -792,13 +768,8 @@ def get_scores_from_assessment_results(
         exp_folder (str): The path to the experiment folder.
         metric_key (str): The key for the metric to extract. Default is 'main_score'.
     """
-    config_dict = json.load(
-        open(
-            os.path.join(
-                exp_folder, "MODEL_ASSESSMENT/assessment_results.json"
-            ),
-            "rb",
-        )
+    config_dict = _load_json(
+        exp_folder, "MODEL_ASSESSMENT/assessment_results.json"
     )
 
     # Extract scores for the specified metric from the config dictionary
@@ -908,7 +879,7 @@ def create_latex_table_from_assessment_results(
 
             # Append the DataFrame to the list
             dataframes.append(df)
-        except Exception as e:
+        except Exception:
             print(
                 f"Unable to retrieve results for {model} on {dataset}, check {exp_folder}..."
             )

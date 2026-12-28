@@ -121,7 +121,13 @@ class Grid:
         """
         configs = [cfg for cfg in self._gen_helper(self._get_search_space())]
         for cfg in configs:
-            shared_cfg = {
+            self._add_shared_settings(cfg)
+        return configs
+
+    def _add_shared_settings(self, config: dict):
+        """Add the settings that all configurations share to ``config``."""
+        config.update(
+            {
                 DATASET_GETTER: self.dataset_getter,
                 DATA_LOADER: self.data_loader_class,
                 DATA_LOADER_ARGS: self.data_loader_args,
@@ -132,14 +138,13 @@ class Grid:
                 EXPERIMENT: self.experiment,
                 evaluate_every: self.evaluate_every,
             }
-            if self.higher_results_are_better is not None:
-                shared_cfg[HIGHER_RESULTS_ARE_BETTER] = self.higher_results_are_better
-            if self.model_selection_criteria is not None:
-                shared_cfg[MODEL_SELECTION_CRITERIA] = deepcopy(
-                    self.model_selection_config
-                )
-            cfg.update(shared_cfg)
-        return configs
+        )
+        if self.higher_results_are_better is not None:
+            config[HIGHER_RESULTS_ARE_BETTER] = self.higher_results_are_better
+        if self.model_selection_criteria is not None:
+            config[MODEL_SELECTION_CRITERIA] = deepcopy(
+                self.model_selection_config
+            )
 
     def _get_search_space(self) -> dict:
         """Return the model configuration subtree expanded by the search."""
@@ -165,7 +170,6 @@ class Grid:
 
             # BASE CASE: key is associated to an atomic value
             if _is_atomic(first_key_values):
-                # print(f'FIRST loop {first_key_values}')
                 result[param] = first_key_values
 
                 # Can be {}, hence no loop

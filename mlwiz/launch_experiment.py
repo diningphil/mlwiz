@@ -64,11 +64,11 @@ def set_gpus(num_gpus: int, gpus_subset: Optional[str] = None):
     """
     try:
         import gpustat
-    except ImportError:
+    except ImportError as error:
         raise ImportError(
             "Expected use of CUDA but gpustat is not installed. "
             "Please run `pip install gpustat` to install it."
-        )
+        ) from error
 
     if (gpus_subset is not None) and (num_gpus > len(gpus_subset)):
         raise Exception(
@@ -168,9 +168,8 @@ def evaluation(options: argparse.Namespace):
     # Telegram bot settings
     telegram_config_file = experiment_config.get(TELEGRAM_CONFIG_FILE, None)
     if telegram_config_file is not None:
-        telegram_config = yaml.load(
-            open(telegram_config_file, "r"), Loader=yaml.FullLoader
-        )
+        with open(telegram_config_file, "r") as fp:
+            telegram_config = yaml.load(fp, Loader=yaml.FullLoader)
     else:
         telegram_config = None
 

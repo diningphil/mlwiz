@@ -35,6 +35,7 @@ SCHEMA = {
 
 
 def observations() -> pd.DataFrame:
+    """Synthetic scores and sizes of two models compressed with two methods."""
     rows = []
     for model, base in [("fixed_mlp", 86), ("adaptive_mlp", 90)]:
         for run in range(1, 5):
@@ -70,6 +71,7 @@ def observations() -> pd.DataFrame:
 
 
 def build(root: Path, workspace) -> None:
+    """Import the example inputs into ``workspace``, unless they are already there."""
     marker = workspace.folder / ".stored-input-examples-v2"
     if marker.is_file():
         return

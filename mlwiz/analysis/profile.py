@@ -23,6 +23,8 @@ NULL_TEXT = "none"
 
 @dataclass(frozen=True)
 class Property:
+    """A fact that MLWiz recorded about an experiment, and the file it comes from."""
+
     id: str
     category: str
     label: str
@@ -194,6 +196,7 @@ def experiment_profile(
 
 
 def text(value: Any) -> str:
+    """Text shown for the value of a property."""
     if value is None:
         return NULL_TEXT
     if isinstance(value, bool):

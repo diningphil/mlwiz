@@ -1893,6 +1893,22 @@ def test_snapshot_export_does_not_require_a_selection(tmp_path):
     assert expected_paths.issubset(snapshot["details"])
 
 
+@pytest.mark.parametrize(
+    "path", ["", "missing.js", "..", "../dashboard.py", "%2e%2e%2fdashboard.py", "__pycache__"]
+)
+def test_only_bundled_files_are_served_as_assets(tmp_path, path):
+    server = create_server(tmp_path, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/assets/{path}"
+        with pytest.raises(HTTPError) as error:
+            urlopen(url, timeout=3)
+        assert error.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_snapshot_server_restores_state_and_serves_details(tmp_path):
     """The import repository should satisfy the existing read-only HTTP API."""
     experiment, _, selection_run, _ = _write_fixture_results(tmp_path)

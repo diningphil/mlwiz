@@ -327,6 +327,7 @@ class Routine:
         return output
 
     def describe(self) -> dict[str, Any]:
+        """JSON description of the routine and its parameters for the dashboard."""
         from mlwiz.analysis import tables
         return {
             **({"presentation_schema":tables.schema()} if self.kind==TABLE else {}),

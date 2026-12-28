@@ -56,7 +56,7 @@ class DGN(ModelInterface):
             dim_target,
             config,
         )
-        if type(dim_input_features) == tuple:
+        if isinstance(dim_input_features, tuple):
             dim_feats = dim_input_features[0]
         else:
             dim_feats = dim_input_features

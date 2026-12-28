@@ -56,6 +56,9 @@ If you wrote custom classes:
   name, as it already was in `MultiScore` and `AdditiveLoss`. No metric can be
   called `main_loss` or `main_score`: MLWiz uses these names for the main loss
   and score
+- **code that calls utility functions**: `mlwiz.data.util.check_argument`,
+  `mlwiz.analysis.extract.coerce_sources` and
+  `mlwiz.analysis.aggregate.restrict_range`, which MLWiz did not use, are removed
 - **code that calls the evaluator**: the internal Ray tasks
   `mlwiz.evaluation.evaluator.run_valid` and `run_test` are replaced by
   `run_experiment`. `Experiment.run_valid` and `run_test` do not change
@@ -71,9 +74,9 @@ If you wrote custom classes:
 - losses and scores are recorded even when no plotter is configured
 - `experiment.log` contains only events (configuration, resumes, stops, errors,
   final results, profiler report), written immediately
-- the evaluator, the experiment, the metrics, the splitters and the data
-  providers no longer contain copies of the same code. Configuration files,
-  splits, results and random seeds do not change
+- the evaluator, the experiment, the searches, the metrics, the splitters, the
+  data providers and the dashboard no longer contain copies of the same code.
+  Configuration files, splits, results and random seeds do not change
 - PyTorch Geometric is needed only for graphs and is installed with
   `mlwiz[graph]`. Without graphs, every process starts about 0.4 seconds sooner
 - all `engine.args` reach the engine, so a misspelled option raises an error
@@ -81,6 +84,8 @@ If you wrote custom classes:
 - the dashboard shows the model graph of the best checkpoint by default, also
   while a run is in progress
 - Ray 2.11 or later is required
+- contributions are checked with `ruff` instead of `flake8`. It also reports unused
+  names, common mistakes and missing docstrings
 
 ### Added
 
@@ -119,6 +124,10 @@ If you wrote custom classes:
 - summary tables keep one column per quantity when several quantities have the
   same label (`assessment:test_main_score` and `scores:test_main_score`);
   before, one silently replaced the other
+- pivoting a table of a custom type keeps the right cells in bold when its
+  DataFrame does not have the default index
+- in horizontal scatter plots, `annotate` writes the configuration numbers next to
+  their points; before, their coordinates were swapped
 - `mlwiz-plot migrate` converts the specs of 1.8.0 and 1.8.1 (`routine`,
   `sources`, `params`), keeping the defaults of that version, instead of
   returning a figure without plots; it reports documents it cannot convert
@@ -152,6 +161,7 @@ If you wrote custom classes:
   but different arguments; before, the last one was counted twice. Training was
   not affected
 - the live display no longer freezes when the final run being viewed fails
+- an error while closing the live display is printed; before, it was ignored
 - callbacks can read the number of epochs from `state.total_epochs`, which was
   always `-1`
 

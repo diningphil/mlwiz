@@ -159,6 +159,27 @@ def test_shared_scatter_controls_add_mean_overlay_without_changing_observations(
     assert ax.collections[0].get_alpha() == 0.4
 
 
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_configuration_labels_are_next_to_their_points(example_root, horizontal):
+    x, y = "scores:validation_Parameters", "scores:validation_main_score"
+    view = {
+        "plot": "scatter",
+        "data": {"experiments": ["fixed_mlp"]},
+        "options": {
+            "objectives": [f"min:{x}", f"max:{y}"],
+            "scope": "model_selection",
+            "level": "config",
+            "show_dominated": False,
+            "annotate": True,
+            "horizontal": horizontal,
+        },
+    }
+    result = render.render(single(view), root=example_root)
+    ax = result.figure.axes[0]
+    points = ax.collections[0].get_offsets().tolist()
+    assert points and [list(label.xy) for label in ax.texts] == points
+
+
 def test_display_floor_and_per_series_overrides_do_not_modify_exported_data(tmp_path):
     root, workspace = workspace_with_curve(tmp_path)
     view = {

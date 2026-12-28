@@ -145,8 +145,10 @@ def test_experiments():
 
     # load loaders associated with final runs of outer 1 split
     train_loader = data_provider.get_outer_train()
-    val_loader = data_provider.get_outer_train()
-    test_loader = data_provider.get_outer_train()
+    val_loader = data_provider.get_outer_val()
+    test_loader = data_provider.get_outer_test()
+    for loader in (train_loader, val_loader, test_loader):
+        assert len(loader) > 0
 
     # Please refer to the DataProvider documentation to use it properly.
     # ------------------------------------------------------------------ #

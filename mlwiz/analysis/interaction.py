@@ -57,6 +57,7 @@ ALLOWED = set(NUMBERS) | set(ENUMS) | STRINGS | {"visible", "vmin", "vmax"}
 
 
 def validate(overrides):
+    """Raise an error if the style settings of a figure object are not valid."""
     if not isinstance(overrides, dict) or len(overrides) > 10000:
         raise ValueError(
             "objects must be a mapping of object identities to style settings."
@@ -188,7 +189,6 @@ def _slug(label):
 
 def _collect(canvas, owner, overrides, axes=True):
     from matplotlib.text import Text
-    from matplotlib.lines import Line2D
     from matplotlib.collections import PathCollection, PolyCollection, LineCollection
 
     entries = []
@@ -400,8 +400,6 @@ def _collect(canvas, owner, overrides, axes=True):
 
 
 def _set(artist, name, value):
-    from matplotlib.collections import Collection
-
     if name in ("vmin", "vmax"):
         low, high = artist.get_clim()
         low, high = (value, high) if name == "vmin" else (low, value)

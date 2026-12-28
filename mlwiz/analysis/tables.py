@@ -198,115 +198,48 @@ def _format(value, options):
 
 
 def configure(source, payload=None):
+    """Lay out a table as its presentation asks, without changing the ``source`` table.
+
+    The attributes of the result tell which cells are bold, by row position and
+    column label, and how to align the columns.
+    """
     p = {**copy.deepcopy(DEFAULTS), **validate(payload)}
     frame = source.copy().reset_index(drop=True)
-    mask = pd.DataFrame(False, index=frame.index, columns=frame.columns)
+    bold = pd.DataFrame(False, index=frame.index, columns=frame.columns)
     for row, column in source.attrs.get("bold", []):
-        if row in mask.index and column in mask:
-            mask.loc[row, column] = True
+        if row in bold.index and column in bold:
+            bold.loc[row, column] = True
     if p["pivot"]:
-        rows, cols, value = [p["pivot"][key] for key in ("rows", "columns", "value")]
-        _check_columns(frame, [rows, cols, value])
-        if len({rows, cols, value}) != 3 or frame.duplicated([rows, cols]).any():
-            raise ValueError(
-                "Pivot cells must be unique; choose distinct row, column and value fields. No implicit averaging is performed."
-            )
-        frame = frame.pivot(index=rows, columns=cols, values=value).reset_index()
-        frame.columns = [str(column) for column in frame.columns]
-        # Preserve source emphasis at its new row/column coordinates.
-        new_mask = pd.DataFrame(False, index=frame.index, columns=frame.columns)
-        for index, record in source.iterrows():
-            if index in mask.index and mask.loc[index, value]:
-                new_mask.loc[frame[rows].eq(record[rows]), str(record[cols])] = True
-        mask = new_mask
+        frame, bold = _pivot(frame, bold, p["pivot"])
     config_columns = columns_info(frame)
     _check_columns(
         frame, list(p["where"]) + p["group_by"] + [item["column"] for item in p["sort"]]
     )
-    for column, wanted in p["where"].items():
-        values = wanted if isinstance(wanted, list) else [wanted]
-        frame = frame[frame[column].isin(values)]
-    if p["search"]:
-        selected = (
-            frame.astype(str)
-            .apply(lambda col: col.str.contains(p["search"], case=False, regex=False))
-            .any(axis=1)
-        )
-        frame = frame[selected]
-    order = p["group_by"] + [
-        item["column"] for item in p["sort"] if item["column"] not in p["group_by"]
-    ]
-    if order:
-        directions = {
-            item["column"]: item.get("direction", "ascending") != "descending"
-            for item in p["sort"]
-        }
-        sort_keys = pd.DataFrame(index=frame.index)
-        for column in order:
-            parsed = frame[column].map(number)
-            if frame[column].dropna().empty or all(
-                number(item) is not None for item in frame[column].dropna()
-            ):
-                sort_keys[column] = parsed.map(
-                    lambda item: item[0] if item is not None else float("nan")
-                )
-            else:
-                sort_keys[column] = frame[column].map(
-                    lambda item: str(item).casefold() if pd.notna(item) else None
-                )
-        indices = sort_keys.sort_values(
-            order,
-            ascending=[directions.get(name, True) for name in order],
-            kind="stable",
-            na_position="last",
-        ).index
-        frame = frame.loc[indices]
-    mask = mask.loc[frame.index, frame.columns]
+    frame = _filter(frame, p["where"], p["search"])
+    frame = _sort(frame, p["group_by"], p["sort"])
     if p["columns"]:
         _check_columns(frame, p["columns"])
         frame = frame[p["columns"]]
-        mask = mask[frame.columns]
     if p["limit"]:
         frame = frame.head(p["limit"])
-        mask = mask.loc[frame.index]
-    for column, options in p["formats"].items():
-        if column not in frame:
-            continue
-        parsed = frame[column].map(number)
-        direction = options.get("highlight", "")
-        if direction and parsed.notna().any():
-            values = parsed.map(
-                lambda item: item[0] if item is not None else float("nan")
-            )
-            best = values.min() if direction == "min" else values.max()
-            mask.loc[values.eq(best), column] = True
-        if any(key in options for key in ("decimals", "style", "prefix", "suffix")):
-            frame[column] = frame[column].map(lambda value: _format(value, options))
+    bold = bold.loc[frame.index, frame.columns]
+    _apply_formats(frame, bold, p["formats"])
     if p["transpose"]:
-        frame = frame.T
-        mask = mask.T
-        frame.insert(
-            0, "Column", [p["labels"].get(str(name), str(name)) for name in frame.index]
-        )
-        mask.insert(0, "Column", False)
-        frame = frame.reset_index(drop=True)
-        mask = mask.reset_index(drop=True)
-        frame.columns = [str(column) for column in frame.columns]
-        mask.columns = frame.columns
+        frame, bold = _transpose(frame, bold, p["labels"])
     labels = {
         column: p["labels"].get(str(column), str(column)) for column in frame.columns
     }
     if len(set(labels.values())) != len(labels):
         raise ValueError("Displayed table column labels must be distinct.")
-    bold = [
+    cells = [
         (position, labels[column])
-        for position, (_, row) in enumerate(mask.iterrows())
+        for position, (_, row) in enumerate(bold.iterrows())
         for column in frame.columns
         if row[column]
     ]
     frame = frame.rename(columns=labels).reset_index(drop=True)
     frame.attrs = {
-        "bold": bold,
+        "bold": cells,
         "presentation": p,
         "config_columns": config_columns,
         "alignments": {
@@ -315,6 +248,96 @@ def configure(source, payload=None):
         },
     }
     return frame
+
+
+def _pivot(frame, bold, pivot):
+    """Show the values of a column in a grid; bold cells keep their emphasis."""
+    rows, columns, value = [pivot[key] for key in ("rows", "columns", "value")]
+    _check_columns(frame, [rows, columns, value])
+    if len({rows, columns, value}) != 3 or frame.duplicated([rows, columns]).any():
+        raise ValueError(
+            "Pivot cells must be unique; choose distinct row, column and value fields. No implicit averaging is performed."
+        )
+    grid = frame.pivot(index=rows, columns=columns, values=value).reset_index()
+    grid.columns = [str(column) for column in grid.columns]
+    grid_bold = pd.DataFrame(False, index=grid.index, columns=grid.columns)
+    for _, record in frame[bold[value]].iterrows():
+        grid_bold.loc[grid[rows].eq(record[rows]), str(record[columns])] = True
+    return grid, grid_bold
+
+
+def _filter(frame, where, search):
+    """Keep the rows with the wanted values that contain the searched text."""
+    for column, wanted in where.items():
+        values = wanted if isinstance(wanted, list) else [wanted]
+        frame = frame[frame[column].isin(values)]
+    if search:
+        matches = frame.astype(str).apply(
+            lambda column: column.str.contains(search, case=False, regex=False)
+        )
+        frame = frame[matches.any(axis=1)]
+    return frame
+
+
+def _sort(frame, group_by, sort):
+    """Sort by groups, then by the other columns; numbers with a spread sort by their mean."""
+    ascending = {
+        item["column"]: item.get("direction", "ascending") != "descending"
+        for item in sort
+    }
+    order = list(dict.fromkeys([*group_by, *ascending]))
+    if not order:
+        return frame
+    keys = pd.DataFrame(index=frame.index)
+    for column in order:
+        if all(number(item) is not None for item in frame[column].dropna()):
+            keys[column] = _means(frame[column])
+        else:
+            keys[column] = frame[column].map(
+                lambda item: str(item).casefold() if pd.notna(item) else None
+            )
+    keys = keys.sort_values(
+        order,
+        ascending=[ascending.get(column, True) for column in order],
+        kind="stable",
+        na_position="last",
+    )
+    return frame.loc[keys.index]
+
+
+def _means(values):
+    """Numbers of a column, without their spread; NaN where there is none."""
+    return values.map(number).map(
+        lambda item: item[0] if item is not None else float("nan")
+    )
+
+
+def _apply_formats(frame, bold, formats):
+    """Format the columns of ``frame``, and mark their best values in ``bold``."""
+    for column, options in formats.items():
+        if column not in frame:
+            continue
+        direction = options.get("highlight", "")
+        means = _means(frame[column])
+        if direction and means.notna().any():
+            best = means.min() if direction == "min" else means.max()
+            bold.loc[means.eq(best), column] = True
+        if any(key in options for key in ("decimals", "style", "prefix", "suffix")):
+            frame[column] = frame[column].map(
+                lambda value, options=options: _format(value, options)
+            )
+
+
+def _transpose(frame, bold, labels):
+    """Swap rows and columns; the first column contains the labels of the old columns."""
+    names = [labels.get(str(name), str(name)) for name in frame.columns]
+    frame, bold = frame.T, bold.T
+    frame.insert(0, "Column", names)
+    bold.insert(0, "Column", False)
+    frame = frame.reset_index(drop=True)
+    bold = bold.reset_index(drop=True)
+    frame.columns = bold.columns = [str(column) for column in frame.columns]
+    return frame, bold
 
 
 def import_records(workspace, name, frame, provenance=None, schema=None):

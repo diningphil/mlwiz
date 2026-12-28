@@ -22,6 +22,10 @@ from mlwiz.analysis import extract
 SCHEMA_VERSION = 1
 SUPPORTED = {"curves", "distribution", "sweep", "scatter", "heatmap", "summary", "pareto_front"}
 SPREAD_TYPES = {"std", "sample_std", "sem", "ci95", "none", "reported"}
+# Besides those that identify a run
+_RESERVED_COLUMNS = {
+    "quantity", "value", "mean", "n", "spread_type", "spread_value", "x", "epoch", "origin"
+}
 
 
 def descriptor(value: Any) -> dict:
@@ -46,7 +50,28 @@ def descriptor(value: Any) -> dict:
 
 
 def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
-    """Validate observations or summaries without guessing their statistical meaning."""
+    """Validate observations or summaries without guessing their statistical meaning.
+
+    Returns a normalized copy of both; the arguments do not change.
+    """
+    schema = _checked_schema(schema)
+    frame = frame.copy()
+    _check_identities(frame, schema)
+    _convert_numbers(frame, schema)
+    _check_spreads(frame, schema)
+    _check_sampling(frame, schema)
+    _check_duplicates(frame, schema)
+    _check_splits(frame, schema)
+    return extract.normalize_keys(frame), schema
+
+
+def _dimensions(schema: dict) -> dict:
+    """Coordinates and groups of a schema, with their metadata."""
+    return {**schema["coordinates"], **schema["groups"]}
+
+
+def _checked_schema(schema: dict) -> dict:
+    """Return a copy of a schema with all its sections, or raise an error if it is not valid."""
     if not isinstance(schema, dict) or schema.get("version") != SCHEMA_VERSION:
         raise ValueError("Input schema requires version: 1.")
     schema = copy.deepcopy(schema)
@@ -58,58 +83,55 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
         schema.setdefault(name, {})
     if not schema["quantities"]:
         raise ValueError("Declare at least one quantity.")
-    for name, metadata in {
-        **schema["coordinates"],
-        **schema["groups"],
-        **schema["quantities"],
-    }.items():
+    dimensions = _dimensions(schema)
+    for name, metadata in {**dimensions, **schema["quantities"]}.items():
         if not isinstance(metadata, dict):
             raise ValueError(f"Metadata for {name} must be an object.")
-    dimensions = list(schema["coordinates"]) + list(schema["groups"])
-    if len(set(dimensions)) != len(dimensions) or set(dimensions) & set(
-        extract.RUN_KEYS
-        + [
-            "quantity",
-            "value",
-            "mean",
-            "n",
-            "spread_type",
-            "spread_value",
-            "x",
-            "epoch",
-            "origin",
-        ]
-    ):
+    if set(schema["coordinates"]) & set(schema["groups"]) or set(
+        dimensions
+    ) & _RESERVED_COLUMNS.union(extract.RUN_KEYS):
         raise ValueError(
             "Coordinate/group names must be distinct and cannot use reserved columns."
         )
-    for name in dimensions:
+    for name, metadata in dimensions.items():
         if not isinstance(name, str) or not name or name.startswith("hp."):
             raise ValueError(
                 "Coordinate/group names must be nonempty strings without the hp. prefix."
             )
-        metadata = {**schema["coordinates"], **schema["groups"]}[name]
         if "ticks" in metadata:
-            ticks = metadata["ticks"]
-            if not isinstance(ticks, dict) or not all(
-                isinstance(label, str) for label in ticks.values()
-            ):
-                raise ValueError("Coordinate ticks must map numeric positions to text labels.")
-            try:
-                if not all(np.isfinite(float(value)) for value in ticks):
-                    raise ValueError()
-            except (TypeError, ValueError):
-                raise ValueError("Coordinate tick positions must be finite numbers.") from None
+            _check_ticks(metadata["ticks"])
         if metadata.get("type") not in {"number", "string"}:
             raise ValueError(f"Declare type number or string for {name}.")
-    frame = frame.copy()
-    required = {"source", "scope", "outer_fold", "quantity"}
-    required |= set(schema["coordinates"]) | set(schema["groups"])
-    if schema["kind"] == "observations":
-        required |= {"run", "value"}
-    else:
-        required |= {"mean", "n", "spread_type", "spread_value"}
-    missing = required - set(frame)
+    return schema
+
+
+def _check_ticks(ticks: Any) -> None:
+    """Coordinate ticks are text labels at finite positions."""
+    if not isinstance(ticks, dict) or not all(
+        isinstance(label, str) for label in ticks.values()
+    ):
+        raise ValueError("Coordinate ticks must map numeric positions to text labels.")
+    try:
+        finite = all(np.isfinite(float(position)) for position in ticks)
+    except (TypeError, ValueError):
+        finite = False
+    if not finite:
+        raise ValueError("Coordinate tick positions must be finite numbers.")
+
+
+def _check_identities(frame: pd.DataFrame, schema: dict) -> None:
+    """Each row must tell its source, scope, fold, quantity, coordinates and groups.
+
+    Sources are converted to text in ``frame``.
+    """
+    identities = ["source", "scope", "outer_fold", "quantity"]
+    dimensions = list(_dimensions(schema))
+    values = (
+        ["run", "value"]
+        if schema["kind"] == "observations"
+        else ["mean", "n", "spread_type", "spread_value"]
+    )
+    missing = {*identities, *dimensions, *values} - set(frame)
     if missing:
         raise ValueError(f"Input is missing columns: {sorted(missing)}")
     if frame[dimensions].isna().any().any():
@@ -119,7 +141,7 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
         raise ValueError("Input source cannot be empty.")
     if frame.empty:
         raise ValueError("Input must contain at least one row.")
-    if frame[["source", "scope", "outer_fold", "quantity"]].isna().any().any():
+    if frame[identities].isna().any().any():
         raise ValueError(
             "Input source, scope, outer_fold and quantity cannot be missing."
         )
@@ -127,35 +149,47 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
         raise ValueError("Input scope must be final_runs or model_selection.")
     if not set(frame.quantity) <= set(schema["quantities"]):
         raise ValueError("Input contains undeclared quantities.")
-    numeric = (
-        ["outer_fold", "run"]
-        if schema["kind"] == "observations"
-        else ["outer_fold", "mean", "n", "spread_value"]
-    )
+
+
+def _convert_numbers(frame: pd.DataFrame, schema: dict) -> None:
+    """Convert the numeric columns of ``frame``, which must be finite; IDs and counts start from 1."""
+    observations = schema["kind"] == "observations"
+    numeric = ["outer_fold", "run"] if observations else ["outer_fold", "mean", "n", "spread_value"]
     numeric += [
-        c
-        for c, m in {**schema["coordinates"], **schema["groups"]}.items()
-        if m.get("type") == "number"
+        name
+        for name, metadata in _dimensions(schema).items()
+        if metadata["type"] == "number"
     ]
-    numeric += ["value"] if schema["kind"] == "observations" else []
+    numeric += ["value"] if observations else []
     for column in numeric:
         values = pd.to_numeric(frame[column], errors="raise")
         if not np.isfinite(values).all():
             raise ValueError(f"Input {column} must contain finite numbers.")
         frame[column] = values
     for column in ("outer_fold", "run", "n"):
-        if column in frame and (
-            (frame[column].dropna() < 1).any()
-            or (frame[column].dropna() % 1 != 0).any()
-        ):
-            raise ValueError(f"Input {column} must contain positive integers.")
-    if schema["kind"] == "summary":
-        if not set(frame.spread_type) <= SPREAD_TYPES or (frame.spread_value < 0).any():
-            raise ValueError(
-                "Summary needs a declared spread_type and nonnegative spread_value."
-            )
-        if ((frame.spread_type == "sample_std") & (frame.n < 2)).any():
-            raise ValueError("sample_std requires n >= 2.")
+        if column in frame:
+            values = frame[column].dropna()
+            if (values < 1).any() or (values % 1 != 0).any():
+                raise ValueError(f"Input {column} must contain positive integers.")
+
+
+def _check_spreads(frame: pd.DataFrame, schema: dict) -> None:
+    """The uncertainty of a summary must have a known type."""
+    if schema["kind"] != "summary":
+        return
+    if not set(frame.spread_type) <= SPREAD_TYPES or (frame.spread_value < 0).any():
+        raise ValueError(
+            "Summary needs a declared spread_type and nonnegative spread_value."
+        )
+    if ((frame.spread_type == "sample_std") & (frame.n < 2)).any():
+        raise ValueError("sample_std requires n >= 2.")
+
+
+def _check_sampling(frame: pd.DataFrame, schema: dict) -> None:
+    """Runs, sampling units and replicates must be identified by columns of ``frame``.
+
+    Adds the missing run columns to ``frame`` and the default sampling unit to ``schema``.
+    """
     for column in extract.RUN_KEYS:
         if column not in frame:
             frame[column] = pd.NA
@@ -169,61 +203,59 @@ def validate(frame: pd.DataFrame, schema: dict) -> tuple[pd.DataFrame, dict]:
         isinstance(c, str) and c in frame for c in replicates
     ):
         raise ValueError("replicates must list columns in the input.")
-    unit = schema.get("sampling_unit", ["source", "outer_fold", "run"])
+    unit = schema.setdefault("sampling_unit", ["source", "outer_fold", "run"])
     if not isinstance(unit, list) or not unit or not all(c in frame for c in unit):
         raise ValueError("sampling_unit must list columns in the input.")
     if not {"source", "outer_fold"} <= set(unit):
         raise ValueError("sampling_unit must retain source and outer_fold.")
-    if set(replicates) & set(
-        unit + dimensions + extract.RUN_KEYS + ["quantity", "value"]
-    ):
+    if set(replicates) & {
+        *unit, *_dimensions(schema), *extract.RUN_KEYS, "quantity", "value"
+    }:
         raise ValueError(
             "Nuisance replicate columns must be distinct from identities and dimensions."
         )
     if frame[replicates].isna().any().any():
         raise ValueError("Replicate identifiers cannot be missing.")
-    if (
-        schema["kind"] == "summary"
-        and frame.spread_type.eq("reported").any()
-        and not schema.get("uncertainty_description")
-    ):
-        raise ValueError(
-            "Reported uncertainty needs an uncertainty_description in the input schema."
-        )
-    schema["sampling_unit"] = unit
-    if schema["kind"] == "observations":
-        keys = list(
-            dict.fromkeys(extract.RUN_KEYS + dimensions + replicates + ["quantity"])
-        )
-    else:
+    if schema["kind"] == "summary":
+        if frame.spread_type.eq("reported").any() and not schema.get(
+            "uncertainty_description"
+        ):
+            raise ValueError(
+                "Reported uncertainty needs an uncertainty_description in the input schema."
+            )
         if selection.any() and "config" not in unit:
             raise ValueError(
                 "Configuration summaries must retain config in sampling_unit."
             )
-        keys = list(
-            dict.fromkeys(
-                ["source", "scope", "outer_fold"] + unit + dimensions + ["quantity"]
-            )
-        )
-    if frame.duplicated(keys).any():
+
+
+def _check_duplicates(frame: pd.DataFrame, schema: dict) -> None:
+    """The declared columns must identify each row."""
+    if schema["kind"] == "observations":
+        keys = [*extract.RUN_KEYS, *_dimensions(schema), *schema.get("replicates", [])]
+    else:
+        keys = [
+            "source", "scope", "outer_fold", *schema["sampling_unit"], *_dimensions(schema)
+        ]
+    if frame.duplicated(list(dict.fromkeys([*keys, "quantity"]))).any():
         raise ValueError(
             "Duplicate observations: declare sweep coordinates or replicate columns."
         )
-    for q, metadata in schema["quantities"].items():
+
+
+def _check_splits(frame: pd.DataFrame, schema: dict) -> None:
+    """Model selection cannot contain test measurements."""
+    for quantity, metadata in schema["quantities"].items():
         split = metadata.get("split")
-        inferred = extract.quantity_split(q)
-        if inferred == "test":
+        if extract.quantity_split(quantity) == "test":
             split = "test"
         if split not in (None, "training", "validation", "test"):
-            raise ValueError(f"Invalid split for {q}.")
-        if (
-            split == "test"
-            and frame.loc[frame.quantity.eq(q), "scope"].eq("model_selection").any()
-        ):
+            raise ValueError(f"Invalid split for {quantity}.")
+        scopes = frame.loc[frame.quantity.eq(quantity), "scope"]
+        if split == "test" and scopes.eq("model_selection").any():
             raise ValueError(
                 "Test measurements cannot be declared as model-selection observations."
             )
-    return extract.normalize_keys(frame), schema
 
 
 def read_csv(path, schema: dict) -> pd.DataFrame:
@@ -272,6 +304,8 @@ def import_frame(
 
 @dataclass(frozen=True)
 class MeasurementTable:
+    """A stored input: its validated table and schema, and the coordinate used as ``x``."""
+
     label: str
     frame: pd.DataFrame = field(compare=False, repr=False)
     schema: dict = field(compare=False, repr=False)
@@ -279,6 +313,7 @@ class MeasurementTable:
 
 
 def is_stored(source) -> bool:
+    """Whether ``source`` is a stored input rather than an experiment."""
     return isinstance(source, MeasurementTable)
 
 

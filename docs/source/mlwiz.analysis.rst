@@ -89,6 +89,14 @@ analysis.routines
    :undoc-members:
    :show-inheritance:
 
+analysis.selection
+------------------
+
+.. automodule:: mlwiz.analysis.selection
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 analysis.workspace
 -----------------------
 

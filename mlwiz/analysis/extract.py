@@ -69,6 +69,7 @@ class Source:
 
     @classmethod
     def coerce(cls, value: "Source | str | Path | tuple") -> "Source":
+        """Build a source from a path or a ``(label, path)`` tuple; the default label is the folder name."""
         if isinstance(value, Source):
             return value
         if isinstance(value, tuple):
@@ -91,6 +92,7 @@ class RunRef:
     path: Path
 
     def key(self) -> tuple:
+        """Values that identify the run, in the order of :data:`RUN_KEYS`."""
         return (
             self.source,
             self.scope,
@@ -676,10 +678,10 @@ def _artifact_records(path: Path, fmt: str) -> list[dict[str, Any]]:
         for number, line in enumerate(lines, start=1):
             try:
                 items.append(json.loads(line))
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as error:
                 if number == len(lines):
                     break
-                raise ValueError(f"{path}: line {number} is not valid JSON.")
+                raise ValueError(f"{path}: line {number} is not valid JSON.") from error
     return [item if isinstance(item, dict) else {"value": item} for item in items]
 
 
@@ -782,6 +784,7 @@ def configuration_results(
 
 
 def outer_folds_or_all(experiment: Path, selected: Optional[Iterable[int]]) -> list[int]:
+    """Outer folds of an experiment that are in ``selected`` (``None`` means all)."""
     folds = list_outer_folds(experiment)
     return folds if selected is None else [fold for fold in folds if fold in set(selected)]
 
@@ -865,14 +868,3 @@ def collect(function, sources: Iterable[Source | str | Path | tuple], **kwargs) 
     if not frames:
         return function(Source("", Path("/nonexistent")), **kwargs).iloc[0:0]
     return pd.concat(frames, ignore_index=True)
-
-
-def coerce_sources(sources: Iterable[Source | Mapping | tuple | str | Path]) -> list[Source]:
-    """Normalize ``{"label", "path"}`` mappings, tuples and paths to :class:`Source`."""
-    output = []
-    for item in sources:
-        if isinstance(item, Mapping):
-            output.append(Source(str(item.get("label") or Path(item["path"]).name), Path(item["path"])))
-        else:
-            output.append(Source.coerce(item))
-    return output

@@ -3,7 +3,7 @@
 Contains :class:`~mlwiz.model.timeseries.GRU`, a small reference model used by examples and tests.
 """
 
-from typing import List, Optional, Tuple, Union
+from typing import Tuple, Union
 
 import torch
 from torch.nn import Linear

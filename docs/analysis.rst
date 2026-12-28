@@ -648,7 +648,7 @@ DataFrame (stored per plot) and a draw function:
    ``myproject.<name>``.
 3. Declare options with :func:`mlwiz.analysis.registry.param`. Inherit
    :class:`~mlwiz.analysis.registry.AxesParams` for plots and use
-   :class:`~mlwiz.analysis.routines.SelectionParams` fields if the type reads
+   :class:`~mlwiz.analysis.selection.SelectionParams` fields if the type reads
    runs. Mark options that only change appearance with ``stage="draw"``; set
    ``derive`` so the editor offers only values present in the experiments and
    ``default_from`` to follow a suggested default.
@@ -733,6 +733,8 @@ Python, under ``mlwiz/analysis``:
     identity of a document for previews, ``split_panel`` and ``migrate``.
 ``registry.py``, ``routines.py``, ``tables.py``, ``comparison.py``
     Plot and table types and their options.
+``selection.py``
+    Which runs a plot, table or table cell reads.
 ``render.py``, ``figures.py``
     Reading data for each plot (with tracked files), drawing, and arranging
     plots on one canvas.

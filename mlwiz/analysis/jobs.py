@@ -15,7 +15,10 @@ from mlwiz.analysis import documents
 
 
 class RenderJobs:
+    """Background renders, of the edited document or of the saved items, that can be followed and cancelled."""
+
     def __init__(self, workspace, execute, root_for, input_workspace):
+        """Store how to render a payload and where to find its files."""
         self.workspace = workspace
         self.execute = execute
         self.root_for = root_for
@@ -170,6 +173,7 @@ class RenderJobs:
             job["current"] = ""
 
     def cancel(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Ask a running job to stop, and return its current state."""
         with self._jobs_lock:
             job = self._jobs.get(payload.get("id"))
             if job is None:

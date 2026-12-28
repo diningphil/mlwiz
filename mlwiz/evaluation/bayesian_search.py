@@ -25,20 +25,9 @@ from mlwiz.static import (
     BAYES_SEARCH,
     BUDGET,
     CANDIDATE_POOL_SIZE,
-    DATASET_CLASS,
-    DATASET_GETTER,
-    DATA_LOADER,
-    DATA_LOADER_ARGS,
-    DEVICE,
     EI_XI,
-    EXPERIMENT,
-    HIGHER_RESULTS_ARE_BETTER,
-    MODEL_SELECTION_CRITERIA,
     RANDOM_STARTS,
     SAMPLE_METHOD,
-    STORAGE_FOLDER,
-    SYNC_BATCHNORM,
-    evaluate_every,
 )
 
 
@@ -110,8 +99,10 @@ class BayesianSearch(Grid):
             raise KeyError(f"Missing required '{key}' key in configuration.")
         try:
             value = int(raw_value)
-        except (TypeError, ValueError):
-            raise ValueError(f"'{key}' must be an integer, got {raw_value!r}.")
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"'{key}' must be an integer, got {raw_value!r}."
+            ) from error
         if value <= 0:
             raise ValueError(f"'{key}' must be > 0, got {value}.")
         return value
@@ -124,8 +115,10 @@ class BayesianSearch(Grid):
             raise KeyError(f"Missing required '{key}' key in configuration.")
         try:
             value = float(raw_value)
-        except (TypeError, ValueError):
-            raise ValueError(f"'{key}' must be a float, got {raw_value!r}.")
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"'{key}' must be a float, got {raw_value!r}."
+            ) from error
         if value < 0.0:
             raise ValueError(f"'{key}' must be >= 0, got {value}.")
         return value
@@ -221,24 +214,7 @@ class BayesianSearch(Grid):
     def _build_config(self, assignment: Dict[Tuple[Any, ...], Any]) -> dict:
         """Materialize one full experiment config from sampled parameter values."""
         config = self._materialize(self._search_space_template, (), assignment)
-        shared_cfg = {
-            DATASET_GETTER: self.dataset_getter,
-            DATA_LOADER: self.data_loader_class,
-            DATA_LOADER_ARGS: self.data_loader_args,
-            DATASET_CLASS: self.dataset_class,
-            STORAGE_FOLDER: self.storage_folder,
-            DEVICE: self.device,
-            SYNC_BATCHNORM: self.sync_batchnorm,
-            EXPERIMENT: self.experiment,
-            evaluate_every: self.evaluate_every,
-        }
-        if self.higher_results_are_better is not None:
-            shared_cfg[HIGHER_RESULTS_ARE_BETTER] = self.higher_results_are_better
-        if self.model_selection_criteria is not None:
-            shared_cfg[MODEL_SELECTION_CRITERIA] = deepcopy(
-                self.model_selection_config
-            )
-        config.update(shared_cfg)
+        self._add_shared_settings(config)
         return config
 
     def _materialize(

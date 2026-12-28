@@ -109,6 +109,7 @@ def summary(panels: Sequence[dict]) -> dict:
 
 
 def plot_axes(canvas):
+    """Visible axes of a figure, without its color bars."""
     return [
         ax for ax in canvas.axes if ax.get_visible() and ax.get_label() != "<colorbar>"
     ]

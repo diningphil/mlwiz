@@ -1,7 +1,5 @@
 """Table presentation changes appearance while retaining source data."""
 
-import copy
-from pathlib import Path
 import pandas as pd
 import pytest
 from mlwiz.analysis import documents, render, tables
@@ -95,6 +93,18 @@ def test_pivot_and_transpose_have_no_implicit_aggregation(stored):
         pd.DataFrame({"Name": ["A", "B"], "Score": [2, 1]}), {"transpose": True}
     )
     assert table.iloc[0, 0] == "Name"
+
+
+@pytest.mark.parametrize("index", [[0, 1, 2], [5, 6, 7], [1, 0, 2]])
+def test_pivot_keeps_bold_cells_whatever_the_index(index):
+    source = pd.DataFrame(
+        {"Data": ["a", "a", "b"], "Model": ["M", "N", "M"], "Score": [1, 2, 3]},
+        index=index,
+    )
+    render.mark_bold(source, [(1, "Score")])
+    pivot = {"rows": "Data", "columns": "Model", "value": "Score"}
+    table = tables.configure(source, {"pivot": pivot})
+    assert table.attrs["bold"] == [(0, "N")]
 
 
 def test_sort_formatted_numbers_is_numeric():

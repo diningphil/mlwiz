@@ -2,7 +2,6 @@
 
 import copy
 import pandas as pd
-import pytest
 from mlwiz.analysis import documents, render, inputs
 from mlwiz.analysis.workspace import Workspace
 
