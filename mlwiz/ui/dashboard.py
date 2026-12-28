@@ -291,6 +291,11 @@ class ResultsRepository:
         self.root = root.parent if root.name == MODEL_ASSESSMENT else root
         self.metrics_cache = MetricsCache(cache_max_bytes)
 
+    @staticmethod
+    def snapshot_state() -> dict[str, Any]:
+        """Return no browser state: only imported snapshots have one."""
+        return {}
+
     def cache_status(self) -> dict[str, Any]:
         """Return current metric-cache statistics."""
         return self.metrics_cache.stats()
@@ -2264,6 +2269,63 @@ class DashboardServer(ThreadingHTTPServer):
             return self._analysis
 
 
+def _path_parameter(query: dict[str, list[str]]) -> str:
+    """Return the selected path, relative to the results folder."""
+    relative_path = query.get("path", [None])[0]
+    if not relative_path:
+        raise ValueError("Missing the 'path' parameter.")
+    return relative_path
+
+
+def _fold_parameter(query: dict[str, list[str]], name: str) -> int:
+    """Return a fold number, which starts from 1."""
+    try:
+        return int(query.get(name, ["1"])[0])
+    except ValueError as error:
+        raise ValueError("Fold numbers must be integers.") from error
+
+
+# The JSON answer to each GET request, given the repository and the parsed query.
+# A ``ValueError`` becomes a "bad request" with its message.
+_GET_ROUTES = {
+    "/api/tree": lambda repository, query: repository.tree(),
+    "/api/details": lambda repository, query: repository.details(
+        _path_parameter(query),
+        include_final_siblings=query.get("aggregate_final_runs", ["0"])[0]
+        in {"1", "true", "yes"},
+    ),
+    "/api/cache": lambda repository, query: repository.cache_status(),
+    "/api/snapshot-state": lambda repository, query: repository.snapshot_state(),
+    "/api/model-graph": lambda repository, query: repository.model_graph(
+        _path_parameter(query),
+        checkpoint_kind=query.get("checkpoint", ["auto"])[0],
+        graph_mode=query.get("mode", ["architecture"])[0],
+    ),
+    "/api/model-graph-info": lambda repository, query: repository.model_graph_info(
+        _path_parameter(query)
+    ),
+    "/api/experiment-filter": lambda repository, query: (
+        repository.experiment_filter_data(_path_parameter(query))
+    ),
+    "/api/configuration-space": lambda repository, query: (
+        repository.configuration_space(
+            _path_parameter(query), _fold_parameter(query, "outer_fold")
+        )
+    ),
+    "/api/model-selection-analysis": lambda repository, query: (
+        repository.model_selection_analysis(
+            _path_parameter(query),
+            _fold_parameter(query, "outer_fold"),
+            _fold_parameter(query, "inner_fold"),
+        )
+    ),
+    "/api/risk-assessment-analysis": lambda repository, query: (
+        repository.risk_assessment_analysis(
+            _path_parameter(query), _fold_parameter(query, "outer_fold")
+        )
+    ),
+}
+
 _ANALYSIS_POST_ROUTES = {
     "/api/analysis/render": "render",
     "/api/analysis/input-context": "input_context",
@@ -2341,151 +2403,20 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if self._analysis_get(parsed):
             return
         try:
-            if parsed.path == "/api/tree":
-                self._send_json(self.server.repository.tree())
-                return
-            if parsed.path == "/api/details":
+            route = _GET_ROUTES.get(parsed.path)
+            if route is not None:
                 query = parse_qs(parsed.query)
-                relative_path = query.get("path", [None])[0]
-                if not relative_path:
-                    self._send_error(
-                        HTTPStatus.BAD_REQUEST, "Missing the 'path' parameter."
-                    )
-                    return
-                include_final_siblings = query.get("aggregate_final_runs", ["0"])[
-                    0
-                ] in {"1", "true", "yes"}
-                self._send_json(
-                    self.server.repository.details(
-                        relative_path,
-                        include_final_siblings=include_final_siblings,
-                    )
-                )
-                return
-            if parsed.path == "/api/cache":
-                self._send_json(self.server.repository.cache_status())
-                return
-            if parsed.path == "/api/snapshot-state":
-                state_getter = getattr(self.server.repository, "snapshot_state", None)
-                self._send_json(state_getter() if state_getter is not None else {})
-                return
-            if parsed.path == "/api/model-graph":
-                query = parse_qs(parsed.query)
-                relative_path = query.get("path", [None])[0]
-                if not relative_path:
-                    self._send_error(
-                        HTTPStatus.BAD_REQUEST, "Missing the 'path' parameter."
-                    )
-                    return
-                checkpoint_kind = query.get("checkpoint", ["auto"])[0]
-                graph_mode = query.get("mode", ["architecture"])[0]
-                self._send_json(
-                    self.server.repository.model_graph(
-                        relative_path,
-                        checkpoint_kind=checkpoint_kind,
-                        graph_mode=graph_mode,
-                    )
-                )
-                return
-            if parsed.path == "/api/model-graph-info":
-                query = parse_qs(parsed.query)
-                relative_path = query.get("path", [None])[0]
-                if not relative_path:
-                    self._send_error(
-                        HTTPStatus.BAD_REQUEST, "Missing the 'path' parameter."
-                    )
-                    return
-                self._send_json(
-                    self.server.repository.model_graph_info(relative_path)
-                )
-                return
-            if parsed.path == "/api/experiment-filter":
-                query = parse_qs(parsed.query)
-                relative_path = query.get("path", [None])[0]
-                if not relative_path:
-                    self._send_error(
-                        HTTPStatus.BAD_REQUEST, "Missing the 'path' parameter."
-                    )
-                    return
-                self._send_json(
-                    self.server.repository.experiment_filter_data(relative_path)
-                )
-                return
-            if parsed.path == "/api/configuration-space":
-                query = parse_qs(parsed.query)
-                relative_path = query.get("path", [None])[0]
-                if not relative_path:
-                    self._send_error(
-                        HTTPStatus.BAD_REQUEST, "Missing the 'path' parameter."
-                    )
-                    return
-                try:
-                    outer_fold = int(query.get("outer_fold", ["1"])[0])
-                except ValueError as error:
-                    raise ValueError("Fold numbers must be integers.") from error
-                self._send_json(
-                    self.server.repository.configuration_space(
-                        relative_path, outer_fold
-                    )
-                )
-                return
-            if parsed.path == "/api/model-selection-analysis":
-                query = parse_qs(parsed.query)
-                relative_path = query.get("path", [None])[0]
-                if not relative_path:
-                    self._send_error(
-                        HTTPStatus.BAD_REQUEST, "Missing the 'path' parameter."
-                    )
-                    return
-                try:
-                    outer_fold = int(query.get("outer_fold", ["1"])[0])
-                    inner_fold = int(query.get("inner_fold", ["1"])[0])
-                except ValueError as error:
-                    raise ValueError("Fold numbers must be integers.") from error
-                analyzer = getattr(
-                    self.server.repository, "model_selection_analysis", None
-                )
-                if analyzer is None:
-                    raise ValueError(
-                        "Model selection analysis is available only for live dashboards."
-                    )
-                self._send_json(
-                    analyzer(relative_path, outer_fold, inner_fold)
-                )
-                return
-            if parsed.path == "/api/risk-assessment-analysis":
-                query = parse_qs(parsed.query)
-                relative_path = query.get("path", [None])[0]
-                if not relative_path:
-                    self._send_error(
-                        HTTPStatus.BAD_REQUEST, "Missing the 'path' parameter."
-                    )
-                    return
-                try:
-                    outer_fold = int(query.get("outer_fold", ["1"])[0])
-                except ValueError as error:
-                    raise ValueError("Fold numbers must be integers.") from error
-                analyzer = getattr(
-                    self.server.repository, "risk_assessment_analysis", None
-                )
-                if analyzer is None:
-                    raise ValueError(
-                        "Risk assessment analysis is available only for live dashboards."
-                    )
-                self._send_json(analyzer(relative_path, outer_fold))
-                return
-            if parsed.path in ("/", "/index.html"):
+                self._send_json(route(self.server.repository, query))
+            elif parsed.path in ("/", "/index.html"):
                 self._send_file(_ASSET_DIRECTORY / "index.html")
-                return
-            if parsed.path.startswith("/assets/"):
-                asset_name = Path(parsed.path).name
-                asset = (_ASSET_DIRECTORY / asset_name).resolve()
-                if asset.parent != _ASSET_DIRECTORY.resolve():
+            elif parsed.path.startswith("/assets/"):
+                asset = (_ASSET_DIRECTORY / Path(parsed.path).name).resolve()
+                if asset.parent == _ASSET_DIRECTORY.resolve():
+                    self._send_file(asset)
+                else:
                     self._send_error(HTTPStatus.NOT_FOUND, "Asset not found.")
-                    return
-                self._send_file(asset)
-                return
-            self._send_error(HTTPStatus.NOT_FOUND, "Page not found.")
+            else:
+                self._send_error(HTTPStatus.NOT_FOUND, "Page not found.")
         except FileNotFoundError:
             self._send_error(HTTPStatus.NOT_FOUND, "Selection not found.")
         except ValueError as error:
