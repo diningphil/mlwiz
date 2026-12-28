@@ -73,6 +73,11 @@ class MarkParams:
     )
 
 
+def oriented(params, x, y):
+    """Return ``x`` and ``y`` in the order of the axes, which a horizontal plot swaps."""
+    return (y, x) if params.horizontal else (x, y)
+
+
 def draw_series(ax, curves, params):
     """Draw x/mean/lower/upper summaries, retaining native editable artists."""
     if not 0 <= params.opacity <= 1 or params.marker_size < 0 or params.line_width < 0:
@@ -160,9 +165,8 @@ def draw_series(ax, curves, params):
                     bottoms[float(value)] = height
             bar_index += 1
         else:
-            xy = (y, x) if params.horizontal else (x, y)
             ax.plot(
-                *xy,
+                *oriented(params, x, y),
                 color=color,
                 alpha=opacity,
                 label=label,
@@ -179,26 +183,16 @@ def draw_series(ax, curves, params):
             fill(x, lower, upper, color=color, alpha=0.18 * opacity, linewidth=0)
         elif params.uncertainty != "none":
             spread = np.maximum(0, np.array([y - lower, upper - y]))
-            if params.horizontal:
-                ax.errorbar(
-                    y,
-                    x,
-                    xerr=spread,
-                    fmt="none",
-                    ecolor=color,
-                    capsize=2,
-                    linewidth=0.7,
-                )
-            else:
-                ax.errorbar(
-                    x,
-                    y,
-                    yerr=spread,
-                    fmt="none",
-                    ecolor=color,
-                    capsize=2,
-                    linewidth=0.7,
-                )
+            xerr, yerr = oriented(params, None, spread)
+            ax.errorbar(
+                *oriented(params, x, y),
+                xerr=xerr,
+                yerr=yerr,
+                fmt="none",
+                ecolor=color,
+                capsize=2,
+                linewidth=0.7,
+            )
 
 
 def draw_point_labels(ax, coordinates, values, params):
@@ -208,14 +202,9 @@ def draw_point_labels(ax, coordinates, values, params):
             np.isclose(coordinates, float(coordinate), rtol=1e-9, atol=1e-12)
         )
         for index in matches:
-            px, py = (
-                (float(values[index]), float(coordinates[index]))
-                if params.horizontal
-                else (float(coordinates[index]), float(values[index]))
-            )
             ax.annotate(
                 str(text),
-                (px, py),
+                oriented(params, float(coordinates[index]), float(values[index])),
                 xytext=(4, 0) if params.horizontal else (0, 4),
                 textcoords="offset points",
                 va="center" if params.horizontal else "bottom",
@@ -259,8 +248,7 @@ def draw_points(ax, frame, params, style, label, error_bars=False):
     if params.value_floor is not None:
         y = y.clip(lower=params.value_floor)
     draw_point_labels(ax, x.to_numpy(float), y.to_numpy(float), params)
-    if params.horizontal:
-        x, y = y, x
+    x, y = oriented(params, x, y)
     ax.scatter(
         x,
         y,
@@ -274,12 +262,12 @@ def draw_points(ax, frame, params, style, label, error_bars=False):
         linewidth=0.3,
     )
     if error_bars and params.uncertainty != "none" and "x_std" in frame:
-        xe, ye = frame.x_std, frame.y_std
+        xerr, yerr = oriented(params, frame.x_std, frame.y_std)
         ax.errorbar(
             x,
             y,
-            xerr=ye if params.horizontal else xe,
-            yerr=xe if params.horizontal else ye,
+            xerr=xerr,
+            yerr=yerr,
             fmt="none",
             ecolor=style["color"],
             alpha=0.5,

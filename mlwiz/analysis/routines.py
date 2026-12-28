@@ -31,7 +31,7 @@ import pandas as pd
 
 from mlwiz.analysis import aggregate, extract
 from mlwiz.analysis.aggregate import format_value
-from mlwiz.analysis.marks import MarkParams, draw_series
+from mlwiz.analysis.marks import MarkParams, draw_points, draw_series, oriented
 from mlwiz.analysis.examples import example_sources, scaling_sources
 from mlwiz.analysis.registry import (
     AxesParams,
@@ -1109,8 +1109,7 @@ def _relative_to_selected(
     ],
 )
 def scatter(frame: pd.DataFrame, p: ScatterParams, ctx: Context):
-    from mlwiz.analysis.marks import draw_points
-
+    """Draw the points of each colour, then the frontier and the selected configurations."""
     figure, ax = new_figure(ctx)
     x, y = _scatter_axes(p)
     objectives = parse_objectives(p.objectives) if p.objectives else {}
@@ -1123,100 +1122,136 @@ def scatter(frame: pd.DataFrame, p: ScatterParams, ctx: Context):
     shown = _varying(data, colors)
     error_bars = p.level == "config" and p.error_bars and not p.relative
     for key, style in zip(groups, styles):
-        subset = _select(data, colors, key) if colors else data
+        points = subset = _select(data, colors, key) if colors else data
         label = _label(dict(zip(colors, key)), shown)
-        points = subset
         if objectives:
-            points = subset[subset["pareto_rank"] == 1]
-            others = subset[subset["pareto_rank"] != 1]
-            if p.show_dominated and not others.empty:
-                ax.scatter(
-                    others["y"] if p.horizontal else others["x"],
-                    others["x"] if p.horizontal else others["y"],
-                    s=10,
-                    color=style["color"] if p.dominated_color == "auto" else p.dominated_color,
-                    marker=style["marker"],
-                    alpha=0.3,
-                    linewidth=0,
-                    label="_dominated",
-                )
+            on_frontier = subset["pareto_rank"] == 1
+            points = subset[on_frontier]
+            if p.show_dominated:
+                _draw_dominated(ax, subset[~on_frontier], p, style)
             if p.frontier_color != "auto":
                 style = {**style, "color": p.frontier_color}
         if not draw_points(ax, points, p, style, label, error_bars=error_bars):
             continue
-        if p.annotate and objectives and "config" in points:
-            for _, row in points.iterrows():
-                if pd.notna(row["config"]):
-                    ax.annotate(
-                        f"c{int(row['config'])}",
-                        (row["x"], row["y"]),
-                        textcoords="offset points",
-                        xytext=(3, 3),
-                        fontsize="x-small",
-                    )
+        if p.annotate and objectives:
+            _annotate_configs(ax, points)
         if p.mean_overlay and not subset.empty:
-            if ctx.input_schema.get("kind") == "summary":
-                raise ValueError("A mean overlay needs single observations, not imported summaries.")
-            sx = aggregate.summarize(subset.rename(columns={"x": "value"}), [], spread="sample_std").iloc[0]
-            sy = aggregate.summarize(subset.rename(columns={"y": "value"}), [], spread="sample_std").iloc[0]
-            xmean, ymean = sx["mean"], sy["mean"]
-            if p.value_floor is not None:
-                ymean = max(ymean, p.value_floor)
-            ax.errorbar(
-                [ymean if p.horizontal else xmean],
-                [xmean if p.horizontal else ymean],
-                xerr=[sy["spread"] if p.horizontal else sx["spread"]],
-                yerr=[sx["spread"] if p.horizontal else sy["spread"]],
-                color=style["color"],
-                fmt="o",
-                markersize=5,
-                capsize=2,
-                label="_mean",
-            )
-    if objectives and p.connector != "none" and set(objectives) == {x, y} and not data.empty:
-        front_columns = aggregate.group_label_columns(p.front_by)
-        fronts = [((), data)] if not front_columns else data.groupby(front_columns, dropna=False)
-        for index, (_, subset) in enumerate(fronts):
-            front = subset[subset["pareto_rank"] == 1].sort_values("x")
-            if len(front) < 2:
-                continue
-            kwargs = {}
-            if p.connector == "step":
-                kwargs["where"] = "post" if (objectives[x] == "min") == (objectives[y] == "max") else "pre"
-            (ax.step if p.connector == "step" else ax.plot)(
-                front["y"] if p.horizontal else front["x"],
-                front["x"] if p.horizontal else front["y"],
-                color="black" if p.frontier_color == "auto" else p.frontier_color,
-                linewidth=0.8,
-                linestyle="--" if p.connector == "step" else "-",
-                zorder=2,
-                label="Pareto frontier" if index == 0 else "_frontier",
-                **kwargs,
-            )
-    if p.mark_selected and p.scope == extract.MODEL_SELECTION and "is_winner" in data:
-        selected = data[data["is_winner"].fillna(False).astype(bool)]
-        if not selected.empty:
-            ax.scatter(
-                selected["y"] if p.horizontal else selected["x"],
-                selected["x"] if p.horizontal else selected["y"],
-                marker="*",
-                s=80,
-                color="#E69F00",
-                edgecolor="white",
-                linewidth=0.4,
-                zorder=5,
-                label="Selected configuration",
-            )
+            _draw_mean(ax, subset, p, style["color"], ctx)
+    if set(objectives) == {x, y} and not data.empty:
+        _draw_frontier(ax, data, p, objectives[x], objectives[y])
+    if p.mark_selected and p.scope == extract.MODEL_SELECTION:
+        _draw_selected(ax, data, p)
     if p.relative:
         ax.axvline(100, color="0.5", linewidth=0.7, linestyle=":", zorder=1)
         ax.axhline(100, color="0.5", linewidth=0.7, linestyle=":", zorder=1)
     suffix = " (% of selected)" if p.relative else ""
-    xlabel, ylabel = ctx.quantity_label(x) + suffix, ctx.quantity_label(y) + suffix
-    if p.horizontal:
-        xlabel, ylabel = ylabel, xlabel
+    xlabel, ylabel = oriented(
+        p, ctx.quantity_label(x) + suffix, ctx.quantity_label(y) + suffix
+    )
     apply_axes(ax, p, xlabel=xlabel, ylabel=ylabel)
     finish_legend(figure, [ax], p)
     return figure
+
+
+def _draw_dominated(ax, points: pd.DataFrame, p: ScatterParams, style: dict) -> None:
+    """Draw the points off the frontier, faded."""
+    if points.empty:
+        return
+    ax.scatter(
+        *oriented(p, points["x"], points["y"]),
+        s=10,
+        color=style["color"] if p.dominated_color == "auto" else p.dominated_color,
+        marker=style["marker"],
+        alpha=0.3,
+        linewidth=0,
+        label="_dominated",
+    )
+
+
+def _annotate_configs(ax, points: pd.DataFrame) -> None:
+    """Write the configuration number next to each point."""
+    if "config" not in points:
+        return
+    for _, row in points[points["config"].notna()].iterrows():
+        ax.annotate(
+            f"c{int(row['config'])}",
+            (row["x"], row["y"]),
+            textcoords="offset points",
+            xytext=(3, 3),
+            fontsize="x-small",
+        )
+
+
+def _draw_mean(
+    ax, points: pd.DataFrame, p: ScatterParams, color: str, ctx: Context
+) -> None:
+    """Draw the mean and the sample SD of the points."""
+    if ctx.input_schema.get("kind") == "summary":
+        raise ValueError("A mean overlay needs single observations, not imported summaries.")
+    x, y = (
+        aggregate.summarize(points, [], value=column, spread="sample_std").iloc[0]
+        for column in ("x", "y")
+    )
+    floor = -math.inf if p.value_floor is None else p.value_floor
+    xmean, ymean = oriented(p, x["mean"], max(y["mean"], floor))
+    xerr, yerr = oriented(p, x["spread"], y["spread"])
+    ax.errorbar(
+        [xmean],
+        [ymean],
+        xerr=[xerr],
+        yerr=[yerr],
+        color=color,
+        fmt="o",
+        markersize=5,
+        capsize=2,
+        label="_mean",
+    )
+
+
+def _draw_frontier(
+    ax, data: pd.DataFrame, p: ScatterParams, x_direction: str, y_direction: str
+) -> None:
+    """Join the points of each frontier."""
+    if p.connector == "none":
+        return
+    if p.connector == "step":
+        where = "post" if (x_direction == "min") == (y_direction == "max") else "pre"
+        draw, options = ax.step, {"linestyle": "--", "where": where}
+    else:
+        draw, options = ax.plot, {"linestyle": "-"}
+    columns = aggregate.group_label_columns(p.front_by)
+    fronts = data.groupby(columns, dropna=False) if columns else [((), data)]
+    for index, (_, subset) in enumerate(fronts):
+        front = subset[subset["pareto_rank"] == 1].sort_values("x")
+        if len(front) < 2:
+            continue
+        draw(
+            *oriented(p, front["x"], front["y"]),
+            color="black" if p.frontier_color == "auto" else p.frontier_color,
+            linewidth=0.8,
+            zorder=2,
+            label="Pareto frontier" if index == 0 else "_frontier",
+            **options,
+        )
+
+
+def _draw_selected(ax, data: pd.DataFrame, p: ScatterParams) -> None:
+    """Mark the configurations that MLWiz selected with a star."""
+    if "is_winner" not in data:
+        return
+    selected = data[data["is_winner"].fillna(False).astype(bool)]
+    if selected.empty:
+        return
+    ax.scatter(
+        *oriented(p, selected["x"], selected["y"]),
+        marker="*",
+        s=80,
+        color="#E69F00",
+        edgecolor="white",
+        linewidth=0.4,
+        zorder=5,
+        label="Selected configuration",
+    )
 
 
 # --------------------------------------------------------------------------- #
