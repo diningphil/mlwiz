@@ -74,9 +74,9 @@ If you wrote custom classes:
 - losses and scores are recorded even when no plotter is configured
 - `experiment.log` contains only events (configuration, resumes, stops, errors,
   final results, profiler report), written immediately
-- the evaluator, the experiment, the metrics, the splitters and the data
-  providers no longer contain copies of the same code. Configuration files,
-  splits, results and random seeds do not change
+- the evaluator, the experiment, the searches, the metrics, the splitters, the
+  data providers and the dashboard no longer contain copies of the same code.
+  Configuration files, splits, results and random seeds do not change
 - PyTorch Geometric is needed only for graphs and is installed with
   `mlwiz[graph]`. Without graphs, every process starts about 0.4 seconds sooner
 - all `engine.args` reach the engine, so a misspelled option raises an error
@@ -84,6 +84,8 @@ If you wrote custom classes:
 - the dashboard shows the model graph of the best checkpoint by default, also
   while a run is in progress
 - Ray 2.11 or later is required
+- contributions are checked with `ruff` instead of `flake8`. It also reports unused
+  names, common mistakes and missing docstrings
 
 ### Added
 
@@ -155,6 +157,7 @@ If you wrote custom classes:
   but different arguments; before, the last one was counted twice. Training was
   not affected
 - the live display no longer freezes when the final run being viewed fails
+- an error while closing the live display is printed; before, it was ignored
 - callbacks can read the number of epochs from `state.total_epochs`, which was
   always `-1`
 
