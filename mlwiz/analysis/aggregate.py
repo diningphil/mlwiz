@@ -154,16 +154,6 @@ def smooth(
     return data
 
 
-def restrict_range(frame: pd.DataFrame, column: str, low: Optional[float], high: Optional[float]) -> pd.DataFrame:
-    """Keep rows whose ``column`` lies in ``[low, high]`` (``None`` means unbounded)."""
-    mask = pd.Series(True, index=frame.index)
-    if low is not None:
-        mask &= frame[column] >= low
-    if high is not None:
-        mask &= frame[column] <= high
-    return frame[mask]
-
-
 def downsample(frame: pd.DataFrame, max_points: int, by: Sequence[str], x: str = "x") -> pd.DataFrame:
     """Keep at most ``max_points`` evenly spaced ``x`` values per group (always keeping the last)."""
     if max_points is None or max_points <= 0 or frame.empty:

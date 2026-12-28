@@ -1117,8 +1117,8 @@ class RiskAssesser:
             if self.progress_actor is not None:
                 try:
                     self.progress_actor.close.remote()
-                except Exception:
-                    print
+                except Exception as e:
+                    print(f"{e}\n{traceback.format_exc()}")
 
         except KeyboardInterrupt:
             self._request_termination()

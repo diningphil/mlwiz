@@ -56,6 +56,9 @@ If you wrote custom classes:
   name, as it already was in `MultiScore` and `AdditiveLoss`. No metric can be
   called `main_loss` or `main_score`: MLWiz uses these names for the main loss
   and score
+- **code that calls utility functions**: `mlwiz.data.util.check_argument`,
+  `mlwiz.analysis.extract.coerce_sources` and
+  `mlwiz.analysis.aggregate.restrict_range`, which MLWiz did not use, are removed
 - **code that calls the evaluator**: the internal Ray tasks
   `mlwiz.evaluation.evaluator.run_valid` and `run_test` are replaced by
   `run_experiment`. `Experiment.run_valid` and `run_test` do not change

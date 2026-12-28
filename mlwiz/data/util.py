@@ -3,7 +3,6 @@
 Implements config-driven dataset/splitter instantiation and utilities like :func:`preprocess_data` and :func:`load_dataset`.
 """
 
-import inspect
 import json
 import os
 import os.path as osp
@@ -64,21 +63,6 @@ def get_or_create_dir(path: str) -> str:
     if not os.path.exists(path):
         os.makedirs(path)
     return path
-
-
-def check_argument(cls: object, arg_name: str) -> bool:
-    r"""
-    Checks whether ``arg_name`` is in the signature of a method or class.
-
-    Args:
-        cls (object): the class to inspect
-        arg_name (str): the name to look for
-
-    Returns:
-        ``True`` if the name was found, ``False`` otherwise
-    """
-    sign = inspect.signature(cls)
-    return arg_name in sign.parameters.keys()
 
 
 def preprocess_data(options: dict) -> dict:
