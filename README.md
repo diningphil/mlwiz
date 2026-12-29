@@ -41,9 +41,9 @@ uv add mlwiz            # or "mlwiz[graph]" for graphs (adds PyTorch Geometric)
 ```
 
 ```bash
-mlwiz-data --config-file examples/DATA_CONFIGS/config_MNIST.yml   # dataset + .splits file
-mlwiz-exp  --config-file examples/MODEL_CONFIGS/config_MLP.yml    # add --debug to run sequentially
-mlwiz-dashboard --logdir RESULTS                                  # explore the results
+mlwiz-data --config-file examples/DATA_CONFIGS/config_MNIST_manysplits.yml  # dataset + .splits file
+mlwiz-exp  --config-file examples/MODEL_CONFIGS/config_MLP.yml              # add --debug to run sequentially
+mlwiz-dashboard --logdir RESULTS                                            # explore the results
 ```
 
 Aggregated results are in `RESULTS/<exp_name>_<dataset>/MODEL_ASSESSMENT/assessment_results.json`.
