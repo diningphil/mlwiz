@@ -633,7 +633,8 @@ runs.
 Your own measurements and plots
 -------------------------------
 
-Write plain functions with three decorators:
+Write plain functions with three decorators (:doc:`custom_plots_tutorial` introduces
+them step by step):
 
 .. literalinclude:: ../tests/analysis/plugin_example.py
    :language: python

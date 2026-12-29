@@ -120,7 +120,8 @@ If you wrote custom classes:
 - `@evaluator`, `@plot` and `@figures` in `mlwiz.analysis`: write your own
   measurements on trained models, plots and saved figures as plain functions. Load
   the file with `mlwiz-dashboard --plugins my_plots.py`, and the dashboard evaluates
-  your runs in the background, only once per run
+  your runs in the background, only once per run. A new tutorial builds a first
+  figure step by step
 - `mlwiz-plot render` and `mlwiz-table` print their progress
 - `SKILLS/reproducible-prototyping-mlwiz`, a skill for coding agents that build
   and audit MLWiz experiments

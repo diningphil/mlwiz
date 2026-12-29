@@ -10,6 +10,7 @@ MLWiz Documentation
 
    intro
    tutorial
+   custom_plots_tutorial
    analysis
    analysis_routines
 

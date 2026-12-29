@@ -11,8 +11,9 @@ import pytest
 import torch
 import yaml
 
-from mlwiz.analysis import checkpoints, evaluations, extract, render
+from mlwiz.analysis import checkpoints, evaluations, extract, plugins, registry, render
 from mlwiz.analysis.workspace import Workspace
+from mlwiz.config_loader import load_config
 from mlwiz.data.util import preprocess_data
 from mlwiz.launch_experiment import evaluation
 from mlwiz.static import CONFIG_FILE, DEBUG, SKIP_SPLITS_CHECK
@@ -142,6 +143,20 @@ def test_a_finished_run_without_early_stopping_uses_its_last_epoch(experiment, t
     next(ref.path.glob("run_*_results.dill")).unlink()
     with pytest.raises(checkpoints.UnfinishedRun):  # its best epoch is not known yet
         checkpoints.load_run(ref, copy).model  # noqa: B018
+
+
+def test_the_example_of_the_custom_plots_tutorial(experiment, tmp_path):
+    registry.load_plugins([str(REPOSITORY / "examples/CUSTOM_PLOTS/my_plots.py")])
+    (figure,) = [item for item in plugins.shipped_figures([experiment.name]) if item["name"] == "Small and large MLP"]
+    result = render.render(figure, root=experiment.parent, workspace=Workspace(experiment.parent, tmp_path))
+    assert not result.warnings
+    source = extract.Source("mlp", experiment)
+    layers = evaluations.read("my_plots.layers", [source], Workspace(experiment.parent, tmp_path))
+    assert set(layers["layer"]) == {1, 2, 3} and (layers["mean weight"] > 0).all()
+
+    small, large = (load_config(REPOSITORY / f"examples/MODEL_CONFIGS/config_MLP_{size}.yml") for size in ("small", "large"))
+    assert small["experiment"]["exp_name"] != large["experiment"]["exp_name"]
+    assert small["grid"] | {"dim_embedding": 100} == large["grid"]
 
 
 def test_runs_load_only_what_is_used(experiment):
