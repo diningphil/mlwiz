@@ -129,6 +129,21 @@ def test_evaluator_end_to_end(experiment, tmp_path):
         assert row.accuracy == pytest.approx(stored[row.outer_fold]["test_main_score"], abs=1e-3)
 
 
+def test_a_finished_run_without_early_stopping_uses_its_last_epoch(experiment, tmp_path):
+    copy = tmp_path / "mlp"
+    shutil.copytree(experiment, copy)
+    ref = next(extract.iter_runs(copy, extract.FINAL_RUNS))
+    (ref.path / "best_checkpoint.pth").unlink()
+    last = torch.load(ref.path / "last_checkpoint.pth", map_location="cpu", weights_only=True)
+    run = checkpoints.load_run(ref, copy)
+    assert run.epoch == last["epoch"] + 1 == 2
+    assert all(torch.equal(tensor, last["model_state"][name]) for name, tensor in run.model.state_dict().items())
+
+    next(ref.path.glob("run_*_results.dill")).unlink()
+    with pytest.raises(checkpoints.UnfinishedRun):  # its best epoch is not known yet
+        checkpoints.load_run(ref, copy).model  # noqa: B018
+
+
 def test_runs_load_only_what_is_used(experiment):
     ref = next(extract.iter_runs(experiment, extract.FINAL_RUNS))
     run = checkpoints.LoadedRun(ref, experiment, ref.path / "missing.pth")

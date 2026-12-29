@@ -127,6 +127,9 @@ If you wrote custom classes:
 
 ### Fixed
 
+- `checkpoints.load_run` loads the last epoch of a finished run without early
+  stopping, which has no best checkpoint. Before, it raised an error. `run.epoch`
+  counts from 1 also for the last checkpoint
 - runs killed while saving no longer resume with missing or repeated epochs in
   their curves, or fail because the model and optimizer files disagree
 - a resumed run continues with the same random numbers, so it gives the results of
