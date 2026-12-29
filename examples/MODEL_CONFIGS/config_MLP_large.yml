@@ -1,0 +1,10 @@
+# The experiment of config_MLP_small.yml with wider hidden layers.
+defaults:
+  - config_MLP_small.yml@_global_
+  - _self_
+
+experiment:
+  exp_name: large_mlp
+
+grid:
+  dim_embedding: 100

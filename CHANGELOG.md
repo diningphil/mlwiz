@@ -120,13 +120,17 @@ If you wrote custom classes:
 - `@evaluator`, `@plot` and `@figures` in `mlwiz.analysis`: write your own
   measurements on trained models, plots and saved figures as plain functions. Load
   the file with `mlwiz-dashboard --plugins my_plots.py`, and the dashboard evaluates
-  your runs in the background, only once per run
+  your runs in the background, only once per run. A new tutorial builds a first
+  figure step by step
 - `mlwiz-plot render` and `mlwiz-table` print their progress
 - `SKILLS/reproducible-prototyping-mlwiz`, a skill for coding agents that build
   and audit MLWiz experiments
 
 ### Fixed
 
+- `checkpoints.load_run` loads the last epoch of a finished run without early
+  stopping, which has no best checkpoint. Before, it raised an error. `run.epoch`
+  counts from 1 also for the last checkpoint
 - runs killed while saving no longer resume with missing or repeated epochs in
   their curves, or fail because the model and optimizer files disagree
 - a resumed run continues with the same random numbers, so it gives the results of

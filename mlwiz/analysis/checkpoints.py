@@ -32,11 +32,13 @@ from mlwiz.analysis import artifacts, extract
 from mlwiz.analysis.extract import RunRef, Source
 from mlwiz.static import (
     BEST_CHECKPOINT_FILENAME,
+    BEST_EPOCH,
     DATA_LOADER,
     DATA_LOADER_ARGS,
     DATASET_CLASS,
     DATASET_GETTER,
     DEVICE,
+    EPOCH,
     EXPERIMENT_MANIFEST_FILENAME,
     LAST_CHECKPOINT_FILENAME,
     MODEL_ASSESSMENT,
@@ -54,10 +56,17 @@ class UnfinishedRun(FileNotFoundError):
 
 
 def checkpoint_path(ref: RunRef, checkpoint: str) -> Path:
-    """File of the ``best`` or ``last`` checkpoint of a run."""
+    """File of the ``best`` or ``last`` checkpoint of a run.
+
+    Without early stopping there is no best checkpoint, and MLWiz scores the
+    model of the last epoch: that is the best one of a finished run.
+    """
     if checkpoint not in CHECKPOINTS:
         raise ValueError(f"checkpoint must be one of {sorted(CHECKPOINTS)}.")
-    return ref.path / CHECKPOINTS[checkpoint]
+    path = ref.path / CHECKPOINTS[checkpoint]
+    if not path.is_file() and artifacts.run_results(ref.path) is not None:
+        return ref.path / LAST_CHECKPOINT_FILENAME
+    return path
 
 
 def run_configuration(ref: RunRef, experiment: Path) -> dict[str, Any]:
@@ -148,10 +157,8 @@ class LoadedRun:
     @property
     def epoch(self) -> Optional[int]:
         """Epoch of the checkpoint, from 1."""
-        epoch = self._payload.get("epoch")
-        if epoch is None and self._payload.get("best_epoch") is not None:
-            epoch = int(self._payload["best_epoch"]) + 1
-        return None if epoch is None else int(epoch)
+        epoch = self._payload.get(EPOCH, self._payload.get(BEST_EPOCH))
+        return None if epoch is None else int(epoch) + 1
 
     @cached_property
     def model(self) -> Any:

@@ -1,0 +1,29 @@
+# One configuration, so there is no model selection: 3 final runs for each of the 3 outer folds.
+defaults:
+  - dataset: mnist
+  - resources: cpu
+  - reproducibility: default
+  - data_loading: torch
+  - experiment: default
+  - _self_
+
+experiment:
+  exp_name: small_mlp
+
+grid:
+  model: mlwiz.model.MLP
+  dim_embedding: 5  # neurons per hidden layer
+  mlwiz_tests: true  # flatten the images
+  checkpoint: true  # custom plots load the trained models from their checkpoints
+  shuffle: true
+  batch_size: 512
+  epochs: 10
+  optimizer:
+    class_name: mlwiz.training.callback.optimizer.Optimizer
+    args:
+      optimizer_class_name: torch.optim.Adam
+      lr: 0.001
+  loss: mlwiz.training.callback.metric.MulticlassClassification
+  scorer: mlwiz.training.callback.metric.MulticlassAccuracy
+  engine: mlwiz.training.engine.TrainingEngine
+  plotter: mlwiz.training.callback.plotter.Plotter

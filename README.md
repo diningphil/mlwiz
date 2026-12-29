@@ -75,7 +75,7 @@ reusable files (`dataset/`, `resources/`, `optimizer/`, …) with a Hydra-style
 
 ```yaml
 defaults:
-  - dataset: mnist_inner5
+  - dataset: mnist
   - resources: cpu
   - reproducibility: default
   - data_loading: torch

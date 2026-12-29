@@ -1514,7 +1514,8 @@ receives a run, and load its file with
         ax.bar(*zip(*data.groupby("source")["gap"].mean().items()))
 
 The dashboard evaluates the runs in the background and shows the progress; the
-plot appears under **Special**. Going through registered plot types, rather than one script
+plot appears under **Project**. :doc:`custom_plots_tutorial` builds a complete
+example step by step. Going through registered plot types, rather than one script
 per figure, means every person and coding agent on the project computes a
 number the same way, and a saved document reproduces a figure months later.
 See :doc:`analysis` for the document format, how to write a plugin and what
