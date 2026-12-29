@@ -150,8 +150,8 @@ Figure fields:
     keep it in the document without drawing it, and ``objects``.
 
 ``data`` selects experiment folders relative to the results root (paths that
-leave the root are rejected), or imported data (``artifact``) or evaluator
-output (``evaluation`` with its ``parameters``), optionally with a
+leave the root are rejected), imported data (``artifact``), or what one of your
+functions measures on those experiments (``evaluation``), optionally with a
 ``coordinate`` and ``where`` row filters. ``options`` are the documented
 options of the plot type; ``mlwiz-plot schema <type>`` lists them.
 
@@ -307,7 +307,7 @@ again**, in the Data tab, re-reads the selected plot unconditionally.
 Saved items
 -----------
 
-Saved items, evaluator outputs and stored data live in a workspace tied to the
+Saved items, imported data and stored data live in a workspace tied to the
 results root, by default ``~/.cache/mlwiz/workspaces/<hash of the root>/``.
 Override it with ``--workspace`` or ``MLWIZ_WORKSPACE_HOME``; a workspace
 can never be placed inside the results root. Saved item ids use lowercase
@@ -316,14 +316,17 @@ letters, digits, ``-`` and ``_``.
 The saved list groups figures and tables and is searchable by name,
 description, plot type and data. Each item shows the preview of its last
 render. **Update previews** renders, one at a time on the server, the items
-that have no preview or whose stored data is out of date; it reports progress
-and failures and can be cancelled. Renaming an item or editing its
+that have no preview or whose stored data is out of date. Each preview appears
+as soon as it is done. Renaming an item or editing its
 description keeps its preview; any change to its data or appearance hides the
 preview until it is rendered again.
 
 Renders run on the dashboard server: switching plots or reloading the browser
-does not stop them, and the editor and saved list reconnect to them. Jobs are
-kept while the dashboard runs; restarting the server interrupts active jobs.
+does not stop them, and the editor and saved list reconnect to them. Both show
+what is being done (evaluating run 4 of 20, reading plot 3 of 12, drawing), the
+elapsed time and **Cancel**. What you render in the editor goes before an update
+of the previews. Jobs are kept while the dashboard runs; restarting the server
+interrupts active jobs, and keeps the runs that they had evaluated.
 
 Reading the experiments
 -----------------------
@@ -526,14 +529,13 @@ divides each value by that of the group's first row. Metric cells reject test
 metrics in model-selection scope. Unavailable cells keep a diagnostic, or fail
 the render with **Stop on unavailable cells**.
 
-Imported data and evaluator output
-==================================
+Imported data
+=============
 
 The examples and the dashboard gallery read what experiments logged. Data that
 already exists elsewhere (a CSV of measurements, published summaries) can be
-imported into the workspace, and data that needs models to be loaded is
-written by an evaluator from the command line. Both are stored as a CSV with a
-JSON schema; a render only reads them.
+imported into the workspace, where it is stored as a CSV with a JSON schema.
+To measure something new on your trained models, see `Extending`_.
 
 The plot and table types that read imported data are ``curves``, ``scatter``,
 ``distribution``, ``sweep``, ``heatmap``, ``summary`` and ``pareto_front``.
@@ -621,107 +623,156 @@ registry avoids this:
 - **Results stay read-only**: saved items and evaluator output go to the
   workspace.
 
-A plugin is a Python module imported with ``--plugins`` that registers plot
-or table types; MLWiz itself does not change. A type that takes its
-quantities and hyperparameters as options belongs in MLWiz, where every
-project benefits; keep in a plugin only what depends on your project's own
-files. When your results lack what a general type needs (a parameter-count
-metric, a data-amount hyperparameter), record it in the next runs.
+A plugin is a Python file loaded with ``--plugins``; MLWiz itself does not
+change. A type that takes its quantities and hyperparameters as options belongs
+in MLWiz, where every project benefits; keep in a plugin only what depends on
+your project. When your results lack what a general type needs (a
+parameter-count metric, a data-amount hyperparameter), record it in the next
+runs.
 
-Adding a plot or table type
----------------------------
+Your own measurements and plots
+-------------------------------
 
-::
-
-    mlwiz-dashboard --logdir RESULTS --plugins myproject.analysis
-    mlwiz-plot render figure.yaml --root RESULTS --plugins myproject.analysis
-
-A plot type is an options dataclass, a ``data`` function that returns a
-DataFrame (stored per plot) and a draw function:
+Write plain functions with three decorators:
 
 .. literalinclude:: ../tests/analysis/plugin_example.py
    :language: python
 
+and start the dashboard with the file, or with an importable module::
+
+    mlwiz-dashboard --logdir RESULTS --plugins my_plots.py
+    mlwiz-plot render figure.yaml --root RESULTS --plugins my_plots.py
+
+The dashboard installs the figures in **Saved** and updates them in the
+background: it calls the evaluators they need on every run, shows the progress,
+and draws each figure as soon as its data is ready.
+
+``@evaluator``
+    A function that MLWiz calls once per final run. Return a dictionary of
+    numbers. To return several rows, give a list of dictionaries, a dictionary
+    of lists or a ``DataFrame``, and name in ``by=[...]`` the columns that say
+    *what* each row is. All other columns are measured numbers; ``None`` means
+    that there is no number. Gradients are disabled.
+
+    An evaluator has no parameters. Return every setting as rows, and choose
+    among them with ``where`` in the figure.
+``@plot(evaluator)``
+    A function that draws the rows of that evaluator on ``ax``. ``data`` is a
+    ``DataFrame`` with the columns you returned, and ``source`` (the name of the
+    experiment), ``outer_fold`` and ``run``. Every other argument needs a
+    default value and becomes an option in the dashboard: ``Literal`` gives a
+    list of choices. Paper style, axis limits, labels, scales, title and legend
+    are already options of every plot.
+``@figures``
+    A function that receives the paths of all experiments and returns or yields
+    figures and tables, in the format of `Figure documents`_. Figures that you edit in
+    the dashboard are kept; the others follow the plugin. A figure that you
+    delete comes back at the next launch, until you remove it from the plugin.
+
+The first line of a docstring is the title, the rest is the description. The
+registered name is ``<top package>.<function>``, such as ``my_plots.gap_bars``;
+a function in ``project/analysis/plots.py`` is called ``project.<function>`` if
+``project`` is a package.
+
+Many figures need no ``@plot``: ``curves``, ``scatter``, ``distribution``,
+``sweep``, ``heatmap`` and ``summary`` show any evaluator. Columns in ``by`` that
+contain numbers are coordinates (the x axis of ``curves`` and ``sweep``), those
+that contain text are groups:
+
+.. code-block:: yaml
+
+    panels:
+      - plot: distribution
+        data:
+          evaluation: my_plots.accuracy
+          experiments: [fixed_mlp, adaptive_mlp]
+          where: {split: test}
+        options: {quantity: accuracy}
+
+In the editor, choose them under **Data source** in the Data tab.
+
+What a run gives you
+~~~~~~~~~~~~~~~~~~~~
+
+Everything is loaded when you first use it, so an evaluator that only reads
+``run.results`` never loads a model.
+
+``run.model``
+    The model built from the run's configuration, with its checkpoint loaded, in
+    evaluation mode.
+``run.loaders(batch_size=None, shuffle=False)``
+    The data of the run's fold: ``training``, ``validation`` and ``test`` of
+    the outer split for final runs, ``training`` and ``validation`` of the
+    inner fold for model-selection runs.
+``run.results``
+    The final metrics, such as ``test_main_score``.
+``run.config``, ``run.epoch``, ``run.checkpoint``
+    The configuration, the checkpoint's epoch and its path.
+
+``@evaluator(...)`` also accepts ``scope="model_selection"``,
+``checkpoint="last"``, ``device="cuda"`` and ``prepare``: a function of
+``(model, config)`` that runs before the checkpoint is loaded, for models that
+need setup before their state can be restored (for example an optimizer attached
+to a model that grows). :func:`~mlwiz.analysis.checkpoints.configured_optimizer`
+builds the optimizer that the configuration declares::
+
+    def prepare(model, config):
+        model.set_optimizer(checkpoints.configured_optimizer(model, config))
+
+When evaluators run
+~~~~~~~~~~~~~~~~~~~
+
+The rows of every run are stored in the workspace as soon as they are ready. Only
+new runs are evaluated, and an interrupted evaluation continues where it stopped.
+At launch, and with **Update previews**, runs are evaluated again when their files
+changed (the checkpoint, the results, the configuration) or when the file of the
+evaluator changed. MLWiz does not notice changes in other modules that it imports.
+Keep slow evaluators in a file of their own, so that editing a plot does not
+evaluate them again. Restart the dashboard after editing a plugin.
+
+Runs without a checkpoint are skipped with a warning, and a plot without any
+trained run stays empty.
+
+Evaluators run inside the dashboard process, which then loads your models. Only
+the code that you pass with ``--plugins`` runs: a document received from a
+browser can name registered functions, but not contain code.
+
+To test an evaluator, call it on a run
+(``tests/analysis/test_checkpoints.py`` trains an MLP on fake MNIST for two
+epochs) or on any object with the attributes that it uses. The synthetic
+experiments of ``mlwiz-plot examples`` have results, but no model class.
+
+Adding a general plot or table type
+-----------------------------------
+
+The built-in types also read histories, model selection and hyperparameters, and
+offer only what the chosen experiments contain. To add a type like these, register
+an options dataclass, a ``data`` function that returns a ``DataFrame`` (stored per
+plot) and a draw function, as in ``mlwiz/analysis/routines.py``:
+
 1. Run ``mlwiz-plot list -v`` and check that no existing type, or a new option
    of one, already does what you need.
-2. Create a module importable from your project and name types
-   ``myproject.<name>``.
-3. Declare options with :func:`mlwiz.analysis.registry.param`. Inherit
+2. Declare options with :func:`mlwiz.analysis.registry.param`. Inherit
    :class:`~mlwiz.analysis.registry.AxesParams` for plots and use
    :class:`~mlwiz.analysis.selection.SelectionParams` fields if the type reads
    runs. Mark options that only change appearance with ``stage="draw"``; set
    ``derive`` so the editor offers only values present in the experiments and
    ``default_from`` to follow a suggested default.
-4. Write the ``data`` function with :mod:`mlwiz.analysis.extract` and
+3. Write the ``data`` function with :mod:`mlwiz.analysis.extract` and
    :mod:`mlwiz.analysis.aggregate`; do not open files under the results root
    yourself. Files read through the extractors are tracked, which is what
    makes out-of-date detection work.
-5. Draw with :func:`~mlwiz.analysis.render.new_figure` (so the plot can be a
+4. Draw with :func:`~mlwiz.analysis.render.new_figure` (so the plot can be a
    panel of a figure), :func:`~mlwiz.analysis.render.apply_axes` and
    :func:`~mlwiz.analysis.render.finish_legend`.
-6. Register it with a ``category``, ``help`` built with
+5. Register it with :func:`~mlwiz.analysis.registry.register_plot`, a
+   ``category``, ``help`` built with
    :func:`~mlwiz.analysis.registry.routine_help`, ``requires`` and at least one
-   template that renders on the synthetic experiments. Plugin types appear
-   under **Special** in the gallery.
-7. Check it with ``mlwiz-plot docs --plugins myproject.analysis`` and a test
-   like ``tests/analysis/test_render.py::test_documented_plugin_registers_and_renders``.
+   template that renders on the synthetic experiments.
 
 Tables register with :func:`~mlwiz.analysis.registry.register_table`; their
 format function returns a DataFrame of display strings, and
 :func:`~mlwiz.analysis.render.mark_bold` marks cells for emphasis.
-
-Checkpoint re-evaluation
-------------------------
-
-Figures that need models and data to be loaded (for example accuracy under a
-distribution shift) are split in two. An *evaluator*, registered with
-:func:`~mlwiz.analysis.registry.register_evaluator`, runs only from the
-command line::
-
-    mlwiz-plot evaluate project.shift_accuracy --root RESULTS --source my_exp \
-        --params '{"shift": 0.5}' --plugins myproject.analysis
-
-It writes its output to the workspace, and plots read it with
-``data: {evaluation: project.shift_accuracy, parameters: {...}}``. When the
-output is missing, the dashboard shows the command to run. The dashboard
-never imports model code, so a document received from a browser cannot
-execute code.
-
-Evaluators rebuild runs with :mod:`mlwiz.analysis.checkpoints`.
-:func:`~mlwiz.analysis.checkpoints.iter_loaded_runs` yields every run of an
-experiment as a :class:`~mlwiz.analysis.checkpoints.LoadedRun`:
-
-``run.model``
-    The model built from the run's configuration with the ``best`` or
-    ``last`` checkpoint loaded, in evaluation mode.
-``run.loaders(batch_size=None, shuffle=False)``
-    The data of the run's fold: ``training``, ``validation`` and ``test`` of
-    the outer split for final runs, ``training`` and ``validation`` of the
-    inner fold for model-selection runs.
-``run.keys()``
-    The run-identity columns to put in every output row.
-``run.config``, ``run.epoch``, ``run.checkpoint``
-    The configuration, the checkpoint's epoch and its path.
-
-Models that need setup before their state can be restored (for example an
-optimizer attached to a model that grows) take ``prepare(model, config)``,
-which runs before the checkpoint is loaded;
-:func:`~mlwiz.analysis.checkpoints.configured_optimizer` builds the optimizer
-the configuration declares::
-
-    def prepare(model, config):
-        model.set_optimizer(checkpoints.configured_optimizer(model, config))
-
-    runs = checkpoints.iter_loaded_runs(ctx, source, prepare=prepare)
-
-.. literalinclude:: ../tests/analysis/evaluator_example.py
-   :language: python
-
-Test an evaluator by calling it on a small real experiment
-(``tests/analysis/test_checkpoints.py`` trains an MLP on fake MNIST for two
-epochs), then through ``mlwiz-plot evaluate``, reading the output back with
-the same parameters as a plot does. The synthetic experiments of
-``mlwiz-plot examples`` contain checkpoints but no model class.
 
 Code structure
 --------------
@@ -735,13 +786,16 @@ Python, under ``mlwiz/analysis``:
     Plot and table types and their options.
 ``selection.py``
     Which runs a plot, table or table cell reads.
-``render.py``, ``figures.py``
+``render.py``, ``panels.py``, ``interaction.py``
     Reading data for each plot (with tracked files), drawing, and arranging
     plots on one canvas.
 ``extract.py``, ``aggregate.py``, ``inputs.py``
     Reading experiments, statistics, and imported data.
-``workspace.py``, ``jobs.py``
-    Saved items, stored data and previews; server-side render jobs.
+``plugins.py``, ``evaluations.py``, ``checkpoints.py``
+    The decorators for project plots, running evaluators and storing their rows,
+    and rebuilding trained models.
+``workspace.py``, ``jobs.py``, ``progress.py``
+    Saved items, stored data and previews; background jobs and their progress.
 
 The dashboard API is ``mlwiz/ui/analysis_api.py``. In the browser
 (``mlwiz/ui/web_assets``), ``custom_plots.js`` holds the editor state and
@@ -750,7 +804,7 @@ compacting documents), ``analysis_outline.js`` (the outline and figure
 settings), ``analysis_data.js``, ``analysis_fields.js`` and
 ``analysis_appearance.js`` (the inspector tabs and the list of changes),
 ``analysis_interaction.js`` (clickable previews), ``analysis_jobs.js``
-(update previews), and ``analysis_tables.js`` with
+(progress of background jobs, update previews), and ``analysis_tables.js`` with
 ``analysis_table_builder.js``.
 
 Run the browser tests with ``npm ci --prefix tests/ui --ignore-scripts`` and

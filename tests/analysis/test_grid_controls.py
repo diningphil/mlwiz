@@ -120,7 +120,7 @@ def test_a_panel_without_data_does_not_affect_the_others(example_root):
     document = {"columns": 2, "panels": [{"plot": "curves", "data": FIXED}, {"plot": "curves"}]}
     result = render.render(document, root=example_root)
     assert set(result.data.panel) == {1}
-    assert "Plot 2: no data chosen yet." in result.warnings
+    assert "Plot 2: Choose data for this plot" in result.warnings
     assert result.figure.subfigs[1].texts[0].get_text() == "Choose data for this plot"
 
 

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import copy
 import io
-import json
 import logging
 import threading
 import time
@@ -31,6 +30,7 @@ from mlwiz.analysis import registry
 from mlwiz.analysis import documents
 from mlwiz.analysis import extract
 from mlwiz.analysis.extract import Source
+from mlwiz.analysis.progress import READING, Report, silent
 from mlwiz.analysis.workspace import Workspace
 
 _LOG = logging.getLogger(__name__)
@@ -100,6 +100,8 @@ def _matplotlib():
     return matplotlib, Figure
 
 
+MARGIN = 0.02  # inches around a saved figure
+PREVIEW_WIDTH = 1900  # pixels
 OUTDATED = "Results changed since this data was read; reload it to see them."
 
 
@@ -196,24 +198,6 @@ class Context:
             )
         return self.sources
 
-    def evaluation(
-        self, name: str, params: dict[str, Any], source: Source
-    ) -> pd.DataFrame:
-        """Return a stored evaluator output, or explain how to produce it."""
-        key = evaluation_key(name, params, source)
-        frame = self.workspace.read_evaluation(name, key) if self.workspace else None
-        if frame is None:
-            command = (
-                f"mlwiz-plot evaluate {name} --root {self.root or '.'} --source {source.path} "
-                f"--params '{json.dumps(params, sort_keys=True)}'"
-            )
-            if self.workspace is not None:
-                command += f" --workspace {self.workspace.folder}"
-            raise LookupError(
-                f"No stored output for evaluator '{name}'. Run:\n{command}"
-            )
-        return frame
-
     def splits_file(self, source: Source) -> Path:
         """The data splits file of ``source`` (launch manifest, else a unique match)."""
         from mlwiz.analysis.context import data_splits_file
@@ -229,17 +213,6 @@ class Context:
                 f"Cannot determine the data splits file of {source.label} ({detail})."
             )
         return Path(info["file"])
-
-
-def evaluation_key(name: str, params: dict[str, Any], source: Source) -> str:
-    import hashlib
-
-    material = json.dumps(
-        {"name": name, "params": params, "source": str(source.path)},
-        sort_keys=True,
-        default=str,
-    )
-    return hashlib.sha1(material.encode()).hexdigest()[:20]
 
 
 def palette_colors(name: str) -> list[str]:
@@ -521,17 +494,46 @@ class TableResult:
     data_info: dict = field(default_factory=dict)
 
 
-def _source_paths(parsed: documents.View, ctx: Context) -> list[str]:
-    paths = [str(source.path) for source in parsed.data.experiments]
-    if parsed.definition.name == "comparison":
-        from mlwiz.analysis import comparison
+def _selections(view: documents.View, root: Optional[Path]) -> list[documents.Data]:
+    """What a panel or table reads; the cells of a comparison have their own data."""
+    if view.definition.name != "comparison":
+        return [view.data]
+    from mlwiz.analysis import comparison
 
-        paths += comparison.source_paths(parsed.options, parsed.data.raw, ctx.root)
-    return paths
+    return comparison.selections(view.options, view.data.raw, root)
+
+
+def _source_paths(view: documents.View, root: Optional[Path]) -> list[str]:
+    return [str(source.path) for data in _selections(view, root) for source in data.experiments]
+
+
+def _evaluations(view: documents.View, root: Optional[Path]) -> list[tuple[str, list[Source]]]:
+    """The evaluators whose rows a panel or table shows, with their experiments."""
+    return [
+        (data.reference["name"], data.experiments)
+        for data in _selections(view, root)
+        if data.reference.get("kind") == "evaluation"
+    ]
+
+
+def evaluate(
+    view: documents.View,
+    root: Optional[Path],
+    workspace: Optional[Workspace],
+    refresh: bool = False,
+    report: Report = silent,
+) -> None:
+    """Run the evaluators that a panel or table shows on the runs that have no rows yet."""
+    from mlwiz.analysis import evaluations
+
+    for name, sources in _evaluations(view, root):
+        if workspace is None:
+            raise ValueError("Evaluators need a workspace, which keeps their rows.")
+        evaluations.evaluate(name, sources, workspace, refresh, report)
 
 
 def _data(
-    parsed: documents.View, ctx: Context, cache: Optional[DataCache]
+    parsed: documents.View, ctx: Context, cache: Optional[DataCache], context_for=None
 ) -> pd.DataFrame:
     """Data of one panel or table: from memory, else the workspace store, else the experiments.
 
@@ -539,11 +541,11 @@ def _data(
     run results, run folders) with its modification time and size. Stored data
     is reused until a refresh (``cache.refreshed()``) and is out of date as
     soon as one of those paths changes, so each panel knows whether its own
-    curves are current.
+    curves are current. The reasons why something is missing are stored too.
     """
     key = documents.data_key(parsed) + ctx.input_revision
     refresh = getattr(cache, "refresh", False)
-    paths = _source_paths(parsed, ctx)
+    paths = _source_paths(parsed, ctx.root)
     frame, info = None, None
     if cache is not None and not refresh:
         frame = cache.get(key)
@@ -566,6 +568,7 @@ def _data(
             frame = parsed.definition.data(ctx, parsed.options)
         if not isinstance(frame, pd.DataFrame):
             raise TypeError(f"{parsed.definition.name}: data() must return a DataFrame.")
+        _explain(parsed, ctx, frame, context_for)
         info = {
             "stored": time.time(),
             "computed": True,
@@ -592,28 +595,42 @@ def _data(
         ctx.data_info = {}
         return frame
     reads = info.get("reads")
-    changed = [] if info["computed"] else (artifacts.changed_paths(reads) if reads is not None else ["(unknown)"])
+    changed = not info["computed"] and (reads is None or bool(artifacts.changed_paths(reads)))
+    from mlwiz.analysis import evaluations
+
+    for name, sources in _evaluations(parsed, ctx.root):
+        warnings, outdated_rows = evaluations.status(name, sources, ctx.workspace)
+        changed = changed or outdated_rows
+        for message in warnings:
+            ctx.warn(message)
     ctx.data_info = {"stored": info["stored"], "computed": info["computed"]}
     if changed:
-        ctx.data_info.update(outdated=True, changed=len(changed))
+        ctx.data_info["outdated"] = True
         ctx.warn(OUTDATED)
     return frame
 
 
 def outdated(document, root: Optional[Path], workspace: Optional[Workspace]) -> list[int]:
     """Panels (or ``[0]`` for a table) whose stored data was read from files that changed since."""
+    from mlwiz.analysis import evaluations
+
     if workspace is None:
         return []
     output = []
     for index, view in enumerate(documents.views(document, root)):
         try:
+            if any(evaluations.status(name, sources, workspace)[1] for name, sources in _evaluations(view, root)):
+                output.append(index)
+                continue
             ctx = _context(view, root, workspace)
         except (ValueError, LookupError, OSError):
             continue
-        if not _source_paths(view, ctx):
+        if not _source_paths(view, root):
             continue
         stored = workspace.read_data(documents.data_key(view) + ctx.input_revision)
         if stored is None:
+            if ctx.input_revision:  # imported data or evaluator rows changed since the last render
+                output.append(index)
             continue
         reads = stored[1].get("reads")
         if reads is None or artifacts.changed_paths(reads):
@@ -641,6 +658,12 @@ def _context(
         if parsed.definition.name=="records":
             from mlwiz.analysis import tables
             ctx.records,ctx.input_schema,ctx.input_revision=tables.load_records(workspace,parsed.data.reference)
+            return ctx
+        if parsed.definition.evaluation:
+            ctx.records, ctx.input_revision = inputs.evaluated_rows(
+                parsed.data.reference, parsed.data.experiments, workspace
+            )
+            ctx.input_schema = {"kind": "records"}
             return ctx
         if parsed.definition.name not in inputs.SUPPORTED:
             raise RenderError(
@@ -740,6 +763,7 @@ def render_table(
     workspace: Optional[Workspace] = None,
     cache: Optional[DataCache] = None,
     context_for=None,
+    report: Report = silent,
 ) -> TableResult:
     """Validate a table document, extract (or reuse) its data and lay it out.
 
@@ -754,16 +778,18 @@ def render_table(
     )
     if parsed.kind != registry.TABLE:
         raise ValueError("render_table needs a table document.")
-    ctx = _context(parsed, root, workspace)
     from mlwiz.analysis import tables
+
+    evaluate(parsed, root, workspace, getattr(cache, "refresh", False), report)
+    report(READING, parsed.definition.title, 0, 1)
+    ctx = _context(parsed, root, workspace)
     with _explained(parsed, ctx, context_for) as stage:
-        frame = _data(parsed, ctx, cache)
+        frame = _data(parsed, ctx, cache, context_for)
         stage[0] = "laying out the table"
         table = parsed.definition.render(frame, parsed.options, ctx)
         columns=tables.columns_info(table)
         stage[0] = "formatting the table"
         table=tables.configure(table,parsed.presentation)
-    _explain(parsed, ctx, frame, context_for)
     return TableResult(table, frame, parsed, ctx.warnings, columns, ctx.data_info)
 
 
@@ -774,8 +800,12 @@ def render(
     cache: Optional[DataCache] = None,
     context_for=None,
     refresh: bool | Sequence[int] = False,
+    report: Report = silent,
 ):
     """Render a figure (:class:`PlotResult`) or a table (:class:`TableResult`).
+
+    Evaluators run first on the runs that they have not seen yet, and
+    ``report`` says what is being done (see :mod:`mlwiz.analysis.progress`).
 
     ``refresh`` rereads the experiments instead of reusing stored data: ``True``
     for everything, or a list of panel indices of a figure.
@@ -784,23 +814,41 @@ def render(
     """
     parsed = documents.parse(payload, root)
     if isinstance(parsed, documents.Figure):
-        from mlwiz.analysis.figures import render_figure
+        from mlwiz.analysis.panels import render_figure
 
-        return render_figure(parsed, root, workspace, cache, context_for, refresh)
+        return render_figure(parsed, root, workspace, cache, context_for, refresh, report)
     if refresh:
         cache = (cache or DataCache()).refreshed()
-    return render_table(parsed, root, workspace, cache, context_for)
+    return render_table(parsed, root, workspace, cache, context_for, report)
 
 
-def figure_bytes(figure, fmt: str = "svg") -> bytes:
-    """Serialize a figure (``svg``, ``png``, ``pdf`` or ``pgf``) with its style settings."""
+def preview_dpi(figure) -> float:
+    """Resolution of a PNG preview: that of the style, but at most :data:`PREVIEW_WIDTH` pixels wide."""
+    usual = getattr(figure, "_mlwiz_rc", {}).get("savefig.dpi", figure.dpi)
+    return min(usual, PREVIEW_WIDTH / figure.get_figwidth())
+
+
+def figure_bytes(figure, fmt: str = "svg", dpi: Optional[float] = None) -> bytes:
+    """Serialize a figure (``svg``, ``png``, ``pdf`` or ``pgf``) with its style settings.
+
+    A finished figure keeps the layout and the margins computed by
+    :func:`mlwiz.analysis.interaction.finish`. Only pgf computes them again,
+    because LaTeX measures text differently.
+    """
     if fmt not in {"svg", "png", "pdf", "pgf"}:
         raise ValueError("Format must be svg, png, pdf or pgf.")
     matplotlib, _ = _matplotlib()
     buffer = io.BytesIO()
     rc = getattr(figure, "_mlwiz_rc", {})
+    box = getattr(figure, "_mlwiz_box", None) if fmt != "pgf" else None
     with _RENDER_LOCK, matplotlib.rc_context(rc):
-        figure.savefig(buffer, format=fmt, bbox_inches="tight", pad_inches=0.02)
+        layout = figure.get_layout_engine()
+        if box is not None:
+            figure.set_layout_engine("none")
+        try:
+            figure.savefig(buffer, format=fmt, bbox_inches=box or "tight", pad_inches=MARGIN, dpi=dpi)
+        finally:
+            figure.set_layout_engine(layout)
     return buffer.getvalue()
 
 

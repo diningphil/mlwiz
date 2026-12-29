@@ -46,6 +46,11 @@ function context(quantities = ["result:depth", "result:width"], extra = {}) {
   };
 }
 
+/** State of a background job, as the server sends it. */
+const job = (extra = {}) => ({ id: "job", mode: "editor", status: "finished", elapsed: 0, progress: { text: "Starting", completed: 0, total: 0 },
+  current: null, completed: 0, succeeded: 0, total: 1, errors: [], result: null, ...extra });
+const image = (extra = {}) => ({ kind: "plot", format: "png", image: "data:image/png;base64,abc", rows: 1, warnings: [], ...extra });
+
 /** A dashboard page with the editor bound; ``fetch(url, body, options)`` may return a response or undefined. */
 function setup(fetch = () => undefined, { registry = REGISTRY, experiments = [{ path: "fixed_mlp", label: "fixed_mlp" }] } = {}) {
   const dom = new JSDOM(html, { runScripts: "outside-only", url: "http://localhost" });
@@ -59,7 +64,7 @@ function setup(fetch = () => undefined, { registry = REGISTRY, experiments = [{ 
     if (answer) return answer;
     if (url.startsWith("/api/analysis/context")) return response(context());
     if (url.startsWith("/api/analysis/inputs")) return response({ inputs: [] });
-    if (url.endsWith("/start")) return response({ job: { id: "job", status: "finished", errors: [], result: { kind: "plot", format: "png", image: "data:image/png;base64,abc", rows: 1, warnings: [] } } });
+    if (url.endsWith("/start")) return response({ job: job({ result: image() }) });
     return response({ items: [] });
   };
   for (const name of MODULES) {
@@ -93,4 +98,4 @@ function setup(fetch = () => undefined, { registry = REGISTRY, experiments = [{ 
   return { dom, w, d, app, calls, q, button, change, close: () => dom.window.close() };
 }
 
-module.exports = { setup, response, deferred, tick, context, REGISTRY, assets, MODULES };
+module.exports = { setup, response, deferred, tick, context, job, image, REGISTRY, assets, MODULES };

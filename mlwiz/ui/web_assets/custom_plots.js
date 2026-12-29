@@ -42,6 +42,8 @@
     contextPending: false,
     renderTimer: null,
     renderToken: 0,
+    /** Id of the running job that renders the document. */
+    renderJob: null,
     outdated: [],
     objects: [],
     pendingExample: null,
@@ -290,7 +292,7 @@
     if (examples) query.set("examples", "1");
     try {
       const payload = model.stored(active.data)
-        ? await post("/api/analysis/input-context", { data: clone(active.data), scope, examples })
+        ? await inputContext(clone(active.data), scope)
         : await api(`/api/analysis/context?${query}`);
       if (!current()) return false;
       if (payload.available_scopes?.length && !payload.available_scopes.includes(scope) &&
@@ -325,6 +327,17 @@
     state.contextPending = false;
     data.renderContextInfo();
     return true;
+  }
+
+  /** What imported or measured data contains; experiments that were not measured yet are measured first. */
+  async function inputContext(source, scope) {
+    const examples = state.examplesMode;
+    if (source.evaluation && source.experiments.length) {
+      const { job } = await post("/api/analysis/jobs/start", { mode: "measure", data: source, examples });
+      const done = await progress.follow(job);
+      if (done.status !== "finished") throw new Error(errorsOf(done) || "Stopped before all experiments were measured.");
+    }
+    return post("/api/analysis/input-context", { data: source, scope, examples });
   }
 
   /** Read the context of the selection, adapt its options, and render ("auto" honours the checkbox). */
@@ -798,9 +811,6 @@
     el("cp-stale-text").textContent = `Results changed since ${which} was read.`;
   }
 
-  const waitForRender = () => new Promise((resolve) => setTimeout(resolve, 500));
-  const jobRunning = (job) => ["running", "cancelling"].includes(job.status);
-
   /** Open the series or object style dialog for a clicked part of the preview. */
   function editSeries(object, isCurrent) {
     const panel = state.document?.panels?.[object.panel];
@@ -858,19 +868,24 @@
       status.textContent = items.length > 1 ? "Every plot needs an experiment before rendering." : "Add an experiment to render.";
       return;
     }
-    status.textContent = refresh ? "Reading the experiments…" : "Rendering…";
+    status.textContent = "";
     el("cp-preview").classList.add("cp-busy");
     try {
-      let { job } = await post("/api/analysis/jobs/start", {
+      const started = await post("/api/analysis/jobs/start", {
         mode: "editor", document, examples: state.examplesMode, reuse: !force, refresh,
       });
-      while (jobRunning(job)) {
-        if (token !== state.renderToken) return;
-        await waitForRender();
-        ({ job } = await api(`/api/analysis/jobs?id=${encodeURIComponent(job.id)}`));
-      }
       if (token !== state.renderToken) return;
-      if (!job.result) throw new Error(job.errors.map((e) => e.message).join("\n") || "Rendering was cancelled.");
+      const previous = state.renderJob;
+      state.renderJob = started.job.id;
+      if (previous && previous !== state.renderJob) progress.cancel(previous);
+      const job = await progress.follow(started.job);
+      if (state.renderJob === job.id) state.renderJob = null;
+      if (token !== state.renderToken) return;
+      if (job.status === "cancelled") {
+        status.textContent = "Stopped.";
+        return;
+      }
+      if (!job.result) throw new Error(errorsOf(job));
       const result = job.result;
       state.objects = result.objects || [];
       state.outdated = result.panels
@@ -997,6 +1012,7 @@
     } else {
       preview.append(make("span", "", "No preview yet"));
     }
+    preview.classList.toggle("cp-updating", state.bulkRender?.current?.id === record.id);
     const info = document.createElement("div");
     info.append(make("strong", "", title),
       make("small", "", `${kindLabel(record.document)} · ${model.sources(record.document).join(", ")} · saved ${new Date(record.updated * 1000).toLocaleString()}`));
@@ -1047,9 +1063,11 @@
   const data = window.MLWizAnalysisData.create(editor);
   const outline = window.MLWizAnalysisOutline.create(editor);
   const appearance = window.MLWizAnalysisAppearance.create(editor);
-  const tableBuilder = window.MLWizAnalysisTableBuilder?.create({ state, el, make, currentDocument, openDocument, changed, post, api, notice }) || { render() {}, receive() {} };
+  const tableBuilder = window.MLWizAnalysisTableBuilder?.create({ state, el, make, currentDocument, openDocument, changed, inputContext, api, notice }) || { render() {}, receive() {} };
   const tableEditor = window.MLWizAnalysisTables?.create({ state, el, make, currentDocument, changed }) || { render() {}, receive() {} };
-  const jobs = window.MLWizAnalysisJobs.create({ state, el, post, api, make, same, notice, errorText, renderSaved, loadSaved });
+  const { errorsOf } = window.MLWizAnalysisJobs;
+  const progress = window.MLWizAnalysisJobs.follower({ box: el("cp-progress"), api, post, notice });
+  const jobs = window.MLWizAnalysisJobs.create({ state, el, post, api, make, notice, errorText, renderSaved, loadSaved });
 
   function bind() {
     for (const name of ["examples", "editor", "saved"]) el(`cp-section-${name}`).addEventListener("click", () => showSection(name));
@@ -1064,7 +1082,6 @@
     el("cp-refresh-data").addEventListener("click", () => scheduleRender(0, true, state.document.table ? true : [state.selection]));
     el("cp-reload").addEventListener("click", reloadOutdated);
     el("cp-update-previews").addEventListener("click", jobs.updatePreviews);
-    el("cp-cancel-update").addEventListener("click", jobs.cancel);
     el("cp-save").addEventListener("click", () => save(false));
     el("cp-save-new").addEventListener("click", () => save(true));
     el("cp-copy-document").addEventListener("click", () => navigator.clipboard?.writeText(JSON.stringify(currentDocument(), null, 2)));

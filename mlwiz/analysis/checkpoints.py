@@ -1,8 +1,9 @@
 """Rebuild trained models and their data for checkpoint re-evaluation.
 
-Only evaluators (:func:`mlwiz.analysis.registry.register_evaluator`) use this
-module: it imports the model, dataset and data-provider classes named in a
-run's configuration, so it runs project code. The dashboard never imports it.
+Evaluators (:func:`mlwiz.analysis.plugins.evaluator`) receive a
+:class:`LoadedRun`. It imports the model, dataset and data-provider classes
+named in the run's configuration, so it runs project code. The dashboard only
+imports this module to run an evaluator of a plugin that you loaded.
 
 A run's configuration holds everything needed to rebuild it: the model class
 and hyperparameters, and the dataset, data provider and loader settings that
@@ -13,9 +14,9 @@ dimensions, loads ``best_checkpoint.pth`` or ``last_checkpoint.pth`` and
 returns a :class:`LoadedRun` whose :meth:`~LoadedRun.loaders` give the data
 of that run's fold::
 
-    for run in checkpoints.iter_loaded_runs(ctx, source):
-        for batch in run.loaders()["test"]:
-            output = run.model(batch[0])
+    run = checkpoints.load_run(ref, experiment)
+    for batch in run.loaders()["test"]:
+        output = run.model(batch[0])
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
@@ -47,6 +49,17 @@ CHECKPOINTS = {"best": BEST_CHECKPOINT_FILENAME, "last": LAST_CHECKPOINT_FILENAM
 _FOLDS_IN_NAME = re.compile(r"_outer(\d+)_inner(\d+)\.splits$")
 
 
+class UnfinishedRun(FileNotFoundError):
+    """The run has not written the file that is needed yet."""
+
+
+def checkpoint_path(ref: RunRef, checkpoint: str) -> Path:
+    """File of the ``best`` or ``last`` checkpoint of a run."""
+    if checkpoint not in CHECKPOINTS:
+        raise ValueError(f"checkpoint must be one of {sorted(CHECKPOINTS)}.")
+    return ref.path / CHECKPOINTS[checkpoint]
+
+
 def run_configuration(ref: RunRef, experiment: Path) -> dict[str, Any]:
     """The configuration a run was trained with (model, hyperparameters and data settings)."""
     manifest = artifacts.read_json(ref.path / MODEL_MANIFEST_FILENAME)
@@ -57,7 +70,7 @@ def run_configuration(ref: RunRef, experiment: Path) -> dict[str, Any]:
     else:
         config = artifacts.analysis_configuration(ref.path.parent.parent, ref.path.parent)
     if not config:
-        raise FileNotFoundError(f"No configuration recorded for {ref.path} (model_manifest.json, winner_config.json or config_results.json).")
+        raise UnfinishedRun(f"No configuration recorded for {ref.path} (model_manifest.json, winner_config.json or config_results.json).")
     return config
 
 
@@ -90,24 +103,79 @@ def _resolve(path: str | Path, roots: Iterable[Path], what: str) -> Path:
     raise FileNotFoundError(f"The {what} '{path}' is relative to where the experiment was launched; not found in: {tried}. Pass data_root= the launch folder.")
 
 
-def _dimensions(value: Any) -> Any:
+def _as_tuple(value: Any) -> Any:
     return tuple(value) if isinstance(value, list) else value
 
 
 @dataclass
 class LoadedRun:
-    """A trained model in evaluation mode, with access to the data of its fold."""
+    """A trained run: its model in evaluation mode, its results and the data of its fold.
+
+    Everything is loaded when it is first used.
+    """
 
     ref: RunRef
     experiment: Path
-    config: dict[str, Any]
-    model: Any
     checkpoint: Path
-    epoch: Optional[int]
-    device: str
+    device: str = "cpu"
     splits_file: Optional[Path] = None
     data_root: Optional[Path] = None
+    prepare: Optional[Callable[[Any, dict], None]] = None
     _providers: dict = field(default_factory=dict, repr=False)
+
+    @cached_property
+    def config(self) -> dict[str, Any]:
+        """The configuration of the run, on :attr:`device`."""
+        return {**copy.deepcopy(run_configuration(self.ref, self.experiment)), DEVICE: self.device}
+
+    @cached_property
+    def results(self) -> dict[str, float]:
+        """Final metrics of the run, such as ``test_main_score`` (see :func:`~mlwiz.analysis.artifacts.run_results`)."""
+        results = artifacts.run_results(self.ref.path)
+        if results is None:
+            raise UnfinishedRun(f"{self.ref.path} has no results yet.")
+        return results
+
+    @cached_property
+    def _payload(self) -> dict[str, Any]:
+        import torch
+
+        artifacts.track(self.checkpoint)
+        if not self.checkpoint.is_file():
+            raise UnfinishedRun(f"{self.checkpoint} does not exist; was the run trained with checkpoint: true?")
+        return torch.load(self.checkpoint, map_location="cpu", weights_only=True)
+
+    @property
+    def epoch(self) -> Optional[int]:
+        """Epoch of the checkpoint, from 1."""
+        epoch = self._payload.get("epoch")
+        if epoch is None and self._payload.get("best_epoch") is not None:
+            epoch = int(self._payload["best_epoch"]) + 1
+        return None if epoch is None else int(epoch)
+
+    @cached_property
+    def model(self) -> Any:
+        """The model with the weights of the checkpoint."""
+        from mlwiz.evaluation.config import Config
+        from mlwiz.util import s2c
+
+        state = self._payload[MODEL_STATE]
+        dim_input, dim_target = self._dimensions()
+        model = s2c(self.config["model"])(dim_input_features=dim_input, dim_target=dim_target, config=Config(self.config))
+        model.to(self.device)
+        if self.prepare is not None:
+            self.prepare(model, self.config)
+        model.load_state_dict({name: tensor.to(self.device) for name, tensor in state.items()})
+        return model.eval()
+
+    def _dimensions(self) -> tuple[Any, Any]:
+        """Input and target dimensions, from the manifest or, for older runs, from the data."""
+        manifest = artifacts.read_json(self.ref.path / MODEL_MANIFEST_FILENAME) or {}
+        if "dim_input_features" in manifest and "dim_target" in manifest:
+            return _as_tuple(manifest["dim_input_features"]), _as_tuple(manifest["dim_target"])
+        provider = self.data_provider()
+        self.loaders(batch_size=1)
+        return provider.get_dim_input_features(), provider.get_dim_target()
 
     def data_provider(self):
         """The run's :class:`~mlwiz.data.provider.DataProvider`, set to its outer (and inner) fold."""
@@ -135,7 +203,7 @@ class LoadedRun:
         return {"training": provider.get_inner_train(**options), "validation": provider.get_inner_val(**options)}
 
     def keys(self) -> dict[str, Any]:
-        """Run-identity columns (:data:`mlwiz.analysis.extract.RUN_KEYS`) for rows of an evaluator output."""
+        """The columns that identify the run (:data:`mlwiz.analysis.extract.RUN_KEYS`)."""
         return dict(zip(extract.RUN_KEYS, self.ref.key()))
 
 
@@ -215,38 +283,11 @@ def load_run(
     loaded, for project-specific setup that the training code normally does
     (see :func:`configured_optimizer`).
     """
-    import torch
-
-    from mlwiz.evaluation.config import Config
-    from mlwiz.util import s2c
-
-    if checkpoint not in CHECKPOINTS:
-        raise ValueError(f"checkpoint must be one of {sorted(CHECKPOINTS)}.")
-    path = ref.path / CHECKPOINTS[checkpoint]
-    if not path.is_file():
-        raise FileNotFoundError(f"{path} does not exist; was the run trained with checkpoint: true?")
-    config = copy.deepcopy(run_configuration(ref, experiment))
-    config[DEVICE] = device
-    run = LoadedRun(ref, Path(experiment), config, None, path, None, device, splits_file, data_root, {} if providers is None else providers)
-    manifest = artifacts.read_json(ref.path / MODEL_MANIFEST_FILENAME) or {}
-    if "dim_input_features" in manifest and "dim_target" in manifest:
-        dim_input, dim_target = _dimensions(manifest["dim_input_features"]), _dimensions(manifest["dim_target"])
-    else:
-        provider = run.data_provider()
-        run.loaders(batch_size=1)
-        dim_input, dim_target = provider.get_dim_input_features(), provider.get_dim_target()
-    model = s2c(config["model"])(dim_input_features=dim_input, dim_target=dim_target, config=Config(config))
-    model.to(device)
-    if prepare is not None:
-        prepare(model, config)
-    payload = torch.load(path, map_location="cpu", weights_only=True)
-    model.load_state_dict({name: tensor.to(device) for name, tensor in payload[MODEL_STATE].items()})
-    model.eval()
-    run.model = model
-    epoch = payload.get("epoch")
-    if epoch is None and payload.get("best_epoch") is not None:
-        epoch = int(payload["best_epoch"]) + 1
-    run.epoch = None if epoch is None else int(epoch)
+    run = LoadedRun(
+        ref, Path(experiment), checkpoint_path(ref, checkpoint), device, splits_file, data_root, prepare,
+        {} if providers is None else providers,
+    )
+    run.model  # noqa: B018 - load it now, so that a missing file is reported here
     return run
 
 
@@ -267,8 +308,6 @@ def iter_loaded_runs(
     ``ctx``. Runs of the same fold share one data provider, so the dataset is
     loaded once per fold.
     """
-    if checkpoint not in CHECKPOINTS:
-        raise ValueError(f"checkpoint must be one of {sorted(CHECKPOINTS)}.")
     splits_file = None
     try:
         splits_file = ctx.splits_file(source)
@@ -276,7 +315,7 @@ def iter_loaded_runs(
         ctx.warn(str(error))
     providers: dict[tuple, Any] = {}
     for ref in extract.iter_runs(source, scope, outer_folds, configs):
-        if not (ref.path / CHECKPOINTS[checkpoint]).is_file():
+        if not checkpoint_path(ref, checkpoint).is_file():
             ctx.warn(f"No {checkpoint} checkpoint in {ref.path}; skipped.")
             continue
         yield load_run(ref, source.path, checkpoint, device, splits_file, data_root, providers, prepare)

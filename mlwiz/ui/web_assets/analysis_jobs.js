@@ -1,62 +1,116 @@
-/* Updating saved previews runs on the server, so progress survives leaving the tab.
-   Only items without a preview or whose results changed are rendered again. */
+/* Background jobs run on the server, so they continue when you leave the tab.
+   follower() shows what a job is doing in a progress box, in the editor and in
+   Saved; create() updates the previews of the saved items that need it. */
 (() => {
-  function create({ state, el, post, api, make, same, notice, errorText, renderSaved, loadSaved }) {
-    const wait = () => new Promise((resolve) => setTimeout(resolve, 500));
-    const running = (job) => ["running", "cancelling"].includes(job.status);
+  const POLL = 150; // milliseconds
+  const running = (job) => ["running", "cancelling"].includes(job.status);
+  const errorsOf = (job) => job.errors.map((error) => error.message).join("\n");
 
-    async function cancel() {
-      if (!state.bulkRender) return;
-      el("cp-cancel-update").disabled = true;
+  /** What a job is doing, and which share of it is done (null while unknown). */
+  function progressOf(job) {
+    const { text, completed, total } = job.progress;
+    const share = total ? completed / total : null;
+    if (job.status === "cancelling") return { text: "Stopping after the current step…", share };
+    if (job.mode !== "bulk" || !job.total) return { text, share };
+    const position = `Updating ${Math.min(job.completed + 1, job.total)} of ${job.total}`;
+    return { text: `${position}: ${job.current?.name || ""} · ${text}`, share: (job.completed + (share || 0)) / job.total };
+  }
+
+  function duration(seconds) {
+    const whole = Math.floor(seconds);
+    return whole < 60 ? `${whole} s` : `${Math.floor(whole / 60)} min ${whole % 60} s`;
+  }
+
+  /** Shows one job at a time in ``box``: its progress, the elapsed time and a Cancel button. */
+  function follower({ box, api, post, notice }) {
+    const bar = box.querySelector("progress"), stop = box.querySelector("button");
+    let shown = null;
+
+    function show(job) {
+      const { text, share } = progressOf(job);
+      if (share === null) bar.removeAttribute("value"); else bar.value = share;
+      box.querySelector(".cp-progress-text").textContent = text;
+      box.querySelector(".cp-progress-time").textContent = duration(job.elapsed || 0);
+      stop.disabled = job.status !== "running";
+      box.hidden = !running(job);
+    }
+
+    async function cancel(id = shown?.id) {
+      if (!id) return;
+      if (id === shown?.id) stop.disabled = true;
+      try { await post("/api/analysis/jobs/cancel", { id }); }
+      catch (error) { stop.disabled = false; notice(error); }
+    }
+
+    /** Wait until the job ends and return it; ``update`` sees every state of it. */
+    async function follow(job, update = () => {}) {
+      const id = job.id;
+      shown = { id };
+      const mine = shown;
       try {
-        await post("/api/analysis/jobs/cancel", { id: state.bulkRender.id });
-        el("cp-bulk-status").textContent = "Stopping after the current item…";
-      } catch (error) {
-        el("cp-cancel-update").disabled = false;
-        notice(error);
+        for (;;) {
+          if (shown === mine) show(job);
+          update(job);
+          if (!running(job)) return job;
+          await new Promise((resolve) => setTimeout(resolve, POLL));
+          ({ job } = await api(`/api/analysis/jobs?id=${encodeURIComponent(id)}`));
+        }
+      } finally {
+        if (shown === mine) {
+          shown = null;
+          box.hidden = true;
+        }
       }
     }
 
-    function status(job) {
-      if (job.status === "cancelling") return "Stopping after the current item…";
-      if (running(job)) return `Updating ${Math.min(job.completed + 1, job.total)} of ${job.total}: ${job.current}`;
-      if (!job.total) return "Every preview is up to date.";
+    stop.addEventListener("click", () => cancel());
+    return { follow, cancel };
+  }
+
+  /** Updates the previews of the saved items that have none, or whose results changed. */
+  function create({ state, el, post, api, make, notice, errorText, renderSaved, loadSaved }) {
+    const progress = follower({ box: el("cp-bulk-progress"), api, post, notice });
+
+    function summary(job) {
       const failed = job.errors.length ? `, ${job.errors.length} failed` : "";
-      return `${job.status === "cancelled" ? "Stopped" : "Done"}: ${job.succeeded} of ${job.total} updated${failed}.`;
+      if (job.status === "cancelled") return `Stopped: ${job.succeeded} of ${job.total} updated${failed}.`;
+      if (!job.total && !failed) return "Every preview is up to date.";
+      return `Done: ${job.succeeded} of ${job.total} updated${failed}.`;
+    }
+
+    async function showPreview(id) {
+      const [record] = (await api(`/api/analysis/items?id=${encodeURIComponent(id)}`)).items;
+      state.saved = state.saved.map((item) => item.id === id ? record : item);
+      renderSaved();
     }
 
     async function watch(job) {
       state.bulkRender = job;
-      const stop = el("cp-cancel-update");
-      const progress = el("cp-bulk-progress");
       updateButtons();
-      el("cp-bulk-progress-wrap").hidden = !job.total;
+      el("cp-bulk-status").textContent = "";
+      const updated = new Set();
       try {
-        for (;;) {
-          state.bulkRender = job;
-          progress.max = Math.max(job.total, 1);
-          progress.value = job.completed;
-          stop.hidden = !running(job);
-          stop.disabled = job.status === "cancelling";
+        await loadSaved();
+        const done = await progress.follow(job, (next) => {
+          const moved = next.current?.id !== state.bulkRender.current?.id;
+          state.bulkRender = next;
           const errors = el("cp-bulk-errors");
-          errors.hidden = !job.errors.length;
-          errors.replaceChildren(...job.errors.map((e) => make("li", "", `${e.name}: ${e.message}`)));
-          el("cp-bulk-status").textContent = status(job);
-          if (job.last_preview) {
-            for (const record of state.saved) if (same(record.document, job.last_preview.document)) record.preview = job.last_preview;
-            renderSaved();
+          errors.hidden = !next.errors.length;
+          errors.replaceChildren(...next.errors.map((e) => make("li", "", e.name ? `${e.name}: ${e.message}` : e.message)));
+          if (moved) renderSaved();
+          const key = next.last_preview && `${next.last_preview.id} ${next.last_preview.rendered}`;
+          if (key && running(next) && !updated.has(key)) {
+            updated.add(key);
+            showPreview(next.last_preview.id).catch(notice);
           }
-          if (!running(job)) break;
-          await wait();
-          ({ job } = await api(`/api/analysis/jobs?id=${encodeURIComponent(job.id)}`));
-        }
+        });
+        el("cp-bulk-status").textContent = summary(done);
+        state.bulkRender = null;
         await loadSaved();
       } catch (error) {
         el("cp-bulk-status").textContent = `Lost track of the update: ${errorText(error)}. Reopen Saved to reconnect.`;
       } finally {
         state.bulkRender = null;
-        stop.hidden = true;
-        el("cp-bulk-progress-wrap").hidden = true;
         updateButtons();
       }
     }
@@ -69,7 +123,6 @@
       if (state.bulkRender) return;
       state.bulkRender = { id: null };
       updateButtons();
-      el("cp-bulk-status").textContent = "Checking which results changed…";
       try {
         const { job } = await post("/api/analysis/jobs/start", { mode: "bulk", update_only: true });
         await watch(job);
@@ -90,7 +143,8 @@
       }
     }
 
-    return { cancel, watch, updateButtons, updatePreviews, reconnect };
+    return { cancel: progress.cancel, updateButtons, updatePreviews, reconnect };
   }
-  window.MLWizAnalysisJobs = { create };
+
+  window.MLWizAnalysisJobs = { create, follower, errorsOf };
 })();

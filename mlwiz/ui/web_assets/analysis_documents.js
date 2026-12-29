@@ -19,6 +19,10 @@
     item.data = copy(item.data || {});
     item.data.experiments = (item.data.experiments || []).map((source) =>
       typeof source === "string" ? { path: source, label: "" } : { path: source.path, label: source.label || "" });
+    if (definition.evaluation && item.data.evaluation !== definition.evaluation) {
+      // This plot only shows what one function measured; filters of other data do not apply to it.
+      item.data = { evaluation: definition.evaluation, experiments: item.data.experiments };
+    }
     item.options = { ...defaults(definition), ...(item.options || {}) };
     if (item.table === "comparison") {
       for (const row of item.options.rows || []) row.data = copy(row.data === undefined ? item.data : row.data);

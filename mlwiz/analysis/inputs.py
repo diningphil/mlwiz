@@ -1,7 +1,8 @@
-"""Versioned, typed DataFrame inputs shared by evaluators and existing routines.
+"""Measurements that do not come from the experiment files: imported data and evaluators.
 
-The workspace's evaluation CSV + JSON format is reused for imported artifacts.
-No Python is accepted in specs and importing an input never evaluates a model.
+Both reach the built-in plots as one measurement per row, with a schema that
+says which columns are coordinates, groups and quantities. Documents only name
+them; importing data or reading the rows of an evaluator never runs a model.
 """
 
 from __future__ import annotations
@@ -12,18 +13,18 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
 
-from mlwiz.analysis import extract
+from mlwiz.analysis import extract, registry
 
 SCHEMA_VERSION = 1
 SUPPORTED = {"curves", "distribution", "sweep", "scatter", "heatmap", "summary", "pareto_front"}
 SPREAD_TYPES = {"std", "sample_std", "sem", "ci95", "none", "reported"}
 # Besides those that identify a run
-_RESERVED_COLUMNS = {
+RESERVED_COLUMNS = {
     "quantity", "value", "mean", "n", "spread_type", "spread_value", "x", "epoch", "origin"
 }
 
@@ -34,16 +35,15 @@ def descriptor(value: Any) -> dict:
         return {}
     if not isinstance(value, dict):
         raise ValueError("input must be an object.")
-    unknown = set(value) - {"kind", "name", "params", "x", "where"}
+    unknown = set(value) - {"kind", "name", "x", "where"}
     if unknown:
         raise ValueError(f"Unknown input fields: {sorted(unknown)}")
     if value.get("kind") not in {"artifact", "evaluation"}:
         raise ValueError("input.kind must be artifact or evaluation.")
     if not isinstance(value.get("name"), str) or not value["name"]:
         raise ValueError("input.name must be a nonempty string.")
-    for key in ("params", "where"):
-        if not isinstance(value.get(key, {}), dict):
-            raise ValueError(f"input.{key} must be an object.")
+    if not isinstance(value.get("where", {}), dict):
+        raise ValueError("input.where must be an object.")
     if not isinstance(value.get("x", ""), str):
         raise ValueError("input.x must name a coordinate.")
     return copy.deepcopy(value)
@@ -89,7 +89,7 @@ def _checked_schema(schema: dict) -> dict:
             raise ValueError(f"Metadata for {name} must be an object.")
     if set(schema["coordinates"]) & set(schema["groups"]) or set(
         dimensions
-    ) & _RESERVED_COLUMNS.union(extract.RUN_KEYS):
+    ) & RESERVED_COLUMNS.union(extract.RUN_KEYS):
         raise ValueError(
             "Coordinate/group names must be distinct and cannot use reserved columns."
         )
@@ -276,26 +276,18 @@ def import_frame(
     schema: dict,
     provenance: dict | None = None,
 ) -> Path:
-    """Store an imported frame using exactly the evaluator output format."""
-    from mlwiz.analysis.render import evaluation_key
-
+    """Store an imported frame, after checking it against its schema."""
     if schema.get("kind")=="records":
         from mlwiz.analysis import tables
         return tables.import_records(workspace,name,frame,provenance,schema=schema)
     frame, schema = validate(frame, schema)
-    storage = "artifact." + name
-    source = extract.Source(name, workspace.root)
-    key = evaluation_key(storage, {}, source)
-    return workspace.write_evaluation(
-        storage,
-        key,
+    return workspace.write_import(
+        name,
         frame,
         {
             "kind": "artifact",
             "name": name,
             "schema": schema,
-            "params": {},
-            "source": str(source.path),
             "provenance": provenance or {},
             "sha256": hashlib.sha256(frame.to_csv(index=False).encode()).hexdigest(),
         },
@@ -317,18 +309,46 @@ def is_stored(source) -> bool:
     return isinstance(source, MeasurementTable)
 
 
-def _read(workspace, storage: str, key: str) -> tuple[pd.DataFrame, dict]:
-    data, meta = workspace.evaluation_paths(storage, key)
+def _imported(workspace, name: str, sources: list) -> tuple[pd.DataFrame, dict]:
+    """Imported data and its schema, restricted to ``sources`` if there are any."""
+    data, meta = workspace.import_paths(name)
     if not data.is_file() or not meta.is_file():
-        raise LookupError(
-            f"Stored input {storage!r} is missing; import it or run its evaluator first."
-        )
-    metadata = json.loads(meta.read_text())
-    if "schema" not in metadata:
-        raise ValueError(
-            f"{storage} needs an output schema; provide --schema when evaluating or importing."
-        )
-    return validate(read_csv(data, metadata["schema"]), metadata["schema"])
+        raise LookupError(f"Imported data {name!r} is missing; import it first.")
+    schema = json.loads(meta.read_text())["schema"]
+    frame, schema = validate(read_csv(data, schema), schema)
+    if sources:
+        labels = {s.label for s in sources} | {s.path.name for s in sources}
+        frame = frame[frame.source.isin(labels)]
+    return frame, schema
+
+
+def _evaluated(workspace, name: str, sources: list) -> tuple[pd.DataFrame, dict]:
+    """Stored rows of an evaluator and their schema."""
+    from mlwiz.analysis import evaluations
+
+    return validate(*evaluations.measurements(name, evaluations.read(name, sources, workspace)))
+
+
+def select(frame: pd.DataFrame, where: dict, allowed: Iterable[str]) -> pd.DataFrame:
+    """Rows whose columns have the wanted values (one value, or a list of them)."""
+    allowed = set(allowed)
+    for column, wanted in where.items():
+        if column not in allowed:
+            raise ValueError(f"Input filter {column!r} is not a declared column.")
+        frame = frame[frame[column].isin(wanted if isinstance(wanted, list) else [wanted])]
+    return frame
+
+
+def evaluated_rows(reference: dict, sources: list, workspace) -> tuple[pd.DataFrame, str]:
+    """The rows as the evaluator returned them, for the plots of a plugin, and their revision."""
+    from mlwiz.analysis import evaluations, plugins
+
+    if workspace is None:
+        raise ValueError("Evaluators need a workspace, which keeps their rows.")
+    frame = evaluations.read(reference["name"], sources, workspace)
+    by = plugins.get_evaluator(reference["name"]).by
+    frame = select(frame, reference.get("where", {}), [*extract.RUN_KEYS, *by])
+    return frame, hashlib.sha256(frame.to_csv(index=False).encode()).hexdigest()
 
 
 def resolve(
@@ -336,57 +356,13 @@ def resolve(
 ) -> tuple[list[MeasurementTable], dict, str, str]:
     """Resolve an input reference to ordinary run-aware extraction sources."""
     from mlwiz.analysis import aggregate
-    from mlwiz.analysis.render import evaluation_key
 
     if workspace is None:
         raise ValueError("Stored inputs require a workspace.")
-    frames = []
-    schemas = []
-    if reference["kind"] == "artifact":
-        storage = "artifact." + reference["name"]
-        source = extract.Source(reference["name"], workspace.root)
-        frame, schema = _read(workspace, storage, evaluation_key(storage, {}, source))
-        if sources:
-            labels = {s.label for s in sources} | {s.path.name for s in sources}
-            frame = frame[frame.source.isin(labels)]
-        frames.append(frame)
-        schemas.append(schema)
-    else:
-        if not sources:
-            raise ValueError(
-                "Select the source experiments of the stored evaluator output."
-            )
-        for source in sources:
-            name = reference["name"]
-            frame, schema = _read(
-                workspace,
-                name,
-                evaluation_key(name, reference.get("params", {}), source),
-            )
-            if frame.source.nunique() != 1:
-                raise ValueError(
-                    "Each evaluator output must describe its selected source only."
-                )
-            frame["source"] = source.label
-            frames.append(frame)
-            schemas.append(schema)
-    if any(s != schemas[0] for s in schemas[1:]):
-        raise ValueError("Selected evaluator outputs have different schemas.")
-    schema = schemas[0]
-    frame = pd.concat(frames, ignore_index=True)
-    for column, wanted in reference.get("where", {}).items():
-        allowed = (
-            set(extract.RUN_KEYS)
-            | set(schema["coordinates"])
-            | set(schema["groups"])
-            | {"quantity"}
-        )
-        if column not in allowed:
-            raise ValueError(f"Input filter {column!r} is not a declared column.")
-        frame = frame[
-            frame[column].isin(wanted if isinstance(wanted, list) else [wanted])
-        ]
-    dimensions = list(schema["coordinates"]) + list(schema["groups"])
+    load = _imported if reference["kind"] == "artifact" else _evaluated
+    frame, schema = load(workspace, reference["name"], sources)
+    dimensions = list(_dimensions(schema))
+    frame = select(frame, reference.get("where", {}), {*extract.RUN_KEYS, *dimensions, "quantity"})
     if schema["kind"] == "observations":
         unit = list(
             dict.fromkeys(
@@ -404,7 +380,7 @@ def resolve(
             for key in extract.RUN_KEYS:
                 if key not in frame:
                     frame[key] = pd.NA
-    for column in dimensions:
+    for column in [*dimensions, "outer_fold", "run"]:
         frame["hp." + column] = frame[column]
     x = reference.get("x") or next(iter(schema["coordinates"]), "")
     if x and x not in schema["coordinates"]:
@@ -470,7 +446,7 @@ def rows(
 
 
 def catalog(workspace) -> list[dict]:
-    """List stored inputs without executing evaluators or reading result trees."""
+    """List the imported data."""
     output = []
     folder = workspace.folder / "evaluations"
     for path in sorted(folder.glob("*/*.json")):
@@ -478,22 +454,12 @@ def catalog(workspace) -> list[dict]:
             meta = json.loads(path.read_text())
         except (OSError, json.JSONDecodeError):
             continue
-        if "schema" not in meta:
+        if meta.get("kind") != "artifact":
             continue
-        kind = meta.get("kind", "evaluation")
-        ref = {
-            kind: meta.get("name")
-            if kind == "artifact"
-            else meta.get("evaluator", path.parent.name)
-        }
-        if kind == "evaluation":
-            ref["parameters"] = meta.get("params", {})
         output.append(
             {
-                "id": path.parent.name + ":" + path.stem,
-                "data": ref,
+                "data": {"artifact": meta["name"]},
                 "schema": meta["schema"],
-                "source": meta.get("source"),
                 "provenance": meta.get("provenance", {}),
                 "superseded_by": meta.get("superseded_by"),
             }
@@ -507,7 +473,7 @@ def filter_choices(sources: list[MeasurementTable], scope: str) -> list[dict]:
     frame = frame[frame.scope.eq(scope)]
     schema = sources[0].schema
     columns = {"source": {"label": "Experiment / dataset"},
-               **schema["groups"], **schema["coordinates"]}
+               **schema["groups"], **schema["coordinates"], "outer_fold": {}, "run": {}}
     choices = []
     for name, metadata in columns.items():
         values = frame[name].dropna().drop_duplicates().tolist()
@@ -588,8 +554,9 @@ def context(sources: list[MeasurementTable], scope: str = "final_runs") -> dict:
         defaults["size_quantity"] = defaults.get("size_quantity") or quantities[-1]
         defaults["series_grouping"] = ["source"] + list(schema["groups"])
     result["requirements"] = contexts.requirements(result)
+    evaluated = {routine.name for routine in registry.routines() if routine.evaluation}
     for name in result["requirements"]:
-        if name not in SUPPORTED:
+        if name not in SUPPORTED | evaluated:
             result["requirements"][name] = [
                 "This plot needs experiment results, not imported data."
             ]

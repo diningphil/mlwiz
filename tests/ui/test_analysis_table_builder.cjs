@@ -18,7 +18,7 @@ function setup(document,intercept){
  builder=w.MLWizAnalysisTableBuilder.create({state,el:id=>d.getElementById(id),make,currentDocument:()=>clone(state.view),
   openDocument:doc=>{state.view=clone(doc);builder.render();},changed:()=>{},notice:value=>notices.push(value),
   api:async()=>({inputs:[{data:{artifact:"records"},schema:{kind:"records"},provenance:{title:"Recorded values"}}]}),
-  post:async(url,body)=>{const response=intercept?.(body);return response || metadata(body.data);}});
+  inputContext:async(data,scope)=>intercept?.({data,scope}) || metadata(data)});
  builder.render();
  const field=label=>Array.from(d.querySelectorAll("[aria-label]")).find(node=>node.getAttribute("aria-label")===label);
  const change=(label,value)=>{const control=field(label);assert.ok(control,label);if(control.type==="checkbox")control.checked=value;else control.value=value;control.dispatchEvent(new w.Event("change"));};

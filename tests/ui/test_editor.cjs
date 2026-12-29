@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { setup, response, deferred, tick, context } = require("./harness.cjs");
+const { setup, response, deferred, tick, context, job, image, REGISTRY } = require("./harness.cjs");
 
 const imported = [
   { data: { artifact: "topology" }, schema: { kind: "summary", coordinates: { dataset: { label: "Dataset" } }, quantities: { "result:depth": {}, "result:width": {}, "result:readout": {} } }, provenance: { title: "Matched topology" } },
@@ -13,7 +13,7 @@ function withInputs(intercept) {
       const pending = intercept?.(body);
       if (pending) return pending;
       const entry = imported.find((item) => item.data.artifact === body.data.artifact);
-      return response(context(Object.keys(entry.schema.quantities)));
+      return response(context(Object.keys(entry.schema.quantities), { input_schema: entry.schema }));
     }
     return undefined;
   };
@@ -176,8 +176,7 @@ test("Split into panels sends the selected plot to the server and opens the resu
 
 test("only plots whose results changed are reported and reloaded", async () => {
   const starts = [];
-  const result = (panels) => ({ job: { id: "j", status: "finished", errors: [], result: {
-    kind: "plot", format: "png", image: "data:image/png;base64,abc", rows: 3, warnings: [], panels, data_info: { stored: 1, computed: false } } } });
+  const result = (panels) => ({ job: job({ result: image({ panels, data_info: { stored: 1, computed: false } }) }) });
   const h = setup((url, body) => {
     if (!url.endsWith("/start")) return undefined;
     starts.push(body);
@@ -201,7 +200,7 @@ test("a changed table is reloaded as a whole", async () => {
   const h = setup((url, body) => {
     if (!url.endsWith("/start")) return undefined;
     starts.push(body);
-    return response({ job: { id: "t", status: "finished", errors: [], result: { kind: "table", html: "<table></table>", rows: 1, warnings: [], data_info: { stored: 1, outdated: true } } } });
+    return response({ job: job({ result: { kind: "table", html: "<table></table>", rows: 1, warnings: [], data_info: { stored: 1, outdated: true } } }) });
   });
   try {
     h.app.hooks.openDocument({ table: "summary", data: { experiments: ["a"] } });
@@ -283,5 +282,58 @@ test("a new table is chosen in the picker and keeps the selected experiment", as
     assert.equal(document.table, "summary");
     assert.equal(document.data.experiments[0].path, "fixed_mlp");
     assert.deepEqual([...h.d.querySelectorAll("#cp-tabs button")].map((node) => node.textContent), ["Data", "Table"]);
+  } finally { h.close(); }
+});
+
+const widths = { data: { evaluation: "project.widths" }, schema: { kind: "observations" }, provenance: { title: "Layer widths" } };
+
+test("choosing what a function measures runs it first, keeps the experiments and shows progress", async () => {
+  const order = [], entered = deferred(), resume = deferred();
+  const h = setup(async (url, body) => {
+    if (url.startsWith("/api/analysis/inputs")) return response({ inputs: [widths] });
+    if (url.endsWith("/start") && body.mode === "measure") {
+      order.push(body.data);
+      return response({ job: job({ mode: "measure", status: "running", progress: { text: "Evaluating · Layer widths · a, run 2 of 4", completed: 1, total: 4 } }) });
+    }
+    if (url.includes("/jobs?id=")) { entered.resolve(); await resume.promise; return response({ job: job({ mode: "measure" }) }); }
+    if (url === "/api/analysis/input-context") {
+      order.push("context");
+      return response(context(["width"], { input_schema: { coordinates: { layer: {} } }, data_filters: [{ name: "run", label: "Run", values: [1, 2] }] }));
+    }
+    return undefined;
+  });
+  try {
+    h.app.hooks.openDocument({ panels: [{ plot: "curves", data: { experiments: ["a"] } }] });
+    await tick();
+    assert.match(h.q('[aria-label="Data source"]').textContent, /Measured · Layer widths/);
+    h.change('[aria-label="Data source"]', "0");
+    await entered.promise;
+    assert.equal(h.q("#cp-progress").hidden, false);
+    assert.match(h.q("#cp-progress").textContent, /run 2 of 4/);
+    resume.resolve();
+    await tick();
+    assert.equal(h.q("#cp-progress").hidden, true);
+    assert.equal(order[0].evaluation, "project.widths");
+    assert.deepEqual(order[0].experiments.map((item) => item.path), ["a"]);
+    assert.equal(order[1], "context");
+    assert.equal(h.q('[aria-label="Coordinate"]').value, "layer");
+    assert.match(h.q('[aria-label="Add a row filter"]').textContent, /Run/);
+  } finally { h.close(); }
+});
+
+test("a plot written for one function always shows what it measures", async () => {
+  const bars = { name: "project.bars", kind: "plot", title: "Width bars", category: "Project", description: "", params: [], layout: [], help: {}, split_by: [], evaluation: "project.widths" };
+  const h = setup((url) => url.startsWith("/api/analysis/inputs") ? response({ inputs: [widths] })
+    : url === "/api/analysis/input-context" ? response(context(["width"], { input_schema: { coordinates: { layer: {} } } })) : undefined,
+    { registry: { ...REGISTRY, routines: [...REGISTRY.routines, bars] } });
+  try {
+    h.app.hooks.openDocument({ panels: [{ plot: "curves", data: { experiments: ["a"] } }] });
+    h.app.hooks.switchRoutine("project.bars");
+    await tick(50);
+    const { data } = h.app.hooks.currentDocument().panels[0];
+    assert.equal(data.evaluation, "project.widths");
+    assert.equal(data.experiments[0].path, "a");
+    assert.equal(h.q('[aria-label="Data source"]').options.length, 1);
+    assert.equal(h.d.querySelector('[aria-label="Coordinate"]'), null);
   } finally { h.close(); }
 });

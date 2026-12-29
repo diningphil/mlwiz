@@ -297,7 +297,7 @@ def test_editor_render_jobs_reconnect_and_reuse_results(server):
     assert job["result"]["format"] == "svg"
     assert job["result"]["image"].startswith("<?xml")
     assert job["result"]["objects"]
-    assert job["result"]["preview"].startswith("data:image/png;base64,")
+    assert job["progress"]["text"].startswith("Drawing")
     resumed = _post(
         f"{base}/api/analysis/jobs/start", {"mode": "editor", "document": spec}
     )["job"]
@@ -325,7 +325,7 @@ def test_server_owned_bulk_queue_survives_clients_and_cancels(tmp_path, monkeypa
     entered, finish = threading.Event(), threading.Event()
     calls = []
 
-    def slow_render(payload):
+    def slow_render(payload, report, deliver):
         calls.append(payload["document"]["name"])
         entered.set()
         assert finish.wait(5)
@@ -347,7 +347,7 @@ def test_server_owned_bulk_queue_survives_clients_and_cancels(tmp_path, monkeypa
     done = service.render_job(job["id"])["job"]
     assert done["status"] == "cancelled" and done["completed"] == 1
     assert len(calls) == 1
-    assert done["last_preview"]["image"].startswith("data:image/png")
+    assert done["succeeded"] == 1 and done["last_preview"]["id"] in ("a", "b")
 
 
 def test_saved_sparse_recipe_finds_editor_preview_with_expanded_defaults(server):
@@ -398,17 +398,19 @@ def test_update_only_queue_skips_existing_previews_and_includes_tables(server):
     job = _post(
         f"{base}/api/analysis/jobs/start", {"mode": "bulk", "update_only": True}
     )["job"]
-    assert job["total"] == 2
-    assert {s["name"] for s in job["items"]} == {"Missing","Table"}
     deadline = time.monotonic() + 15
     while job["status"] == "running":
         assert time.monotonic() < deadline
         time.sleep(0.02)
         job = _get(f"{base}/api/analysis/jobs?id={job['id']}")["job"]
-    assert job["succeeded"] == 2
+    assert job["total"] == job["succeeded"] == 2
     again = _post(
         f"{base}/api/analysis/jobs/start", {"mode": "bulk", "update_only": True}
     )["job"]
+    while again["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+        again = _get(f"{base}/api/analysis/jobs?id={again['id']}")["job"]
     assert again["total"] == 0
 
 
@@ -435,7 +437,7 @@ def test_cancelled_queue_can_resume_only_unrendered_plots(tmp_path, monkeypatch)
     entered, finish = threading.Event(), threading.Event()
     calls = []
 
-    def slow_render(payload):
+    def slow_render(payload, report, deliver):
         calls.append(payload["document"]["name"])
         entered.set()
         assert finish.wait(5)
@@ -456,13 +458,12 @@ def test_cancelled_queue_can_resume_only_unrendered_plots(tmp_path, monkeypatch)
         time.sleep(0.01)
     first = calls[0]
     resumed = service.start_render_job({"mode": "bulk", "update_only": True})["job"]
-    assert resumed["total"] == 1
-    assert resumed["items"][0]["name"] != first
     deadline = time.monotonic() + 5
     while service.render_job(resumed["id"])["job"]["status"] == "running":
         assert time.monotonic() < deadline
         time.sleep(0.01)
-    assert len(calls) == 2 and len(set(calls)) == 2
+    assert service.render_job(resumed["id"])["job"]["total"] == 1
+    assert len(calls) == 2 and calls[1] != first
 
 
 def test_preview_identity_ignores_descriptions_and_explicit_defaults(server):
@@ -501,8 +502,9 @@ def test_stored_input_http_catalog_context_and_render(server):
 
     base, _ = server
     catalog = _get(f"{base}/api/analysis/inputs?examples=1")["inputs"]
-    assert len(catalog) == 4
-    assert _get(f"{base}/api/analysis/inputs")["inputs"] == []
+    assert len(catalog) == 3
+    own = _get(f"{base}/api/analysis/inputs")["inputs"]
+    assert not any("artifact" in item["data"] for item in own)
     document = input_examples.templates()[0]["document"]
     context = _post(
         f"{base}/api/analysis/input-context",
