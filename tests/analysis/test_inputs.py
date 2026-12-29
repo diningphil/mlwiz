@@ -28,13 +28,13 @@ def stored(tmp_path):
     return root, workspace
 
 
-@pytest.mark.parametrize("index", range(4))
+@pytest.mark.parametrize("index", range(3))
 def test_example_renders_with_builtin(stored, index):
     root, workspace = stored
     template = input_examples.templates()[index]
     result = render.render(template["document"], root=root, workspace=workspace)
     assert not result.data.empty
-    if index == 3:
+    if index == 2:
         assert not result.table.empty
     else:
         assert result.figure.axes
@@ -68,7 +68,7 @@ def test_sweep_pairs_and_independence_unit(stored):
 
 def test_stored_summary_is_preserved_and_cannot_be_reaveraged(stored):
     root, workspace = stored
-    payload = copy.deepcopy(input_examples.templates()[3]["document"])
+    payload = copy.deepcopy(input_examples.templates()[2]["document"])
     result = render.render_table(payload, root=root, workspace=workspace)
     assert set(result.data.n) == {4}
     assert result.data.value.equals(result.data["mean"])
@@ -169,8 +169,8 @@ def test_imported_examples_are_isolated_and_stay_out_of_the_gallery(tmp_path):
     )
     assert not any(t["id"].startswith("inputs:") for t in service.examples())
     catalog = service.stored_inputs(True)["inputs"]
-    assert len(catalog) == 4
-    assert not service.stored_inputs(False)["inputs"]
+    assert len(catalog) == 3
+    assert not any("artifact" in item["data"] for item in service.stored_inputs(False)["inputs"])
     payload = input_examples.templates()[0]["document"]
     context = service.input_context({"data": payload["panels"][0]["data"], "examples": True})
     assert "fraction" in context["input_schema"]["coordinates"]
@@ -178,53 +178,6 @@ def test_imported_examples_are_isolated_and_stay_out_of_the_gallery(tmp_path):
     result = service.render({"document": payload, "examples": True})
     assert result["rows"] == 64
     assert not list(root.iterdir())
-
-
-def test_declared_evaluator_output_reuses_shared_input(stored, tmp_path):
-    from dataclasses import dataclass
-
-    root, workspace = stored
-
-    @dataclass
-    class Params:
-        offset: float = 0
-
-    @registry.register_evaluator(
-        "test.shared_input",
-        params=Params,
-        title="Test evaluator",
-        description="Synthetic evaluator",
-        output_schema=input_examples.SCHEMA,
-    )
-    def evaluate(ctx, params):
-        result = input_examples.observations()
-        result = result[result.source.eq("adaptive_mlp")].copy()
-        result["value"] += params.offset
-        return result
-
-    assert (
-        cli.plot_main(
-            [
-                "evaluate",
-                "test.shared_input",
-                "--source",
-                "adaptive_mlp",
-                "--root",
-                str(root),
-                "--workspace",
-                str(workspace.folder),
-            ]
-        )
-        == 0
-    )
-    payload = copy.deepcopy(input_examples.templates()[2]["document"])
-    payload["panels"][0]["data"] = {
-        "evaluation": "test.shared_input",
-        "parameters": {"offset": 0},
-        "experiments": ["adaptive_mlp"],
-    }
-    result = render.render(payload, root=root, workspace=workspace)
-    assert len(result.data) == 32
 
 
 @pytest.mark.parametrize(
@@ -311,7 +264,7 @@ def test_dashboard_job_reuse_tracks_stored_revision(stored, monkeypatch):
 def test_summary_uncertainty_can_be_changed_with_cached_data(stored):
     root, workspace = stored
     cache = render.DataCache()
-    payload = copy.deepcopy(input_examples.templates()[3]["document"])
+    payload = copy.deepcopy(input_examples.templates()[2]["document"])
     payload["options"]["spread"] = "none"
     hidden = render.render_table(payload, root=root, workspace=workspace, cache=cache)
     assert "±" not in hidden.table.to_string()

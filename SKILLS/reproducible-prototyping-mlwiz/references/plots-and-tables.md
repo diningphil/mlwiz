@@ -113,7 +113,8 @@ Use the first option that works:
 
 1. Another option of an existing type, or several panels in one figure.
 2. `mlwiz-plot import-input` for existing external data, such as published numbers. It validates a CSV against a schema and keeps its checksum.
-3. A project plugin that registers a plot or table type, loaded with `--plugins my_project.analysis`. Read data only through `mlwiz.analysis.extract`, compute statistics with `mlwiz.analysis.aggregate`, and draw with the helpers in `mlwiz.analysis.render`. Use `extract.run_artifacts` for files that project code wrote into run folders.
-4. An evaluator, when models must be reloaded (for example, accuracy under distribution shift). Register it with `register_evaluator`, rebuild runs with `mlwiz.analysis.checkpoints`, and run it with `mlwiz-plot evaluate`. Evaluating on test data is a final-assessment step, not a design aid.
+3. An evaluator, to measure something on trained models (for example, accuracy under distribution shift). Decorate a function of `run` with `@evaluator` from `mlwiz.analysis` and return a dictionary of numbers, or rows with `by=[...]`. Load the file with `--plugins my_plots.py`. The built-in plots show it with `data: {evaluation: my_plots.function}`. Evaluating on test data is a final-assessment step, not a design aid.
+4. `@plot(evaluator)` on a function of `(ax, data)`, when no built-in plot draws the rows as needed, and `@figures` to install the documents of the project in the dashboard.
+5. `register_plot` or `register_table`, for a general type that reads histories or model selection. Read data only through `mlwiz.analysis.extract`, compute statistics with `mlwiz.analysis.aggregate`, and draw with the helpers in `mlwiz.analysis.render`. Use `extract.run_artifacts` for files that project code wrote into run folders.
 
 Test plugins and evaluators like other extensions. Follow the "Extending" section of the [analysis documentation](https://mlwiz.readthedocs.io/en/stable/analysis.html) and the installed source.

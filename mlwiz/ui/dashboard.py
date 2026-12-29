@@ -2368,7 +2368,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/analysis/jobs":
                 self._send_json(service.render_job(query.get("id", [""])[0], query.get("mode", ["bulk"])[0]))
             elif parsed.path == "/api/analysis/items":
-                self._send_json({"items": service.list_items(), "workspace": str(service.workspace.folder)})
+                self._send_json({"items": service.list_items(query.get("id", [""])[0]), "workspace": str(service.workspace.folder)})
             else:
                 self._send_error(HTTPStatus.NOT_FOUND, "Page not found.")
         except (ValueError, KeyError, FileNotFoundError, LookupError) as error:
@@ -2563,8 +2563,8 @@ def create_server(
 ) -> DashboardServer:
     """Create, but do not start, a dashboard HTTP server.
 
-    ``plugins`` are modules that register project plot and table routines;
-    ``workspace`` overrides where saved specs and evaluator outputs live;
+    ``plugins`` are modules or ``.py`` files with project plots and evaluators;
+    ``workspace`` overrides where saved figures and evaluated data live;
     ``splits_roots`` are folders searched for the data splits files of
     experiments that did not record theirs.
     """
@@ -2630,15 +2630,16 @@ def get_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--plugins",
         default="",
         help=(
-            "Comma-separated modules that register project plot and table "
-            "routines for the Custom plots tab (imported from --project-root)."
+            "Comma-separated .py files, or modules imported from --project-root, "
+            "with your evaluators, plots and figures. Their figures are "
+            "installed in Saved and updated in the background."
         ),
     )
     parser.add_argument(
         "--workspace",
         default=None,
         help=(
-            "Folder for saved custom plots and evaluator outputs (default: "
+            "Folder for saved figures and evaluated data (default: "
             "~/.cache/mlwiz/workspaces/<hash of --logdir>). Never inside --logdir."
         ),
     )
@@ -2681,6 +2682,8 @@ def main() -> None:
     url = f"http://{display_host}:{actual_port}/"
     print(f"MLWiz Dashboard is watching {Path(args.logdir).resolve()}")
     print(f"Open {url} (press Ctrl-C to stop)")
+    if args.plugins:
+        server.analysis.install_figures()
     if args.open_browser:
         threading.Timer(0.15, webbrowser.open, args=(url,)).start()
     try:

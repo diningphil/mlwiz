@@ -424,41 +424,57 @@ def _set(artist, name, value):
 
 
 def finish(figure, document, owners):
-    """Style/tag the complete figure after layout and legends are assembled."""
+    """Lay out the complete figure, style and tag its objects, and measure its margins.
+
+    ``figure_bytes`` reuses the layout and the margins for every file. Styles
+    of single objects can move others, so only then the layout is repeated.
+    """
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     import matplotlib
     from mlwiz.analysis import render, documents
 
+    scopes = [(canvas, owner, view.objects, True) for owner, canvas, view in owners]
+    if isinstance(document, documents.Figure):
+        scopes.append((figure, None, document.objects, False))
+    styled = any(overrides for _, _, overrides, _ in scopes)
     with render._RENDER_LOCK, matplotlib.rc_context(getattr(figure, "_mlwiz_rc", {})):
-        renderer_canvas = FigureCanvasAgg(figure)
-        for _ in range(2):
-            renderer_canvas.draw()
-            entries = []
-            for owner, canvas, view in owners:
-                entries.extend(_collect(canvas, owner, view.objects))
-            if isinstance(document, documents.Figure):
-                entries.extend(_collect(figure, None, document.objects, axes=False))
+        shown_dpi = figure.dpi
+        figure.dpi = matplotlib.rcParams["savefig.dpi"]  # text sizes are rounded to pixels
+        renderer = FigureCanvasAgg(figure).get_renderer()
+        for _ in range(2 if styled else 1):
+            figure.draw_without_rendering()
+            entries = [
+                entry
+                for canvas, owner, overrides, axes in scopes
+                for entry in _collect(canvas, owner, overrides, axes)
+            ]
             for entry in entries:
-                allowed = _properties(entry["target"])
-                limits = {
-                    name: value
-                    for name, value in entry["override"].items()
-                    if name in ("vmin", "vmax")
-                }
-                if limits:
-                    low, high = entry["target"].get_clim()
-                    low, high = limits.get("vmin", low), limits.get("vmax", high)
-                    if low >= high:
-                        raise ValueError("Colour limits require minimum < maximum.")
-                    entry["target"].set_clim(low, high)
-                for name, value in entry["override"].items():
-                    if name in limits:
-                        continue
-                    if name not in allowed:
-                        raise ValueError(f"{entry['label']} does not support {name}.")
-                    _set(entry["target"], name, value)
+                _apply(entry)
+        if styled:
+            figure.draw_without_rendering()
         figure._mlwiz_objects = entries
+        figure._mlwiz_box = figure.get_tightbbox(renderer).padded(render.MARGIN)
+        figure.dpi = shown_dpi
     return figure
+
+
+def _apply(entry):
+    """Apply the styles that the user gave to one object."""
+    target, styles = entry["target"], dict(entry["override"])
+    if not styles:
+        return
+    limits = {name: styles.pop(name) for name in ("vmin", "vmax") if name in styles}
+    if limits:
+        low, high = target.get_clim()
+        low, high = limits.get("vmin", low), limits.get("vmax", high)
+        if low >= high:
+            raise ValueError("Colour limits require minimum < maximum.")
+        target.set_clim(low, high)
+    allowed = _properties(target)
+    for name, value in styles.items():
+        if name not in allowed:
+            raise ValueError(f"{entry['label']} does not support {name}.")
+        _set(target, name, value)
 
 
 def describe(figure):

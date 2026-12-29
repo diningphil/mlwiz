@@ -59,6 +59,18 @@ If you wrote custom classes:
 - **code that calls utility functions**: `mlwiz.data.util.check_argument`,
   `mlwiz.analysis.extract.coerce_sources` and
   `mlwiz.analysis.aggregate.restrict_range`, which MLWiz did not use, are removed
+- **checkpoint evaluators of custom plots**: `register_evaluator` and
+  `mlwiz-plot evaluate` are replaced by `@evaluator`, and the dashboard runs them
+  itself. Stored outputs of the old ones are not used
+
+  | 1.8 | 2.0 |
+  |---|---|
+  | `@register_evaluator(name, params=..., title=..., output_schema=...)` | `@evaluator`; the docstring is the title, `by=[...]` replaces the schema |
+  | a loop over `iter_loaded_runs(ctx, source)`, rows with `run.keys()` | a function of `run` that returns the measured numbers |
+  | parameters, `data.parameters` | one row per setting, chosen with `data.where` |
+  | `ctx.evaluation(...)` in a plot | `@plot(evaluator)`, or `data.evaluation` in a built-in plot |
+  | `mlwiz-plot evaluate NAME --source ...` | nothing: `mlwiz-dashboard`, `mlwiz-plot render` and `mlwiz-table` run what is missing |
+
 - **code that calls the evaluator**: the internal Ray tasks
   `mlwiz.evaluation.evaluator.run_valid` and `run_test` are replaced by
   `run_experiment`. `Experiment.run_valid` and `run_test` do not change
@@ -84,6 +96,14 @@ If you wrote custom classes:
 - the dashboard shows the model graph of the best checkpoint by default, also
   while a run is in progress
 - Ray 2.11 or later is required
+- custom plots appear in about half the time or less after a style change, and when
+  a figure is opened again after a restart. The previews in **Saved** are smaller
+  images; downloads do not change
+- the editor and **Saved** show what is being done, with a progress bar, the elapsed
+  time and **Cancel**, and each preview as soon as it is ready. The editor goes
+  before background updates
+- a plot without trained runs stays empty, with a warning, instead of stopping the
+  whole figure
 - contributions are checked with `ruff` instead of `flake8`. It also reports unused
   names, common mistakes and missing docstrings
 
@@ -97,6 +117,11 @@ If you wrote custom classes:
   prevented the run from resuming and the dashboard from showing its curves
 - `--strict` for `mlwiz-plot render` and `mlwiz-table`: exit with status 1 and
   write nothing when the render gives a warning, such as missing data
+- `@evaluator`, `@plot` and `@figures` in `mlwiz.analysis`: write your own
+  measurements on trained models, plots and saved figures as plain functions. Load
+  the file with `mlwiz-dashboard --plugins my_plots.py`, and the dashboard evaluates
+  your runs in the background, only once per run
+- `mlwiz-plot render` and `mlwiz-table` print their progress
 - `SKILLS/reproducible-prototyping-mlwiz`, a skill for coding agents that build
   and audit MLWiz experiments
 

@@ -1,4 +1,4 @@
-"""Small synthetic input templates; no checkpoint evaluation is performed."""
+"""Small synthetic examples of imported data."""
 
 from __future__ import annotations
 
@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from mlwiz.analysis import extract, inputs
-from mlwiz.analysis.render import evaluation_key
+from mlwiz.analysis import inputs
 
 SCHEMA = {
     "version": 1,
@@ -85,23 +84,6 @@ def build(root: Path, workspace) -> None:
     inputs.import_frame(
         workspace, "demo.compression", frame, SCHEMA, {"synthetic": True}
     )
-    # This is a cached evaluator result, not a model being run in the dashboard.
-    evaluated = frame[frame.method.eq("soft") & frame.fraction.eq(0.5)].copy()
-    source = extract.Source("adaptive_mlp", root / "adaptive_mlp")
-    evaluated = evaluated[evaluated.source.eq(source.label)]
-    key = evaluation_key("demo.cached_accuracy", {}, source)
-    workspace.write_evaluation(
-        "demo.cached_accuracy",
-        key,
-        evaluated,
-        {
-            "evaluator": "demo.cached_accuracy",
-            "params": {},
-            "source": str(source.path),
-            "schema": SCHEMA,
-            "provenance": {"synthetic": True},
-        },
-    )
     # Summaries retain their sampling unit and exact uncertainty convention.
     unit = frame.groupby(
         ["source", "run", "method", "fraction", "quantity"], as_index=False
@@ -171,26 +153,6 @@ def templates() -> list[dict]:
                         "x_quantity": "result:test_parameters",
                         "y_quantity": "result:test_accuracy",
                         "color_by": ["source", "method"],
-                    },
-                }
-            ),
-        },
-        {
-            "id": "inputs:evaluation",
-            "name": "Evaluator output · accuracy and size",
-            "description": "Stored evaluator output shown by the ordinary scatter plot; opening it never runs a model.",
-            "document": figure(
-                {
-                    "plot": "scatter",
-                    "data": {
-                        "experiments": ["adaptive_mlp"],
-                        "evaluation": "demo.cached_accuracy",
-                        "parameters": {},
-                        "coordinate": "fraction",
-                    },
-                    "options": {
-                        "x_quantity": "result:test_parameters",
-                        "y_quantity": "result:test_accuracy",
                     },
                 }
             ),

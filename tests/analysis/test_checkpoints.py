@@ -11,8 +11,7 @@ import pytest
 import torch
 import yaml
 
-from mlwiz.analysis import checkpoints, extract, registry, render
-from mlwiz.analysis.cli import plot_main
+from mlwiz.analysis import checkpoints, evaluations, extract, render
 from mlwiz.analysis.workspace import Workspace
 from mlwiz.data.util import preprocess_data
 from mlwiz.launch_experiment import evaluation
@@ -117,17 +116,22 @@ def test_iter_loaded_runs_shares_data_per_fold(experiment):
     assert same_fold[0].data_provider() is same_fold[1].data_provider()
 
 
-def test_evaluator_end_to_end(experiment, workspace_home):
-    from tests.analysis import evaluator_example  # noqa: F401  (registers the evaluator)
+def test_evaluator_end_to_end(experiment, tmp_path):
+    from tests.analysis import plugin_example  # noqa: F401  (registers the evaluators)
 
-    root = experiment.parent
-    routine = registry.get("project.test_accuracy", registry.EVALUATOR)
-    ctx = render.Context(sources=[extract.Source("mlp", experiment)], root=root, workspace=Workspace(root))
-    params = registry.parse_params(routine.params, {})
-    frame = routine.render(ctx, params)
-    assert len(frame) == 3 and frame["accuracy"].between(0, 100).all()
+    workspace, source = Workspace(experiment.parent, tmp_path), extract.Source("mlp", experiment)
+    evaluations.evaluate("tests.accuracy", [source], workspace)
+    rows = evaluations.read("tests.accuracy", [source], workspace)
+    assert len(rows) == 9 and set(rows["split"]) == {"training", "validation", "test"}
+    stored = {ref.outer_fold: checkpoints.LoadedRun(ref, experiment, ref.path / "best_checkpoint.pth").results
+              for ref in extract.iter_runs(source, extract.FINAL_RUNS)}
+    for row in rows[rows["split"] == "test"].itertuples():
+        assert row.accuracy == pytest.approx(stored[row.outer_fold]["test_main_score"], abs=1e-3)
 
-    command = ["evaluate", "project.test_accuracy", "--root", str(root), "--source", experiment.name, "--label", "mlp", "--plugins", "tests.analysis.evaluator_example"]
-    assert plot_main(command) == 0
-    stored = ctx.evaluation("project.test_accuracy", registry.params_to_dict(params), ctx.sources[0])
-    assert stored["accuracy"].tolist() == pytest.approx(frame["accuracy"].tolist())
+
+def test_runs_load_only_what_is_used(experiment):
+    ref = next(extract.iter_runs(experiment, extract.FINAL_RUNS))
+    run = checkpoints.LoadedRun(ref, experiment, ref.path / "missing.pth")
+    assert run.results["test_main_score"] >= 0 and run.config["model"]
+    with pytest.raises(checkpoints.UnfinishedRun, match="checkpoint: true"):
+        run.model  # noqa: B018

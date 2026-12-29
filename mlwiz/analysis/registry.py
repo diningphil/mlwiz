@@ -1,4 +1,4 @@
-"""Registry of plot, table and evaluator routines.
+"""Registry of plot and table routines.
 
 A routine is registered once and then reachable from the dashboard, the
 ``mlwiz-plot`` / ``mlwiz-table`` commands and Python. Each routine has:
@@ -13,7 +13,7 @@ A routine is registered once and then reachable from the dashboard, the
 * one or more ``templates`` (example specs), rendered on synthetic data in
   the dashboard's template picker and Examples gallery;
 * presentation metadata: a ``category``, a ``tier`` (``"standard"`` for
-  general routines, ``"special"`` for project or evaluator-backed ones), a
+  general routines, ``"special"`` for those of a project), a
   structured ``help`` text, a ``layout`` of form sections and declarative
   ``requires`` checks against the selected experiments.
 
@@ -24,9 +24,9 @@ found in the selected experiments) and a ``default_from`` key (the value is
 filled from the experiments until the user changes it); see
 :mod:`mlwiz.analysis.context`.
 
-Project-specific routines live in plugin modules (``--plugins my_project.analysis``)
-that call the same decorators. The browser can only choose a registered
-routine and send JSON parameters; it can never send code.
+Projects add their own plots in plugins (``--plugins my_plots.py``), with the
+shorter decorators of :mod:`mlwiz.analysis.plugins`. The browser can only choose
+a registered routine and send JSON parameters; it can never send code.
 """
 
 from __future__ import annotations
@@ -35,16 +35,17 @@ import dataclasses
 import difflib
 import importlib
 import re
+import sys
 import threading
 import types
 import typing
 from dataclasses import MISSING, dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Union
 
 PLOT = "plot"
 TABLE = "table"
-EVALUATOR = "evaluator"
-KINDS = (PLOT, TABLE, EVALUATOR)
+KINDS = (PLOT, TABLE)
 
 STANDARD = "standard"
 SPECIAL = "special"
@@ -282,7 +283,7 @@ def routine_help(
 
 @dataclass
 class Routine:
-    """A registered plot, table or evaluator."""
+    """A registered plot or table."""
 
     name: str
     kind: str
@@ -298,7 +299,7 @@ class Routine:
     help: dict[str, Any] = field(default_factory=dict)
     layout: list[dict[str, Any]] = field(default_factory=list)
     requires: dict[str, Any] = field(default_factory=dict)
-    output_schema: Optional[dict] = None
+    evaluation: str = ""  # the evaluator whose rows it draws; empty when it reads other data
 
     @property
     def example(self) -> Optional[Callable[[], dict]]:
@@ -343,11 +344,7 @@ class Routine:
             "requires": self.requires,
             "params": schema(self.params),
             "has_example": self.templates is not None,
-            **(
-                {"output_schema": self.output_schema}
-                if self.output_schema is not None
-                else {}
-            ),
+            "evaluation": self.evaluation,
         }
 
 
@@ -472,13 +469,12 @@ def _make(
     help: Optional[dict],
     layout,
     requires: Optional[dict],
+    evaluation: str = "",
 ) -> Routine:
     _check_params(params)
     origin = function.__module__
     if tier is None:
-        tier = (
-            STANDARD if origin.startswith("mlwiz.") and kind != EVALUATOR else SPECIAL
-        )
+        tier = STANDARD if origin.startswith("mlwiz.") else SPECIAL
     if tier not in TIERS:
         raise ValueError(f"tier must be one of {TIERS}.")
     unknown = sorted(set(requires or {}) - set(REQUIREMENTS))
@@ -506,6 +502,7 @@ def _make(
         help=help or routine_help(description),
         layout=_layout(layout, params),
         requires=dict(requires or {}),
+        evaluation=evaluation,
     )
 
 
@@ -523,6 +520,7 @@ def register_plot(
     help: Optional[dict] = None,
     layout: Optional[Sequence] = None,
     requires: Optional[dict] = None,
+    evaluation: str = "",
 ):
     """Register ``draw(frame, params, ctx) -> matplotlib.figure.Figure``.
 
@@ -530,6 +528,8 @@ def register_plot(
     ``params`` should inherit :class:`AxesParams`. ``templates`` returns a list
     of example specs (``example`` is the single-spec shorthand). ``tier``
     defaults to ``"standard"`` for MLWiz routines and ``"special"`` for plugins.
+    ``evaluation`` names the evaluator whose rows the plot draws; plugins set it
+    with :func:`mlwiz.analysis.plugins.plot`.
     """
 
     def decorator(draw: Callable) -> Callable:
@@ -549,6 +549,7 @@ def register_plot(
                 help,
                 layout,
                 requires,
+                evaluation,
             )
         )
         return draw
@@ -597,48 +598,6 @@ def register_table(
     return decorator
 
 
-def register_evaluator(
-    name: str,
-    *,
-    params: type,
-    title: str,
-    description: str,
-    category: str = "",
-    help: Optional[dict] = None,
-    output_schema: Optional[dict] = None,
-):
-    """Register ``evaluate(ctx, params) -> DataFrame`` for checkpoint re-evaluation.
-
-    Evaluators may load models and data, so they only run from the command
-    line (``mlwiz-plot evaluate``). Their output is stored in the workspace and
-    read by plots through :meth:`mlwiz.analysis.render.Context.evaluation`.
-    Evaluators are always special routines.
-    """
-
-    def decorator(evaluate: Callable) -> Callable:
-        routine = _make(
-            name,
-            EVALUATOR,
-            params,
-            None,
-            evaluate,
-            title,
-            description,
-            None,
-            None,
-            category,
-            SPECIAL,
-            help,
-            None,
-            None,
-        )
-        routine.output_schema = output_schema
-        _register(routine)
-        return evaluate
-
-    return decorator
-
-
 def ensure_builtins() -> None:
     """Import the routines shipped with MLWiz exactly once."""
     global _BUILTINS_LOADED
@@ -648,15 +607,30 @@ def ensure_builtins() -> None:
             _BUILTINS_LOADED = True
 
 
-def load_plugins(modules: list[str] | tuple[str, ...]) -> list[str]:
-    """Import plugin modules that register project routines; returns their names."""
+def _plugin_module(plugin: str) -> str:
+    """Module name of a plugin; the root folder of a plugin file is added to ``sys.path``."""
+    if not plugin.endswith(".py"):
+        return plugin
+    path = Path(plugin)
+    if not path.is_file():
+        raise FileNotFoundError(f"The plugin file {plugin} does not exist.")
+    root = path.parent
+    while (root / "__init__.py").is_file():
+        root = root.parent
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    return ".".join(path.relative_to(root).with_suffix("").parts)
+
+
+def load_plugins(plugins: Sequence[str]) -> list[str]:
+    """Import plugins, given as modules or ``.py`` files; returns them with absolute file paths."""
     ensure_builtins()
     loaded = []
-    for module in modules:
-        module = module.strip()
-        if module:
-            importlib.import_module(module)
-            loaded.append(module)
+    for plugin in filter(None, map(str.strip, plugins)):
+        if plugin.endswith(".py"):
+            plugin = str(Path(plugin).expanduser().resolve())
+        importlib.import_module(_plugin_module(plugin))
+        loaded.append(plugin)
     return loaded
 
 

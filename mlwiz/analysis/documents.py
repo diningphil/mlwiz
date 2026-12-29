@@ -35,7 +35,7 @@ from typing import Any, Callable, Optional
 
 import yaml
 
-from mlwiz.analysis import registry
+from mlwiz.analysis import plugins, registry
 from mlwiz.analysis.extract import Source
 
 DEFAULT_PALETTE = "okabe_ito"
@@ -90,9 +90,11 @@ FIGURE_KEYS = (
 )
 PANEL_KEYS = ("plot", "description", "data", "options", "show", "visible", "objects")
 TABLE_KEYS = ("table", "name", "description", "data", "options", "presentation")
-DATA_KEYS = ("experiments", "artifact", "evaluation", "parameters", "coordinate", "where")
+DATA_KEYS = ("experiments", "artifact", "evaluation", "coordinate", "where")
 SHOW_KEYS = ("title", "xlabel", "ylabel", "xticklabels", "yticklabels", "legend")
 LEGENDS = ("each", "shared", "none")
+# Raise it when stored data must be read again, because what is stored with it changed.
+DATA_VERSION = 2
 
 
 def _validate_style(style: Any) -> dict[str, Any]:
@@ -161,7 +163,7 @@ def _at(path: str, function: Callable, *args, **kwargs):
 
 @dataclass
 class Data:
-    """Experiments, or stored measurements, that one panel or table reads."""
+    """Experiments, imported data or evaluator rows that one panel or table reads."""
 
     experiments: list[Source] = field(default_factory=list)
     reference: dict = field(default_factory=dict)
@@ -202,7 +204,6 @@ class Data:
                     **{
                         target: value[source]
                         for source, target in (
-                            ("parameters", "params"),
                             ("coordinate", "x"),
                             ("where", "where"),
                         )
@@ -210,10 +211,8 @@ class Data:
                     },
                 }
             )
-        elif set(value) & {"parameters", "coordinate", "where"}:
-            raise ValueError(
-                "data.parameters, data.coordinate and data.where need data.artifact or data.evaluation."
-            )
+        elif set(value) & {"coordinate", "where"}:
+            raise ValueError("data.coordinate and data.where need data.artifact or data.evaluation.")
         return cls(experiments, reference, copy.deepcopy(value))
 
 
@@ -289,6 +288,15 @@ def _objects(payload):
     return copy.deepcopy(payload.get("objects", {}))
 
 
+def _panel_data(value, definition, root) -> Data:
+    """Data of a panel; a plot made for one evaluator always shows its rows."""
+    if definition.evaluation and isinstance(value, dict):
+        if value.get("evaluation", definition.evaluation) != definition.evaluation:
+            raise ValueError(f"{definition.name} shows {definition.evaluation}, not {value['evaluation']}.")
+        value = {**value, "evaluation": definition.evaluation}
+    return Data.parse(value, root)
+
+
 def _panel(payload, root, style) -> View:
     if not isinstance(payload, dict):
         raise ValueError("A panel must be a mapping.")
@@ -296,7 +304,7 @@ def _panel(payload, root, style) -> View:
     if not isinstance(payload.get("plot"), str):
         raise ValueError("A panel needs 'plot' naming a registered plot.")
     definition = _definition(payload["plot"], registry.PLOT)
-    data = _at("data", Data.parse, payload.get("data"), root)
+    data = _at("data", _panel_data, payload.get("data"), definition, root)
     options = _at("options", registry.parse_params, definition.params, payload.get("options"))
     visible = payload.get("visible", True)
     if not isinstance(visible, bool):
@@ -448,7 +456,8 @@ def schema() -> dict[str, Any]:
         "data": {
             "keys": list(DATA_KEYS),
             "experiments": "list of paths relative to the results folder, or {path, label}",
-            "artifact, evaluation": "imported data or evaluator output instead of experiment results",
+            "artifact": "name of imported data to show instead of the experiment results",
+            "evaluation": [item.name for item in plugins.evaluators()],
         },
         "style": {
             "defaults": STYLE_DEFAULTS,
@@ -474,11 +483,13 @@ def kind(document):
 
 def data_key(view: View):
     values, _ = registry.split_stages(view.definition.params, registry.params_to_dict(view.options))
-    return hashlib.sha256(
-        _canonical(
-            {"definition": view.definition.name, "data": _data_identity(view.data), "options": values}
-        ).encode()
-    ).hexdigest()
+    identity = {
+        "version": DATA_VERSION,
+        "definition": view.definition.name,
+        "data": _data_identity(view.data),
+        "options": values,
+    }
+    return hashlib.sha256(_canonical(identity).encode()).hexdigest()
 
 
 def _data_identity(data):
@@ -561,13 +572,17 @@ def relative_paths(document, root):
 
 
 def input_revision(document, root, workspace):
+    """Changes when imported data or evaluator rows that the document shows change."""
     from mlwiz.analysis import render
+    from mlwiz.analysis.evaluations import NothingEvaluated
 
-    revisions = [
-        render._context(view, root, workspace).input_revision
-        for view in views(document, root)
-        if view.data.reference or view.definition.name == "comparison"
-    ]
+    revisions = []
+    for view in views(document, root):
+        if view.data.reference or view.definition.name == "comparison":
+            try:
+                revisions.append(render._context(view, root, workspace).input_revision)
+            except NothingEvaluated:
+                revisions.append("")
     return hashlib.sha256("|".join(revisions).encode()).hexdigest() if revisions else ""
 
 

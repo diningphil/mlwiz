@@ -2,7 +2,7 @@
 
 import pytest
 from mlwiz.analysis import render
-from mlwiz.analysis.figures import render_figure
+from mlwiz.analysis.panels import render_figure
 
 
 def test_panels_draw_like_single_plots_and_export_vectors(example_root):

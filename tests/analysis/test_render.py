@@ -8,7 +8,6 @@ import pytest
 pytest.importorskip("matplotlib")
 
 from mlwiz.analysis import registry, render  # noqa: E402
-from mlwiz.analysis.workspace import Workspace  # noqa: E402
 
 
 def _examples():
@@ -110,28 +109,6 @@ def test_exported_script_re_renders(example_root, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     exec(compile(script, "exported.py", "exec"), {"__name__": "__main__"})
     assert (tmp_path / "figure.pdf").stat().st_size > 0
-
-
-def test_documented_plugin_registers_and_renders(example_root):
-    registry.load_plugins(["tests.analysis.plugin_example"])
-    routine = registry.get("project.generalization_gap", registry.PLOT)
-    assert routine.origin == "tests.analysis.plugin_example"
-    result = render.render(routine.example(), root=example_root)
-    assert list(result.data["source"].unique()) == ["Fixed", "Adaptive"]
-    assert routine.tier == registry.SPECIAL and routine.help["how_to"]
-
-
-def test_missing_evaluation_explains_cli_command(example_root, workspace_home):
-    workspace = Workspace(example_root)
-    ctx = render.Context(sources=[], root=example_root, workspace=workspace)
-    source = render.Source("fixed", example_root / "fixed_mlp")
-    with pytest.raises(LookupError, match="mlwiz-plot evaluate demo"):
-        ctx.evaluation("demo", {"split": "test"}, source)
-    key = render.evaluation_key("demo", {"split": "test"}, source)
-    workspace.write_evaluation(
-        "demo", key, pd.DataFrame({"value": [1.0]}), {"evaluator": "demo"}
-    )
-    assert ctx.evaluation("demo", {"split": "test"}, source)["value"].tolist() == [1.0]
 
 
 def test_colorblind_default_applies_to_automatic_lines_scatter_and_images():

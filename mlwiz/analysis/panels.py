@@ -13,6 +13,8 @@ from typing import Sequence
 import pandas as pd
 
 from mlwiz.analysis import render, documents as spec
+from mlwiz.analysis.evaluations import NothingEvaluated
+from mlwiz.analysis.progress import DRAWING, READING, Report, silent
 
 
 def _refreshes(refresh: bool | Sequence[int], index: int) -> bool:
@@ -26,8 +28,12 @@ def render_figure(
     cache=None,
     context_for=None,
     refresh: bool | Sequence[int] = False,
+    report: Report = silent,
 ) -> "render.PlotResult":
-    """Render every visible panel; ``refresh`` rereads all panels (``True``) or the listed ones."""
+    """Render every visible panel; ``refresh`` rereads all panels (``True``) or the listed ones.
+
+    All data is read first, so that only drawing keeps other renders waiting.
+    """
     document = spec.parse(document, root)
     if not isinstance(document, spec.Figure):
         raise ValueError("render_figure needs a figure document.")
@@ -38,6 +44,18 @@ def render_figure(
     matplotlib, Figure = render._matplotlib()
     datasets, warnings = [], []
     panel_info: list[dict] = [{} for _ in parsed]
+    visible = [index for index, item in enumerate(parsed) if item.visible]
+    contents = {}
+    for step, index in enumerate(visible):
+        item = parsed[index]
+        experiments = ", ".join(source.label for source in item.data.experiments)
+        detail = f"plot {step + 1} of {len(visible)}" + (f" ({experiments})" if experiments else "")
+        refreshed = _refreshes(refresh, index)
+        render.evaluate(item, root, workspace, refreshed, report)
+        report(READING, detail, step, len(visible))
+        contents[index] = _read(
+            item, root, workspace, (cache or render.DataCache()).refreshed() if refreshed else cache, context_for
+        )
     with (
         render._RENDER_LOCK,
         matplotlib.rc_context(render.rc_params(style, rows, columns)),
@@ -52,35 +70,32 @@ def render_figure(
         canvases = figure.subfigures(rows, columns, squeeze=False).ravel()
         drawn = []
         prefix = len(parsed) > 1
-        for index, (item, canvas) in enumerate(zip(parsed, canvases)):
+        for step, index in enumerate(visible):
+            report(DRAWING, f"plot {step + 1} of {len(visible)}", step, len(visible) + 1)
+            item, canvas = parsed[index], canvases[index]
             label = f"Plot {index + 1}: " if prefix else ""
-            if not item.visible:
-                canvas.set_visible(False)
+            content = contents[index]
+            if isinstance(content, str):
+                title = getattr(item.options, "title", "")
+                canvas.text(0.5, 0.5, f"{title}\n{content}".strip(), ha="center", va="center", wrap=True)
+                warnings.append(label + content)
                 continue
-            if not item.data.experiments and not item.data.reference:
-                canvas.text(0.5, 0.5, "Choose data for this plot", ha="center", va="center")
-                warnings.append(f"{label}no data chosen yet.")
-                continue
-            ctx = render._context(item, root, workspace)
+            ctx, frame = content
             ctx.canvas = canvas
-            panel_cache = cache
-            if _refreshes(refresh, index):
-                panel_cache = (cache or render.DataCache()).refreshed()
             with render._explained(item, ctx, context_for) as stage:
-                frame = render._data(item, ctx, panel_cache)
                 stage[0] = "drawing"
                 result = item.definition.render(frame, item.options, ctx)
                 if result is not canvas:
                     raise ValueError(
                         f"{item.definition.name} must draw with new_figure(ctx) to be placed in a figure."
                     )
-            render._explain(item, ctx, frame, context_for)
             drawn.append((index, item, canvas))
             datasets.append(frame.assign(panel=index + 1))
             panel_info[index] = ctx.data_info
             warnings.extend(label + message for message in ctx.warnings)
-        for canvas in canvases[len(parsed) :]:
-            canvas.set_visible(False)
+        for index, canvas in enumerate(canvases):
+            canvas.set_visible(index in contents)
+        report(DRAWING, "whole figure", len(visible), len(visible) + 1)
         arrange(figure, drawn, document, columns)
         figure._mlwiz_rc = render.rc_params(style, rows, columns)
     from mlwiz.analysis import interaction
@@ -93,6 +108,18 @@ def render_figure(
         summary(panel_info),
         panel_info,
     )
+
+
+def _read(item, root, workspace, cache, context_for):
+    """The context and data of a panel, or the reason why there is nothing to draw."""
+    if not item.data.experiments and item.data.reference.get("kind") != "artifact":
+        return "Choose data for this plot"
+    try:
+        ctx = render._context(item, root, workspace)
+    except NothingEvaluated as error:
+        return str(error)
+    with render._explained(item, ctx, context_for):
+        return ctx, render._data(item, ctx, cache, context_for)
 
 
 def summary(panels: Sequence[dict]) -> dict:

@@ -1497,10 +1497,24 @@ Save the figure, or render the same document from the command line:
     mlwiz-plot render figure.yaml --root RESULTS -o figure.pdf --data figure.csv
     mlwiz-table table.yaml --root RESULTS --format latex
 
-Figures specific to your project, for example ones that read a file your
-model writes, go in a plugin module loaded with
-``mlwiz-dashboard --logdir RESULTS --plugins myproject.analysis``; they appear
-under **Special**. Going through registered plot types, rather than one script
+To measure something on your trained models and plot it, write a function that
+receives a run, and load its file with
+``mlwiz-dashboard --logdir RESULTS --plugins my_plots.py``::
+
+    from mlwiz.analysis import evaluator, plot
+
+    @evaluator
+    def gap(run):
+        """Generalization gap"""
+        return {"gap": run.results["training_main_score"] - run.results["test_main_score"]}
+
+    @plot(gap)
+    def gap_bars(ax, data):
+        """Generalization gap per experiment"""
+        ax.bar(*zip(*data.groupby("source")["gap"].mean().items()))
+
+The dashboard evaluates the runs in the background and shows the progress; the
+plot appears under **Special**. Going through registered plot types, rather than one script
 per figure, means every person and coding agent on the project computes a
 number the same way, and a saved document reproduces a figure months later.
 See :doc:`analysis` for the document format, how to write a plugin and what

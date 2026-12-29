@@ -245,50 +245,35 @@ def effective(row, column, fallback):
     return value
 
 
-def source_paths(params, fallback, root):
-    """Experiment folders read by any cell of the table."""
-    paths = set()
+def selections(params, fallback, root):
+    """The different data that the cells of the table read."""
+    found = {}
     for row in params.rows:
         for column in params.columns:
             value = effective(row, column, fallback)
-            if value["kind"] in {"text", "row_label"} or not value.get("data"):
-                continue
-            try:
-                selection = documents.Data.parse(value["data"], root)
-            except ValueError:
-                continue
-            paths.update(str(source.path) for source in selection.experiments)
-    return sorted(paths)
+            if value["kind"] not in {"text", "row_label"} and value.get("data"):
+                found[json.dumps(value["data"], sort_keys=True)] = value["data"]
+    return [documents.Data.parse(data, root) for data in found.values()]
 
 
 def input_revision(params, fallback, root, workspace):
+    """Changes when imported data or evaluator rows that the table reads change."""
     from mlwiz.analysis import inputs, tables
 
     revisions = []
-    seen = set()
-    for row in params.rows:
-        for column in params.columns:
-            value = effective(row, column, fallback)
-            if value["kind"] in {"text", "row_label"}:
-                continue
-            data = value["data"]
-            key = json.dumps(data, sort_keys=True)
-            if key in seen:
-                continue
-            seen.add(key)
-            selection = documents.Data.parse(data, root)
-            if not selection.reference:
-                continue
-            try:
-                if tables.is_records(workspace, selection.reference):
-                    _, _, revision = tables.load_records(workspace, selection.reference)
-                else:
-                    _, _, _, revision = inputs.resolve(
-                        selection.reference, selection.experiments, workspace
-                    )
-            except (OSError, ValueError, LookupError):
-                revision = "unavailable:" + key
-            revisions.append(revision)
+    for selection in selections(params, fallback, root):
+        if not selection.reference:
+            continue
+        try:
+            if tables.is_records(workspace, selection.reference):
+                _, _, revision = tables.load_records(workspace, selection.reference)
+            else:
+                _, _, _, revision = inputs.resolve(
+                    selection.reference, selection.experiments, workspace
+                )
+        except (OSError, ValueError, LookupError):
+            revision = "unavailable:" + json.dumps(selection.raw, sort_keys=True)
+        revisions.append(revision)
     return hashlib.sha256("|".join(revisions).encode()).hexdigest() if revisions else ""
 
 

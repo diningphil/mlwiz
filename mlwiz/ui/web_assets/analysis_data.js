@@ -1,5 +1,5 @@
-/* The Data tab of one plot or table: where its values come from (experiments,
-   or imported measurements), which rows to keep, and what the experiments contain. */
+/* The Data tab of one plot or table: where its values come from (the results of
+   experiments, imported data or what your functions measure), which rows to keep, and what the experiments contain. */
 (() => {
   function create(editor) {
     const { state, el, make, clone, same } = editor;
@@ -23,8 +23,9 @@
     }
 
     function useSource(active, entry) {
-      active.data = entry ? clone(entry.data) : { experiments: editor.currentExperimentSources() };
-      active.data.experiments ||= [];
+      const chosen = active.data.experiments;
+      const experiments = chosen?.length ? chosen : editor.currentExperimentSources();
+      active.data = entry ? { experiments: entry.data.artifact ? [] : experiments, ...clone(entry.data) } : { experiments };
       if (active.table && active.presentation) {
         for (const key of ["columns", "labels", "formats", "where", "pivot", "sort", "group_by", "search"]) delete active.presentation[key];
       }
@@ -36,14 +37,10 @@
       if (has("level")) active.options.level = summary ? "config" : "run";
       if (summary && has("show_runs")) active.options.show_runs = false;
       delete active.objects;
-      if (active.data.evaluation) {
-        const experiment = editor.experimentList().find((item) => item.path.split("/").pop() === entry.source?.split("/").pop());
-        active.data.experiments = experiment ? [{ path: experiment.path, label: experiment.label }] : editor.currentExperimentSources();
-      }
       state.contextKey = "";
     }
 
-    /** The data source chooser; shown only when imported measurements exist. */
+    /** The data source chooser; shown only when there is something else than experiment results. */
     async function renderInputs() {
       const target = el("cp-input-controls");
       const active = state.view, examples = state.examplesMode;
@@ -53,19 +50,20 @@
         target.replaceChildren();
         state.inputCatalog = result.inputs || [];
         const records = name(active) === "records";
+        const only = editor.routine(name(active)).evaluation;
         const entries = state.inputCatalog
           .filter((item) => (item.schema.kind === "records") === records)
+          .filter((item) => !only || item.data.evaluation === only)
           .filter((item) => !item.superseded_by || item.data.artifact === active.data.artifact)
           .filter((item, index, all) => all.findIndex((other) => same(other.data, item.data)) === index);
         if (!entries.length && !stored(active.data)) return;
         const selected = entries.findIndex((item) =>
-          item.data.artifact === active.data.artifact && item.data.evaluation === active.data.evaluation &&
-          same(item.data.parameters || {}, active.data.parameters || {}));
+          item.data.artifact === active.data.artifact && item.data.evaluation === active.data.evaluation);
         const select = document.createElement("select");
         select.setAttribute("aria-label", "Data source");
-        select.append(new Option("Experiment results", ""));
-        entries.forEach((item, index) => select.append(new Option(`Imported · ${title(item)}`, String(index))));
-        if (stored(active.data) && selected < 0) select.append(new Option("Imported data not found", "missing"));
+        if (!only) select.append(new Option("Experiment results", ""));
+        entries.forEach((item, index) => select.append(new Option(`${item.data.artifact ? "Imported" : "Measured"} · ${title(item)}`, String(index))));
+        if (stored(active.data) && selected < 0) select.append(new Option("Data not found", "missing"));
         select.value = stored(active.data) ? (selected < 0 ? "missing" : String(selected)) : "";
         select.addEventListener("change", () => {
           if (state.view !== active || select.value === "missing") return;
@@ -76,23 +74,7 @@
         const label = make("label", "cp-field cp-wide");
         label.append(make("span", "", "Data source"), select);
         target.append(label);
-        const entry = entries[selected];
-        if (!entry) return;
-        const coordinates = Object.entries(entry.schema.coordinates || {});
-        if (coordinates.length) {
-          const control = document.createElement("select");
-          control.setAttribute("aria-label", "Coordinate");
-          for (const [key, meta] of coordinates) control.append(new Option(meta.label || key, key));
-          control.value = active.data.coordinate || coordinates[0][0];
-          control.addEventListener("change", () => {
-            if (state.view !== active) return;
-            active.data.coordinate = control.value;
-            editor.changed("data", { context: true });
-          });
-          const wrapper = make("label", "cp-field");
-          wrapper.append(make("span", "", "Coordinate"), control);
-          target.append(wrapper);
-        }
+        if (selected < 0) return;
         const filters = make("div", "cp-data-filters cp-wide");
         filters.id = "cp-data-filters";
         target.append(filters);
@@ -102,11 +84,12 @@
       }
     }
 
-    /** Row filters for imported measurements (for example one benchmark dataset). */
+    /** The x coordinate and the row filters of imported or measured data (for example one benchmark dataset). */
     function renderFilters() {
       const target = el("cp-data-filters"), active = state.view;
       if (!target || !active || state.contextView !== active) return;
       target.replaceChildren();
+      renderCoordinate(target, active);
       const columns = state.context.data_filters || [];
       if (!columns.length) return;
       target.append(make("strong", "", "Keep only rows where"));
@@ -163,6 +146,23 @@
         if (column) write({ ...mapping, [column.name]: column.values[0] });
       });
       target.append(add);
+    }
+
+    function renderCoordinate(target, active) {
+      const coordinates = Object.entries(state.context.input_schema?.coordinates || {});
+      if (!coordinates.length || editor.routine(name(active)).evaluation) return;
+      const control = document.createElement("select");
+      control.setAttribute("aria-label", "Coordinate");
+      for (const [key, meta] of coordinates) control.append(new Option(meta.label || key, key));
+      control.value = active.data.coordinate || coordinates[0][0];
+      control.addEventListener("change", () => {
+        if (state.view !== active) return;
+        active.data.coordinate = control.value;
+        editor.changed("data", { context: true });
+      });
+      const wrapper = make("label", "cp-field");
+      wrapper.append(make("span", "", "Coordinate"), control);
+      target.append(wrapper);
     }
 
     function renderSources() {

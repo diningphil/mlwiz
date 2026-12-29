@@ -341,8 +341,6 @@ def _transpose(frame, bold, labels):
 
 
 def import_records(workspace, name, frame, provenance=None, schema=None):
-    from mlwiz.analysis import extract, render
-
     if (
         not len(frame.columns)
         or frame.columns.duplicated().any()
@@ -397,12 +395,8 @@ def import_records(workspace, name, frame, provenance=None, schema=None):
         }
     else:
         schema = inferred
-    key = render.evaluation_key(
-        "artifact." + name, {}, extract.Source(name, workspace.root)
-    )
-    return workspace.write_evaluation(
-        "artifact." + name,
-        key,
+    return workspace.write_import(
+        name,
         frame,
         {
             "kind": "artifact",
@@ -423,14 +417,9 @@ def import_records(workspace, name, frame, provenance=None, schema=None):
 
 
 def load_records(workspace, reference):
-    from mlwiz.analysis import extract, render
-
     if not workspace or reference.get("kind") != "artifact":
         raise ValueError("A records table needs an imported artifact.")
-    name = reference["name"]
-    storage = "artifact." + name
-    key = render.evaluation_key(storage, {}, extract.Source(name, workspace.root))
-    csv, meta = workspace.evaluation_paths(storage, key)
+    csv, meta = workspace.import_paths(reference["name"])
     metadata = json.loads(meta.read_text())
     schema = metadata["schema"]
     if schema.get("kind") != "records":
@@ -465,14 +454,9 @@ def load_records(workspace, reference):
 
 
 def is_records(workspace, reference):
-    from mlwiz.analysis import extract, render
-
     if not workspace or reference.get("kind") != "artifact":
         return False
-    name = reference["name"]
-    storage = "artifact." + name
-    key = render.evaluation_key(storage, {}, extract.Source(name, workspace.root))
-    _, meta = workspace.evaluation_paths(storage, key)
+    _, meta = workspace.import_paths(reference["name"])
     try:
         return json.loads(meta.read_text()).get("schema", {}).get("kind") == "records"
     except (OSError, ValueError):

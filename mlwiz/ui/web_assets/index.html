@@ -452,7 +452,17 @@
                 <label class="cp-auto"><input type="checkbox" id="cp-auto" checked /> Render on every change</label>
                 <span class="cp-status" id="cp-status" role="status" aria-live="polite"></span>
               </div>
-              <div class="cp-preview" id="cp-preview"><p class="cp-empty">Choose experiments, then render.</p></div>
+              <div class="cp-preview-frame">
+                <div class="cp-progress" id="cp-progress" hidden>
+                  <progress max="1" aria-label="Progress"></progress>
+                  <div>
+                    <span class="cp-progress-text" role="status" aria-live="polite"></span>
+                    <span class="cp-progress-time"></span>
+                    <button type="button" class="cp-small">Cancel</button>
+                  </div>
+                </div>
+                <div class="cp-preview" id="cp-preview"><p class="cp-empty">Choose experiments, then render.</p></div>
+              </div>
               <ul class="cp-warnings" id="cp-warnings"></ul>
               <div class="cp-actions">
                 <button type="button" id="cp-save">Save</button>
@@ -524,11 +534,15 @@
             <p class="cp-intro">Figures and tables saved for this results folder. Previews are updated only when the results they read have changed.</p>
             <div class="cp-saved-toolbar">
               <button type="button" class="cp-small" id="cp-update-previews" disabled>Update previews</button>
-              <button type="button" class="cp-small" id="cp-cancel-update" hidden>Cancel</button>
               <span id="cp-bulk-status" role="status" aria-live="polite"></span>
             </div>
-            <div id="cp-bulk-progress-wrap" hidden>
-              <progress id="cp-bulk-progress" max="1" value="0" aria-label="Previews updated"></progress>
+            <div class="cp-progress" id="cp-bulk-progress" hidden>
+              <progress max="1" aria-label="Progress"></progress>
+              <div>
+                <span class="cp-progress-text" role="status" aria-live="polite"></span>
+                <span class="cp-progress-time"></span>
+                <button type="button" class="cp-small">Cancel</button>
+              </div>
             </div>
             <ul id="cp-bulk-errors" class="cp-bulk-errors" hidden></ul>
             <div class="cp-saved-search">

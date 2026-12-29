@@ -875,7 +875,20 @@ details.cp-group[open] > summary { margin-bottom: 9px; }
 .cp-saved-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .cp-saved-toolbar [hidden] { display: none; }
 #cp-bulk-status { color: var(--muted); font-size: var(--t-label); }
-#cp-bulk-progress { width: 100%; height: 14px; accent-color: var(--action); }
+
+.cp-progress { display: grid; gap: 6px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); color: var(--ink); font-size: var(--t-label); }
+.cp-progress[hidden] { display: none; }
+.cp-progress progress { width: 100%; height: 8px; accent-color: var(--action); }
+.cp-progress > div { display: flex; align-items: center; gap: 10px; }
+.cp-progress-text { flex: 1; min-width: 0; }
+.cp-progress-time { color: var(--faint); font-variant-numeric: tabular-nums; }
+.cp-preview-frame { position: relative; }
+/* Over the previous image, and only when the work takes a moment. */
+.cp-preview-frame > .cp-progress { position: absolute; z-index: 1; top: 12px; left: 50%; width: min(420px, calc(100% - 24px)); transform: translateX(-50%); box-shadow: var(--shadow-lift); animation: cp-appear .15s .3s both; }
+@keyframes cp-appear { from { opacity: 0; } }
+.cp-saved-preview.cp-updating { outline: 2px solid var(--action); outline-offset: -2px; }
+.cp-saved-preview.cp-updating img { opacity: .55; }
+
 .cp-bulk-errors { color: var(--danger-ink); font-size: var(--t-label); white-space: pre-wrap; }
 
 .cp-button-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }

@@ -1,4 +1,4 @@
-"""Per-experiment workspace that stores items and evaluator outputs.
+"""Per-experiment workspace that stores items, their data and imported data.
 
 Result folders are never written to. A workspace lives in
 ``~/.cache/mlwiz/workspaces/<hash of the results root>/`` unless a folder is
@@ -9,9 +9,10 @@ Layout::
 
     workspace.json          the results root this workspace belongs to
     items/<id>.json         saved items, with created/updated timestamps
-    evaluations/<name>/<key>.csv + .json   evaluator outputs and their inputs
+    evaluations/<name>/<key>.csv + .json   imported data and where it comes from
     previews/<hash>.json    last rendered PNG and timestamp per exact document
-    data/<hash>.pkl + .json data of each plot or table and the files it was read from
+    data/<hash>.pkl + .json data of each plot or table, and rows of each evaluated run,
+                            with the files they were read from
     renders/                files written by "save render"
 """
 
@@ -62,7 +63,7 @@ def slug(text: str) -> str:
 
 
 class Workspace:
-    """Read and write saved items and evaluator outputs for one results root."""
+    """Read and write what the dashboard keeps for one results root."""
 
     def __init__(self, root: Path, folder: Optional[Path] = None):
         self.root = Path(root).resolve()
@@ -142,23 +143,40 @@ class Workspace:
             item_id, counter = base, 2
             while self._item_path(item_id).exists():
                 item_id, counter = f"{base}-{counter}", counter + 1
-        path = self._item_path(item_id)
-        created = now
-        if path.is_file():
-            try:
-                created = json.loads(path.read_text(encoding="utf-8")).get(
-                    "created", now
-                )
-            except (OSError, json.JSONDecodeError):
-                pass
+        previous = self._stored_item(item_id)
         record = {
             "id": item_id,
-            "created": created,
+            "created": previous.get("created", now),
             "updated": now,
             "document": document,
         }
-        _atomic_write(path, json.dumps(record, indent=2, sort_keys=True))
+        if "installed" in previous:
+            record["installed"] = previous["installed"]
+        self._write_item(record)
         return record
+
+    def install(self, document: dict[str, Any]) -> None:
+        """Save a document that a plugin ships, unless its saved copy was edited in the dashboard.
+
+        The record keeps the shipped document under ``installed``, to tell
+        whether the saved one was edited.
+        """
+        document = json.loads(json.dumps(document))
+        item_id = slug(document.get("name") or document.get("table") or "figure")
+        previous = self._stored_item(item_id)
+        edited = previous and previous["document"] != previous.get("installed")
+        if not edited and previous.get("document") != document:
+            self._write_item({**self.save_item(document, item_id), "installed": document})
+
+    def _stored_item(self, item_id: str) -> dict[str, Any]:
+        """The record of a saved item, empty when it does not exist."""
+        try:
+            return json.loads(self._item_path(item_id).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _write_item(self, record: dict[str, Any]) -> None:
+        _atomic_write(self._item_path(record["id"]), json.dumps(record, indent=2, sort_keys=True))
 
     def _preview_path(self, document: dict[str, Any]) -> Path:
         from mlwiz.analysis import documents
@@ -187,16 +205,19 @@ class Workspace:
     def delete_item(self, item_id: str) -> None:
         self._item_path(item_id).unlink(missing_ok=True)
 
-    def evaluation_paths(self, name: str, key: str) -> tuple[Path, Path]:
-        if not _ID_PATTERN.fullmatch(name.replace(".", "_").lower()):
-            raise ValueError(f"Invalid evaluator name '{name}'.")
-        folder = self.folder / "evaluations" / name
+    def import_paths(self, name: str) -> tuple[Path, Path]:
+        """Files of the imported data ``name``: its rows and its description."""
+        storage = f"artifact.{name}"
+        if not _ID_PATTERN.fullmatch(storage.replace(".", "_").lower()):
+            raise ValueError(f"Invalid name of imported data '{name}'.")
+        identity = json.dumps({"name": storage, "params": {}, "source": str(self.root)}, sort_keys=True)
+        key = hashlib.sha1(identity.encode()).hexdigest()[:20]
+        folder = self.folder / "evaluations" / storage
         return folder / f"{key}.csv", folder / f"{key}.json"
 
-    def write_evaluation(
-        self, name: str, key: str, frame: pd.DataFrame, metadata: dict[str, Any]
-    ) -> Path:
-        data_path, meta_path = self.evaluation_paths(name, key)
+    def write_import(self, name: str, frame: pd.DataFrame, metadata: dict[str, Any]) -> Path:
+        """Store imported data and its description."""
+        data_path, meta_path = self.import_paths(name)
         data_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write(data_path, frame.to_csv(index=False))
         _atomic_write(
@@ -223,32 +244,17 @@ class Workspace:
             raise
         _atomic_write(meta_path, json.dumps({"stored": time.time(), **metadata}, default=str))
 
+    def read_data_info(self, key: str) -> Optional[dict[str, Any]]:
+        """Metadata of stored data, or ``None`` when there is none."""
+        data_path, meta_path = self._data_paths(key)
+        try:
+            return json.loads(meta_path.read_text(encoding="utf-8")) if data_path.is_file() else None
+        except (OSError, json.JSONDecodeError):
+            return None
+
     def read_data(self, key: str) -> Optional[tuple[pd.DataFrame, dict[str, Any]]]:
         data_path, meta_path = self._data_paths(key)
         try:
             return pd.read_pickle(data_path), json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, EOFError, ImportError, AttributeError, pickle.UnpicklingError):
             return None
-
-    def read_evaluation(self, name: str, key: str) -> Optional[pd.DataFrame]:
-        data_path, _ = self.evaluation_paths(name, key)
-        if not data_path.is_file():
-            return None
-        return pd.read_csv(data_path)
-
-    def list_evaluations(self) -> list[dict[str, Any]]:
-        output = []
-        folder = self.folder / "evaluations"
-        if folder.is_dir():
-            for meta in sorted(folder.glob("*/*.json")):
-                try:
-                    output.append(
-                        {
-                            "name": meta.parent.name,
-                            "key": meta.stem,
-                            **json.loads(meta.read_text()),
-                        }
-                    )
-                except (OSError, json.JSONDecodeError):
-                    continue
-        return output

@@ -379,5 +379,4 @@ def requirements(context: dict[str, Any]) -> dict[str, list[str]]:
     return {
         routine.name: unmet(routine, context)
         for routine in registry.routines()
-        if routine.kind != registry.EVALUATOR
     }

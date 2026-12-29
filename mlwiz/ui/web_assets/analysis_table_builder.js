@@ -1,6 +1,6 @@
 /* Table definitions: rows choose experiments, columns choose what MLWiz recorded about them. */
 (()=>{
- function create({state,el,make,currentDocument,openDocument,changed,post,api,notice}) {
+ function create({state,el,make,currentDocument,openDocument,changed,inputContext,api,notice}) {
   const copy=value=>value===undefined ? undefined : JSON.parse(JSON.stringify(value));
   const expanded=new Set(),contexts=new Map(),pending=new Set();
   let catalog=[],catalogMode=null,loading=false,editable=null,editableKey="";
@@ -45,29 +45,24 @@
    if(contexts.has(name))return contexts.get(name);
    if(!pending.has(name)){
     pending.add(name);const active=view();
-    post("/api/analysis/input-context",{data:copy(data),scope,examples:state.examplesMode}).then(result=>{
+    inputContext(copy(data),scope).then(result=>{
      contexts.set(name,result);pending.delete(name);if(view()===active)render();
     }).catch(error=>{contexts.set(name,{error:String(error.message || error)});pending.delete(name);if(view()===active)render();});
    }
    return empty;
   }
   function sources(){
-   const output=((state.examplesMode ? state.exampleExperiments : state.experiments) || []).map(item=>({
-    label:"Experiment · "+item.path,data:{experiments:[{path:item.path,label:item.label || ""}]}
-   }));
+   const experiments=((state.examplesMode ? state.exampleExperiments : state.experiments) || []).map(item=>({path:item.path,label:item.label || ""}));
+   const output=experiments.map(item=>({label:"Experiment · "+item.path,data:{experiments:[item]}}));
    for(const item of catalog){
     if(item.superseded_by)continue;
-    const data=copy(item.data);
-    if(data.evaluation){
-     const candidates=(state.experiments || []).filter(experiment=>item.source?.endsWith("/"+experiment.path));
-     const source=candidates.sort((a,b)=>b.path.length-a.path.length)[0];
-     if(source)data.experiments=[{path:source.path,label:source.label || ""}];
-    }
-    output.push({label:(item.schema.kind==="records" ? "Recorded table · " : "Measurements · ")+(item.provenance?.title || data.artifact || data.evaluation),data});
+    const data=item.data,title=item.provenance?.title || data.artifact || data.evaluation;
+    if(data.evaluation)for(const source of experiments)output.push({label:`Measured · ${title} · ${source.path}`,data:{...data,experiments:[source]}});
+    else output.push({label:(item.schema.kind==="records" ? "Recorded table · " : "Imported · ")+title,data});
    }
    return output;
   }
-  const sourceKey=data=>JSON.stringify(data?.artifact ? ["artifact",data.artifact] : data?.evaluation ? ["evaluation",data.evaluation,data.parameters || {}] : ["experiments",(data?.experiments || []).map(item=>typeof item==="string" ? item : item.path)]);
+  const sourceKey=data=>JSON.stringify(data?.artifact ? ["artifact",data.artifact] : ["experiments",data?.evaluation || "",(data?.experiments || []).map(item=>typeof item==="string" ? item : item.path)]);
   function sourceField(prefix,data,update,inherit=false){
    const entries=sources(),selected=entries.findIndex(item=>sourceKey(item.data)===sourceKey(data));
    const choices=[[inherit ? "__row__":"__none__",inherit ? "Use this row's experiment":"No experiment (typed by hand)"],...entries.map((item,index)=>[String(index),item.label])];

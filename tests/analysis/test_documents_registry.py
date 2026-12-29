@@ -13,7 +13,7 @@ from mlwiz.analysis.workspace import Workspace, default_workspace
 
 def test_every_builtin_plot_and_table_has_valid_templates(example_root):
     registry.ensure_builtins()
-    routines = [routine for routine in registry.routines() if routine.kind != registry.EVALUATOR]
+    routines = registry.routines()
     assert {"curves", "distribution", "sweep", "scatter", "heatmap", "summary"} <= {routine.name for routine in routines}
     for routine in routines:
         for document in routine.template_documents():

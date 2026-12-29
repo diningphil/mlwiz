@@ -8,14 +8,17 @@ server-side with matplotlib, so the dashboard shows exactly the figure that
 
 from __future__ import annotations
 
+import base64
 import os
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 from mlwiz.analysis import context as context_module
-from mlwiz.analysis import extract, registry, render, documents
+from mlwiz.analysis import evaluations, extract, plugins as project, registry, render, documents
+from mlwiz.analysis.progress import Report, silent
 from mlwiz.analysis.workspace import Workspace
 
 _DOWNLOAD_TYPES = {
@@ -43,6 +46,12 @@ def default_examples_folder() -> Path:
         )
     )
     return base.parent / "examples" / f"v{EXAMPLE_VERSION}"
+
+
+def _preview(figure) -> str:
+    """A figure as the source of an ``<img>``."""
+    png = render.figure_bytes(figure, "png", render.preview_dpi(figure))
+    return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
 class AnalysisService:
@@ -73,12 +82,7 @@ class AnalysisService:
         self._thumbnails: dict[str, dict[str, Any]] = {}
         from mlwiz.analysis.jobs import RenderJobs
 
-        self.jobs = RenderJobs(
-            self.workspace,
-            lambda payload: self.render(payload),
-            self._root_for,
-            self.input_workspace,
-        )
+        self.jobs = RenderJobs(self.workspace, self._execute, self._root_for, self.input_workspace)
 
     @property
     def workspace(self) -> Workspace:
@@ -112,10 +116,31 @@ class AnalysisService:
         return workspace
 
     def stored_inputs(self, examples: bool = False) -> dict[str, Any]:
-        """List the stored inputs that plots and tables can use."""
+        """List the imported data and the evaluators that plots and tables can show."""
         from mlwiz.analysis.inputs import catalog
 
-        return {"inputs": catalog(self.input_workspace(examples))}
+        entries = catalog(self.input_workspace(examples))
+        if not examples:  # the synthetic experiments have no models to evaluate
+            entries += [
+                {
+                    "data": {"evaluation": item.name},
+                    "schema": {"kind": "observations"},
+                    "provenance": {"title": item.title, "description": item.description},
+                }
+                for item in project.evaluators()
+            ]
+        return {"inputs": entries}
+
+    def install_figures(self) -> None:
+        """Install the figures that the plugins ship, then update every preview that needs it."""
+        experiments = [item["path"] for item in self.experiments()]
+        for document in project.shipped_figures(experiments):
+            try:
+                documents.validate(document, self.root)
+                self.workspace.install(document)
+            except ValueError as error:
+                print(f"Skipped the figure '{document.get('name', '')}' of a plugin: {error}", file=sys.stderr)
+        self.start_render_job({"mode": "bulk", "update_only": True})
 
     def input_context(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Describe the data chosen for a plot: its quantities, scopes and available filters."""
@@ -171,15 +196,6 @@ class AnalysisService:
             "workspace": str(self.workspace.folder),
             "plotting_available": plotting,
             "scopes": list(extract.SCOPES),
-            "evaluators": [
-                {
-                    **r.describe(),
-                    "command": f"mlwiz-plot evaluate {r.name} --root {self.root} --source <experiment> --params '{{}}'"
-                    + (f" --plugins {','.join(self.plugins)}" if self.plugins else "")
-                    + f" --workspace {self.workspace.folder}",
-                }
-                for r in registry.routines(registry.EVALUATOR)
-            ],
         }
 
     def experiments(self, examples: bool = False) -> list[dict[str, str]]:
@@ -275,8 +291,25 @@ class AnalysisService:
         """Ask a render job to stop, and return its state."""
         return self.jobs.cancel(payload)
 
-    def render(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Render a plot or table document, and return its preview, data information and warnings."""
+    def _execute(self, request: dict[str, Any], report: Report, deliver) -> Optional[dict[str, Any]]:
+        """Do the work of a background job (see :class:`~mlwiz.analysis.jobs.RenderJobs`)."""
+        if request.get("mode") == "measure":
+            return self.evaluate(request, report)
+        return self.render(request, report, deliver)
+
+    def evaluate(self, payload: dict[str, Any], report: Report = silent) -> None:
+        """Run the evaluator that ``data`` names on the runs that have no rows yet."""
+        selection = documents.Data.parse(payload.get("data"), self._root_for(payload))
+        if selection.reference.get("kind") == "evaluation":
+            workspace = self.input_workspace(bool(payload.get("examples")))
+            evaluations.evaluate(selection.reference["name"], selection.experiments, workspace, report=report)
+
+    def render(self, payload: dict[str, Any], report: Report = silent, deliver=lambda result: None) -> dict[str, Any]:
+        """Render a document; return its image or HTML, its data information and its warnings.
+
+        ``deliver`` receives the result as soon as it can be shown. The preview
+        for the list of saved items is made afterwards.
+        """
         document = payload.get("document")
         if not isinstance(document, dict):
             raise ValueError("Send {'document': {...}}.")
@@ -287,61 +320,41 @@ class AnalysisService:
         refresh = payload.get("refresh", False)
         if not isinstance(refresh, (bool, list)):
             raise ValueError("refresh is true, false or a list of panel indices.")
-        result = render.render(document, root, workspace, self.cache, self._context_for, refresh)
-        data_info = getattr(result, "data_info", {})
-        if kind == registry.TABLE:
-            import base64
-            from mlwiz.analysis import tables,comparison
-            image=render.figure_bytes(tables.figure(result.table),"png")
-            preview="data:image/png;base64,"+base64.b64encode(image).decode()
-            if workspace is not None and not result.data.empty:
-                workspace.save_preview(documents.relative_paths(document,root),preview)
-            return {
-                "preview":preview,
-                "columns":result.columns,
-                "configured_columns":result.table.attrs.get("config_columns",result.columns),
-                "display_rows":len(result.table),
-                "editable":comparison.from_records(result.table) if len(result.table)<=1000 else None,
-                "kind": "table",
-                "html": render.table_text(result.table, "html"),
-                "markdown": render.table_text(result.table, "markdown"),
-                "latex": render.table_text(result.table, "latex"),
-                "rows": len(result.data),
-                "warnings": result.warnings,
-                "data_info": data_info,
-                "document": documents.relative_paths(document, root),
-            }
         fmt = payload.get("format", "svg")
         if fmt not in ("svg", "png"):
             raise ValueError("Preview format must be svg or png.")
-        image = render.figure_bytes(result.figure, fmt)
-        if fmt == "png":
-            import base64
-
-            image_payload = "data:image/png;base64," + base64.b64encode(image).decode()
-        else:
-            image_payload = image.decode("utf-8")
-        if workspace is not None and not result.data.empty:
-            import base64
-
-            png = image if fmt == "png" else render.figure_bytes(result.figure, "png")
-            workspace.save_preview(
-                documents.relative_paths(document, root),
-                "data:image/png;base64," + base64.b64encode(png).decode(),
-            )
-        from mlwiz.analysis import interaction
-        return {
-            "kind": "plot",
-            "objects": interaction.describe(result.figure),
-            "preview": "data:image/png;base64," + base64.b64encode(png).decode() if workspace is not None and not result.data.empty else None,
-            "format": fmt,
-            "image": image_payload,
-            "rows": len(result.data),
-            "warnings": result.warnings,
-            "data_info": data_info,
-            "panels": result.panels,
+        rendered = render.render(document, root, workspace, self.cache, self._context_for, refresh, report)
+        result = {
+            "kind": kind,
+            "rows": len(rendered.data),
+            "warnings": rendered.warnings,
+            "data_info": rendered.data_info,
             "document": documents.relative_paths(document, root),
         }
+        if kind == registry.TABLE:
+            from mlwiz.analysis import comparison, tables
+
+            figure = tables.figure(rendered.table)
+            result.update(
+                columns=rendered.columns,
+                configured_columns=rendered.table.attrs.get("config_columns", rendered.columns),
+                display_rows=len(rendered.table),
+                editable=comparison.from_records(rendered.table) if len(rendered.table) <= 1000 else None,
+                html=render.table_text(rendered.table, "html"),
+                markdown=render.table_text(rendered.table, "markdown"),
+                latex=render.table_text(rendered.table, "latex"),
+            )
+        else:
+            from mlwiz.analysis import interaction
+
+            figure = rendered.figure
+            image = render.figure_bytes(figure, "svg").decode("utf-8") if fmt == "svg" else _preview(figure)
+            result.update(objects=interaction.describe(figure), panels=rendered.panels, format=fmt, image=image)
+        deliver(result)
+        result = {**result, "preview": result["image"] if result.get("format") == "png" else _preview(figure)}
+        if result["rows"]:
+            workspace.save_preview(result["document"], result["preview"])
+        return result
 
     def split(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Split one panel of a figure into one panel per value of ``by`` (see :func:`documents.split_panel`)."""
@@ -470,9 +483,9 @@ class AnalysisService:
         self._thumbnails[template_id] = result
         return result
 
-    def list_items(self) -> list[dict[str, Any]]:
-        """Return the saved items, each with the last preview of its document, if any."""
-        records = self.workspace.list_items()
+    def list_items(self, item_id: str = "") -> list[dict[str, Any]]:
+        """Return the saved items, or only one, each with the last preview of its document, if any."""
+        records = [self.workspace.get_item(item_id)] if item_id else self.workspace.list_items()
         for record in records:
             record["preview"] = self.workspace.get_preview(record["document"])
         return records

@@ -9,6 +9,30 @@ analysis.registry
    :undoc-members:
    :show-inheritance:
 
+analysis.plugins
+----------------
+
+.. automodule:: mlwiz.analysis.plugins
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+analysis.evaluations
+--------------------
+
+.. automodule:: mlwiz.analysis.evaluations
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+analysis.progress
+-----------------
+
+.. automodule:: mlwiz.analysis.progress
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 analysis.documents
 -----------------------
 
@@ -17,10 +41,10 @@ analysis.documents
    :undoc-members:
    :show-inheritance:
 
-analysis.figures
+analysis.panels
 ----------------
 
-.. automodule:: mlwiz.analysis.figures
+.. automodule:: mlwiz.analysis.panels
    :members:
    :undoc-members:
    :show-inheritance:

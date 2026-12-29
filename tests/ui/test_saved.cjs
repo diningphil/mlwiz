@@ -1,10 +1,10 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { setup, response, deferred, tick } = require("./harness.cjs");
+const { setup, response, deferred, tick, image, job: anyJob } = require("./harness.cjs");
 
 const figure = (name, extra = {}) => ({ name, panels: [{ plot: "curves", data: { experiments: [{ path: "fixed_mlp", label: "" }] } }], ...extra });
 const records = (count) => Array.from({ length: count }, (_, i) => ({ id: `plot-${i}`, updated: 1, document: figure(`Plot ${i}`), preview: null }));
-const job = (status = "running", extra = {}) => ({ id: "server-job", status, total: 3, completed: 0, succeeded: 0, current: "Plot 0", errors: [], ...extra });
+const job = (status = "running", extra = {}) => anyJob({ id: "server-job", mode: "bulk", status, total: 3, current: { id: "plot-0", name: "Plot 0" }, ...extra });
 
 test("Update previews asks the server for changed or missing previews only, and reports progress", async () => {
   let request;
@@ -47,7 +47,7 @@ test("cancelling targets the server job and a second press does not start anothe
     await entered.promise;
     await h.app.hooks.jobs.updatePreviews();
     await h.app.hooks.jobs.cancel();
-    assert.equal(h.q("#cp-cancel-update").disabled, true);
+    assert.equal(h.button("Cancel", h.q("#cp-bulk-progress")).disabled, true);
     finish.resolve();
     await active;
     assert.equal(starts, 1);
@@ -70,13 +70,73 @@ test("reopening Saved reconnects to a running update without restarting it", asy
 });
 
 test("a lost progress request restores the button", async () => {
-  const h = setup((url) => { if (url.endsWith("/start")) return response({ job: job() }); if (url.includes("id=")) throw new Error("Offline"); return undefined; });
+  const h = setup((url) => { if (url.endsWith("/start")) return response({ job: job() }); if (url.includes("id=")) throw new Error("Offline"); return url === "/api/analysis/items" ? response({ items: records(1) }) : undefined; });
   try {
     h.app.state.saved = records(1);
     await h.app.hooks.jobs.updatePreviews();
     assert.equal(h.app.state.bulkRender, null);
     assert.equal(h.q("#cp-update-previews").disabled, false);
     assert.match(h.q("#cp-bulk-status").textContent, /Lost track/);
+  } finally { h.close(); }
+});
+
+test("Saved shows what is being updated and each preview as soon as it is ready", async () => {
+  const steps = [
+    job("running", { elapsed: 65, progress: { text: "Evaluating · Widths · POL, run 2 of 4", completed: 1, total: 4 } }),
+    job("running", { completed: 1, current: { id: "plot-1", name: "Plot 1" }, last_preview: { id: "plot-0", rendered: 5 } }),
+  ];
+  const entered = [deferred(), deferred()], resume = [deferred(), deferred()];
+  let step = 0;
+  const h = setup(async (url) => {
+    if (url.endsWith("/start")) return response({ job: steps[0] });
+    if (url.includes("/jobs?id=")) {
+      const index = step++;
+      entered[index]?.resolve();
+      await resume[index]?.promise;
+      return response({ job: steps[index + 1] || job("finished", { completed: 3, succeeded: 3, current: null }) });
+    }
+    if (url === "/api/analysis/items?id=plot-0") return response({ items: [{ ...records(1)[0], preview: { image: "data:image/png;base64,new", rendered: 5 } }] });
+    if (url === "/api/analysis/items") return response({ items: records(3) });
+    return undefined;
+  });
+  const updating = () => [...h.d.querySelectorAll(".cp-saved-preview")].map((node) => node.classList.contains("cp-updating"));
+  try {
+    const active = h.app.hooks.jobs.updatePreviews();
+    await entered[0].promise;
+    const box = h.q("#cp-bulk-progress");
+    assert.equal(box.hidden, false);
+    assert.match(box.textContent, /Updating 1 of 3: Plot 0 · Evaluating · Widths · POL, run 2 of 4/);
+    assert.match(box.textContent, /1 min 5 s/);
+    assert.ok(Math.abs(box.querySelector("progress").value - 0.25 / 3) < 1e-9);
+    assert.deepEqual(updating(), [true, false, false]);
+    resume[0].resolve();
+    await entered[1].promise;
+    await tick();
+    assert.deepEqual(updating(), [false, true, false]);
+    assert.equal(h.q(".cp-saved-preview img").src, "data:image/png;base64,new");
+    resume[1].resolve();
+    await active;
+    assert.equal(box.hidden, true);
+  } finally { h.close(); }
+});
+
+test("a render that a newer one replaces is cancelled on the server", async () => {
+  const cancelled = [], first = deferred();
+  const h = setup(async (url, body) => {
+    if (url.endsWith("/start")) return response({ job: body.document.name === "A" ? anyJob({ id: "a", status: "running" }) : anyJob({ id: "b", result: image() }) });
+    if (url.endsWith("/cancel")) { cancelled.push(body.id); first.resolve(); return response({ job: anyJob({ id: "a", status: "cancelling" }) }); }
+    if (url.includes("/jobs?id=a")) { await first.promise; return response({ job: anyJob({ id: "a", status: "cancelled" }) }); }
+    return undefined;
+  });
+  try {
+    h.app.hooks.openDocument(figure("A"));
+    const late = h.app.hooks.renderPreview();
+    await tick();
+    h.app.hooks.openDocument(figure("B"));
+    await h.app.hooks.renderPreview();
+    await late;
+    assert.deepEqual(cancelled, ["a"]);
+    assert.ok(h.q("#cp-preview img"));
   } finally { h.close(); }
 });
 

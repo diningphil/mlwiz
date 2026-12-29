@@ -1,8 +1,8 @@
 Imported data template
 ======================
 
-These files contain synthetic data only. They show the schema shared by
-imported data and evaluator output.
+These files contain synthetic data only. They show the schema of
+imported data.
 
 Import once, then render the figures. Keep WORKSPACE outside RESULTS::
 
@@ -14,4 +14,4 @@ Import once, then render the figures. Keep WORKSPACE outside RESULTS::
 ``mlwiz-plot examples``.
 
 In the dashboard, pick the imported data under **Data source** in a plot's
-Data tab. See "Imported data and evaluator output" in ``docs/analysis.rst``.
+Data tab. See "Imported data" in ``docs/analysis.rst``.

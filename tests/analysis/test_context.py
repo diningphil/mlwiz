@@ -244,17 +244,10 @@ def test_registry_metadata_and_tiers():
         info = routine.describe()
         assert info["category"] in registry.CATEGORIES
         assert info["tier"] in registry.TIERS
-        if routine.kind != registry.EVALUATOR:
-            assert info["help"]["summary"], routine.name
-            assert {entry["section"] for entry in info["layout"]} <= set(
-                registry.SECTIONS
-            )
+        assert info["help"]["summary"], routine.name
+        assert {entry["section"] for entry in info["layout"]} <= set(registry.SECTIONS)
         if routine.origin.startswith("mlwiz."):
-            assert routine.tier == (
-                registry.SPECIAL
-                if routine.kind == registry.EVALUATOR
-                else registry.STANDARD
-            )
+            assert routine.tier == registry.STANDARD
     with pytest.raises(ValueError):
         registry.param(1, "bad", derive="nonsense")
 
